@@ -16,6 +16,9 @@ Each of them is asked to do the one thing that proves it is there:
   kernel's gigabyte): with 2 GiB, a 'ret' written into the last page
   and called (selftest=xn) ends in an instruction abort, a permission
   fault, there
+  a sleep before the scheduler (selftest=sleep): with no thread yet to
+  put to sleep, a driver set up at start-up waits by the counter, as
+  long as it asked, and the kernel goes on
   the GIC and the timer: the controller is found where QEMU's virt puts
   it (distributor 0x08000000, CPU interface 0x08010000), and a hundred
   timer interrupts take a second by the core's own counter - both from
@@ -102,6 +105,19 @@ def main():
               r"^Instruction abort: running %s, permission fault" % m.group(1),
               said, re.M) is not None and
           "nothing stopped it" not in said)
+
+    # Before the scheduler a sleep has no thread to put to sleep: the
+    # sound card's set-up slept when the device answered late, and the
+    # kernel stopped there reading address 8
+    said = arm64_boot(append="selftest=sleep")
+    m = re.search(r"^Slept 20 ms before the scheduler: (\d+) ms by the "
+                  r"counter$", said, re.M)
+    check("a sleep before the scheduler waits as long as asked and comes "
+          "back ('%s')" % said_line(said, "Slept"),
+          m is not None and 20 <= int(m.group(1)) <= 60 and
+          "Data abort" not in said)
+    check("and the kernel goes on to the end after it",
+          ARM64_READY in said)
 
     said = arm64_boot("virt,gic-version=3")
     check("a GICv3 is recognised and declined in words ('%s')"

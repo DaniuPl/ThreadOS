@@ -12333,3 +12333,53 @@ works and is checked by `make test`.
       model of it and the sound with FFmpeg, and feeds the parser
       damaged messages under the sanitizers. t_intelusb builds the new
       files against its model of a laptop's controller.
+
+- [x] **The phone's media test: the page it was given, and a sleep
+      before the scheduler**
+      (kernelarm64/proc.c, kernelarm64/thread.c, kernelarm64/kmain.c,
+      scripts/tests/t_arm64media.py, scripts/tests/t_arm64core.py,
+      scripts/tests/t_arm64user.py)
+      t_arm64media's first run on the aarch64 WebKit with media never
+      saw Weft load the video's page. Weft had loaded "full": the test
+      handed it video.html?chain=mse,audio,webaudio,full on the
+      command line, and the kernel's run=NAME,ARG,ARG word splits at
+      every comma, so the address was the last piece. The commas are
+      now written %2C, which the page's URLSearchParams reads back as
+      commas - and that made the address 72 bytes, of which Weft got
+      63: proc_spawn copied each word into 64 bytes and cut the rest
+      off without a word, so the chain ended on a page named
+      "webaudio%2". The words are now cut apart in a copy of the line
+      and are as long as it lets them be. t_arm64user hands hello an
+      85-byte argument and reads it back whole; before, it came back
+      cut.
+      A run in between stopped before the lock screen: a data abort
+      reading address 8 in the scheduler. The sound card is set up
+      before the scheduler is, and its control requests wait for their
+      answers with thread_sleep_ms(1) - which, with no thread running
+      yet, asked cpu_this() for the current thread while TPIDR_EL1 was
+      still 0. QEMU nearly always answers before the first look, which
+      hid it. Before sched_init a sleep now waits by the counter and a
+      yield returns at once. selftest=sleep does both at that point,
+      and t_arm64core checks that 20 ms is slept, by the counter, and
+      that the kernel goes on - it stopped there with the abort before
+      the change.
+      Last, the speaker: both sounds were there, but the test found
+      only the oscillator. It took a quarter of the loudest sample for
+      loud, and the two are made 15 dB apart (FFmpeg's sine at an
+      eighth of full scale, spread over two channels; the oscillator
+      at half), so the tone fell under the line; and it parted sounds
+      at a fifth of a second of quiet, while the tone's start stutters
+      for a tenth or two as the emulated phone gets its decoder going.
+      Loud is now a sixty-fourth of full scale and sounds are parted by
+      a second - a page loads between the two - as the PC's wav_tone
+      takes a sound from its first loud sample to its last.
+      And the video's colours: one run saw none of the MSE video's,
+      though it played to its end. Each colour is on for a second from
+      the tap, and the test only looked after a tap's 0.6 s of
+      settling, then a screenshot or two; traced, red was gone half a
+      second after the first look, so a busy host missed it and waited
+      for red behind green and blue. The tap that starts a page now
+      lifts and looks at once.
+      t_arm64media passes whole: the video's colours and its end, MSE,
+      the page's sound and Web Audio out of the speaker at 1000 and
+      440 Hz, and full screen.

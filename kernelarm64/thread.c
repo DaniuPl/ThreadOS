@@ -268,6 +268,8 @@ struct thread *thread_create_program(const char *name, void (*fn)(void *),
 
 void thread_yield(void)
 {
+    if (!running)
+        return;                  /* nobody else to give the core to */
     irqflags_t f = irq_save();
     reschedule(T_READY, 0);
     irq_restore(f);
@@ -275,6 +277,17 @@ void thread_yield(void)
 
 void thread_sleep_ms(unsigned ms)
 {
+    /* Before sched_init there is no thread to put to sleep - and no
+       cpu_this() to ask: a driver set up at start-up waits by the
+       counter instead. The sound card's control queue does, and its
+       answer nearly always being there at once hid that a late one
+       stopped the kernel reading cpu_this()->current at address 8. */
+    if (!running) {
+        uint64_t until = counter_now() + (uint64_t)ms * timer_freq() / 1000;
+        while (counter_now() < until)
+            __asm__ volatile("yield");
+        return;
+    }
     irqflags_t f = irq_save();
     reschedule(T_SLEEPING, counter_now() + (uint64_t)ms * timer_freq() / 1000);
     irq_restore(f);

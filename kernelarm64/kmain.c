@@ -212,7 +212,7 @@ static void run_programs(const char *line)
             p++;
         if (p - word <= 4 || memcmp(word, "run=", 4))
             continue;
-        char args[128];
+        char args[256];          /* proc_spawn's copy takes as much */
         int k = 0;
         for (const char *c = word + 4; c < p && k < (int)sizeof(args) - 1;
              c++)
@@ -276,6 +276,19 @@ static void selftest_brk(void)
                      : "=r"(after) : "r"(before) : "x9", "memory");
     printk("Back from the breakpoint, x9 %s\n",
            after == before ? "kept" : "LOST");
+}
+
+/* What a driver set up at start-up does when its device is slow to
+   answer - the sound card's control queue - before there are threads:
+   sleep a while, and give the core away. Both must come back, and the
+   sleep last about as long as it was asked to. */
+static void selftest_sleep(void)
+{
+    uint64_t start = counter_now();
+    thread_yield();
+    thread_sleep_ms(20);
+    printk("Slept 20 ms before the scheduler: %lu ms by the counter\n",
+           (counter_now() - start) * 1000 / timer_freq());
 }
 
 /* Address 0x10 is in the flash on virt: readable with the MMU off,
@@ -592,6 +605,8 @@ void kmain(uint64_t x0)
         selftest_abort();
     if (has_word(fi.bootargs, "selftest=xn"))
         selftest_xn(fi.mem_base, fi.mem_total);
+    if (has_word(fi.bootargs, "selftest=sleep"))
+        selftest_sleep();
 
     sched_init();
     if (gic_init(fi.gic_version, fi.gic_dist, fi.gic_cpu) < 0) {

@@ -102,14 +102,20 @@ def main():
     sums = {3: fpsum(3), 11: fpsum(11)}
 
     # --- one core
+    # one argument longer than 64 bytes: a page's address with a query,
+    # as the phone's test hands Weft, which used to arrive cut short
+    long_arg = ("http://10.0.2.2:8080/a-page-whose-address-runs-past-"
+                "sixty-four-bytes.html?chain=a%2Cb")
     said = arm64_boot(cores=1, initrd=ARM64_INITRD, timeout=120,
-                      append="run=spin run=hello,one,two run=fpsum,3 "
+                      append="run=spin run=hello,one,two," + long_arg +
+                             " run=fpsum,3 "
                              "run=fpsum,11 run=fault,kernel run=fault,null "
                              "run=fault,text run=badcall")
     check("the kernel starts the eight programs and is ready after them",
           said.count("[proc] ") >= 16 and ARM64_READY in said)
-    check("hello gets its arguments",
-          "hello from EL0, pid 2, args hello one two" in said)
+    check("hello gets its arguments, the %d-byte one whole" % len(long_arg),
+          "hello from EL0, pid 2, args hello one two " + long_arg + "\n"
+          in said)
     check(f"what it computes in its .bss is Python's ({bss})",
           "bss " + bss in said)
     check(f"in its heap from SYS64_SBRK ({heap})", "heap " + heap in said)

@@ -332,22 +332,28 @@ static void discard_proc(struct uproc *p)
 
 int proc_spawn(const char *name, const char *line)
 {
-    char words[16][64];
+    /* The words are cut apart in a copy of the line, so that a word is
+       as long as the line lets it be. Each was copied into 64 bytes,
+       and a longer one - a page's address with a query, handed to Weft
+       - reached the program cut short with nothing said. */
+    char copy[256];
     char *args[16];
-    int n = 0;
-    for (const char *s = line; *s && n < 16; ) {
+    int n = 0, k = 0;
+    while (line[k] && k < (int)sizeof(copy) - 1) {
+        copy[k] = line[k];
+        k++;
+    }
+    copy[k] = 0;
+    for (char *s = copy; *s && n < 16; ) {
         while (*s == ' ')
             s++;
         if (!*s)
             break;
-        int k = 0;
-        while (*s && *s != ' ' && k < 63)
-            words[n][k++] = *s++;
+        args[n++] = s;
         while (*s && *s != ' ')
             s++;
-        words[n][k] = 0;
-        args[n] = words[n];
-        n++;
+        if (*s)
+            *s++ = 0;
     }
     struct image im;
     int rc = load_image(name, n, args, &im);

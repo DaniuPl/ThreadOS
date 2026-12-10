@@ -49,7 +49,7 @@ K = 2                    # the phone's 200%: the panel's pixels to a CSS one
 def tones(path):
     """The speaker's file (16-bit stereo at RATE) as the sounds in it:
     (milliseconds, hertz) for each loud stretch, the stretches parted by
-    a fifth of a second or more of quiet"""
+    a second or more of quiet"""
     if not os.path.exists(path):
         return []
     body = open(path, "rb").read()
@@ -57,13 +57,22 @@ def tones(path):
     left = struct.unpack("<%dh" % (n * 2), body[:n * 4])[0::2]
     if not left:
         return []
-    peak = max(abs(v) for v in left)
-    if peak < 200:
+    # Loud is a sixty-fourth of full scale, not a share of the loudest:
+    # the two sounds are made 15 dB apart - FFmpeg's sine at an eighth
+    # of full scale spread over two channels, the oscillator at half -
+    # and a quarter of the oscillator's peak lost the tone altogether.
+    # Between them the speaker's file is silence.
+    loud = 512
+    if max(abs(v) for v in left) < loud:
         return []
-    gap = RATE // 5
+    # Parted by a second of quiet: a page loads between the two, which
+    # takes seconds, while the start of one may stutter for a tenth or
+    # two as the emulated phone gets its decoder going - one sound
+    # still, as the PC's wav_tone takes it from first to last
+    gap = RATE
     out, start, last = [], None, None
     for i, v in enumerate(left):
-        if abs(v) > peak // 4:
+        if abs(v) > loud:
             if start is None:
                 start = i
             elif i - last > gap:
@@ -94,7 +103,10 @@ def start(q, ready, seen):
           line is not None and org is not None)
     if org is not None:
         x, y = wm.click_spot(org, K)
-        q.tap(x // K, y // K)
+        # No settling after the finger lifts: the video's first colour
+        # lasts one second from the tap, and a tap's usual 0.6 s pause
+        # plus a screenshot or two on a busy host has missed it whole.
+        q.touch([(x // K, y // K)], settle=0)
     return org
 
 
@@ -194,7 +206,11 @@ def main():
             200, [("Content-Type", "text/html; charset=utf-8")], b))(body)
     _, outfile = sound_env(work, 120)
     port, stop = start_http_server()
-    url = f"http://10.0.2.2:{port}/video.html?chain=mse,audio,webaudio,full"
+    # The commas escaped: the kernel's run=NAME,ARG,ARG word splits at
+    # every one, and Weft was handed "full" for its address. The page's
+    # URLSearchParams reads %2C as the comma it is.
+    url = (f"http://10.0.2.2:{port}/video.html"
+           "?chain=mse%2Caudio%2Cwebaudio%2Cfull")
     q = Phone(cores=4, mib=2048, append="run=weft," + url,
               extra=["-fw_cfg", "name=opt/threados/apps/weft,file=" + WEFT,
                      "-netdev", "user,id=n0",
