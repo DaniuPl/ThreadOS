@@ -55,6 +55,7 @@
 #include "../kernel/include/uvc.h"
 #include "../kernel/include/power.h"
 #include "../kernel/include/hda.h"
+#include "../kernel/include/sound.h"
 #include "../kernel/include/bt.h"
 #include "../kernel/include/iwlwifi.h"
 #include "../kernel/include/fbcon.h"
@@ -628,11 +629,13 @@ static void cmd_bt(const char *arg)
         int np = bt_paired_list(names, addrs, 8);
         for (int i = 0; i < np; i++) {
             int up = bt_connected(addrs[i]);
-            printk("paired:  %s  %s%s%s\n", addrs[i], names[i],
+            printk("paired:  %s  %s%s%s%s%s\n", addrs[i], names[i],
                    up ? "  - connected: " : "",
                    up == (BT_LINK_KEYS | BT_LINK_POINTER) ? "keys and a pointer"
                    : up == BT_LINK_POINTER ? "a pointer"
-                   : up ? "keys" : "");
+                   : up == BT_LINK_SOUND ? "sound (" : up ? "keys" : "",
+                   up == BT_LINK_SOUND ? bt_audio_text() : "",
+                   up == BT_LINK_SOUND ? ")" : "");
         }
         printk("( 'bt scan' - who is within reach; 'bt pair <address|n>' )\n");
         return;
@@ -1028,7 +1031,7 @@ static void cmd_beep(const char *arg)
     uint32_t hz = 440, ms = 200;
     const char *p = arg;
 
-    if (!hda_present()) {
+    if (!sound_present()) {
         printk("beep: there is no sound (see 'hardware')\n");
         return;
     }
@@ -1045,8 +1048,8 @@ static void cmd_beep(const char *arg)
         printk("beep: %u Hz is not a sound anybody can hear\n", hz);
         return;
     }
-    printk("beep: %u Hz for %u ms\n", hz, ms);
-    if (hda_beep(hz, ms) < 0)
+    printk("beep: %u Hz for %u ms (%s)\n", hz, ms, sound_where());
+    if (sound_beep(hz, ms) < 0)
         printk("beep: could not play it\n");
 }
 

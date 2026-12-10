@@ -35,10 +35,12 @@ from ptest import check, summary   # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HW = os.path.join(ROOT, "tests", "hw")
 
-DRIVERS = ("xhci.c", "usbhc.c", "bt.c", "gatt.c", "hid.c", "hidin.c")
+DRIVERS = ("xhci.c", "usbhc.c", "bt.c", "gatt.c", "hid.c", "hidin.c",
+           "a2dp.c", "sbc.c")
 HEADERS = ("xhci.h", "usbhc.h", "bt.h", "bt_info.h", "uhci.h", "ehci.h",
            "pci.h", "devices.h", "device_info.h", "gatt.h", "hid.h",
-           "hidin.h", "mouse.h", "keyboard.h", "kbdmap.h")
+           "hidin.h", "mouse.h", "keyboard.h", "kbdmap.h", "a2dp.h",
+           "sbc.h")
 
 
 STUBS = r"""

@@ -45,6 +45,7 @@
 #include "include/user.h"
 #include "include/smp.h"
 #include "include/hda.h"
+#include "include/sound.h"
 #include "include/spinlock.h"
 #include "include/bt.h"
 #include "include/net.h"
@@ -8085,7 +8086,7 @@ static int island_want(int *w, int *h)
         kind = ISL_NOTE;
     else if (act_head(&a))
         kind = ISL_ACTIVITY;
-    else if (hda_stream_who() >= 0 ||
+    else if (sound_who() >= 0 ||
              (np_window() && np_state == 2 && (int32_t)(np_until - frames) > 0))
         kind = ISL_PLAYING;        /* paused, it stays a while to play again */
     island_size(kind, w, h);
@@ -8185,7 +8186,7 @@ static void island_step(void)
 
     /* The level bars jump up at once and fall back slowly - a meter */
     uint8_t now[HDA_LEVELS];
-    hda_stream_levels(now);
+    sound_levels(now);
     for (int q = 0; q < HDA_LEVELS; q++) {
         int fall = 24 * steps;
         isl_lev[q] = now[q] >= isl_lev[q] ? now[q]
@@ -8198,7 +8199,7 @@ static void island_step(void)
    page's sound through a web process of its own, which has none; -1 */
 static int playing_win(void)
 {
-    int who = hda_stream_who();
+    int who = sound_who();
     struct window *np = np_window();
     if (who < 0 && np && np->title[0])  /* paused: nothing sounds */
         return (int)(np - wins);
@@ -8214,7 +8215,7 @@ static int playing_win(void)
    (Weft's window is named after its page) */
 static void playing_name(char *out, int cap)
 {
-    int who = hda_stream_who(), wi = playing_win();
+    int who = sound_who(), wi = playing_win();
     out[0] = 0;
     if (wi >= 0 && wi == np_win && np_window() && np_title[0]) {
         copy_cut(out, np_title, cap);

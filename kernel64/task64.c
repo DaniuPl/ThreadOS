@@ -34,6 +34,7 @@
 #include "../kernel/include/string.h"
 #include "../kernel/include/io.h"
 #include "../kernel/include/hda.h"
+#include "../kernel/include/sound.h"
 #include "../kernel/include/uvc.h"
 #include "futex64.h"
 
@@ -1179,7 +1180,7 @@ void task64_exit_code(int code)
         printk("[kernel] process '%s' has ended (code %d)\n",
                current->name, code);
     irq_save();
-    hda_stream_abort(current->id);
+    sound_abort(current->id);
     let_go_of_fds();
     /* Write back to disk what the process wrote into a writable
        mapping and did not manage to write back itself - this has to
@@ -1275,7 +1276,7 @@ static void kill_current(const char *why, uint64_t addr)
     /* A program dies whole, as on Linux: its other threads would go on
        in memory that a faulting thread may have left half-written */
     end_group(-1);
-    hda_stream_abort(current->id);
+    sound_abort(current->id);
     let_go_of_fds();
     /* A killed process gets the same as one that exited: what it wrote
        into a writable mapping goes back to its file while the space

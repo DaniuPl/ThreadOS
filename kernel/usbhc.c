@@ -1072,6 +1072,13 @@ int usbhc_bulk_out(int dev, int ep, const void *data, int len)
                      &u->toggle_out);
 }
 
+int usbhc_bulk_out_queue(int dev, int ep, const void *data, int len)
+{
+    if (dev >= 1 && controller == XHCI)
+        return xhci_bulk_out_queue(dev, ep, data, len);
+    return usbhc_bulk_out(dev, ep, data, len) == len ? 0 : -1;
+}
+
 int usbhc_bulk_in_poll(int dev, int ep, void *data, int len)
 {
     /* the xHCI's alone: a controller from before it has no way here to

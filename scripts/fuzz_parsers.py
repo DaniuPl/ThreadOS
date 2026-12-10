@@ -39,6 +39,7 @@ we then save the input to a file, so that it can be repeated.
 Usage: python3 scripts/fuzz_parsers.py [number_of_cases]
 """
 
+import math
 import os
 import random
 import shutil
@@ -318,6 +319,279 @@ def gatt_finds(binary, rng):
 
 
 GATT_ROUNDS = 200
+
+
+def build_a2dp(workdir):
+    """The kernel's a2dp.c and sbc.c, linked in kstub/ like gatt.c"""
+    kstub = os.path.join(FUZZ, "kstub")
+    binary = os.path.join(workdir, "aharness")
+    cmd = ["gcc", "-I", os.path.join(kstub, "include"),
+           "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+           "-fno-omit-frame-pointer", "-g", "-O1", "-Wall",
+           "-o", binary, os.path.join(FUZZ, "a2dp_harness.c"),
+           os.path.join(kstub, "a2dp.c"), os.path.join(kstub, "sbc.c")]
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    if out.returncode != 0:
+        print(out.stderr[:3000])
+        raise SystemExit("the A2DP harness could not be built")
+    return binary
+
+
+class A2dpDialog:
+    """The kernel's A2DP source (the harness, --dialog) and the
+    headphones of scripts/btsink.py talking: what either says is handed
+    to the other, and the clock moves in the links thread's steps"""
+    def __init__(self, binary, seps, media_mtu=895):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import btsink
+        self.p = subprocess.Popen([binary, "--dialog"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        self.out = []               # the headphones' frames, not yet heard
+        self.said = []              # all of them: the seed
+        self.state = ""
+        self.sink = btsink.Sink(self.heard, seps=seps, media_mtu=media_mtu,
+                                pending=False)
+        self.wait_ok()
+
+    def heard(self, cid, data):
+        self.out.append((cid, bytes(data)))
+        self.said.append((cid, bytes(data)))
+
+    def wait_ok(self):
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise EOFError("the harness ended (%s)" % self.p.wait())
+            line = line.strip()
+            if line == "ok":
+                return
+            if line.startswith("send "):
+                parts = line.split(" ")
+                self.sink.frame(int(parts[1], 16), bytes.fromhex(
+                    parts[2] if len(parts) > 2 else ""))
+            elif line.startswith("state "):
+                self.state = line[6:]
+
+    def cmd(self, text):
+        self.p.stdin.write(text + "\n")
+        self.p.stdin.flush()
+        self.wait_ok()
+
+    def step(self, ms=10):
+        while self.out:
+            cid, data = self.out.pop(0)
+            self.cmd("rx %04x %s" % (cid, data.hex()))
+        self.cmd("tick %d" % ms)
+
+    def settle(self, steps=100):
+        """Until the stream is open or has failed: (state number, text)"""
+        for _ in range(steps):
+            self.step()
+            self.cmd("state")
+            n = int(self.state.split(" ", 1)[0])
+            if n in (9, 13):
+                break
+        n, text = self.state.split(" ", 1)
+        return int(n), text
+
+    def seed(self):
+        return b"".join(struct.pack("<HH", c, len(d)) + d
+                        for c, d in self.said)
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.stdout.read()
+        return self.p.wait(timeout=30)
+
+
+def a2dp_choice(seps, mtu):
+    """What a source should configure, from A2DP 1.3 (4.3.2) and the
+    kernel's stated preferences - worked out here from the end points,
+    not by asking it: (configuration bytes or None, the text or why,
+    whether the stream opens). It does not when a frame and the RTP
+    header do not fit in the transport channel's MTU, which is learnt
+    only after the configuration."""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import btsink
+    free = [s for s in seps if not s.in_use and s.media == 0 and s.sink][:8]
+    if not free:
+        return None, "it has no sound sink free", False
+    why = None
+    for s in free:
+        c = s.info
+        if s.codec != 0 or len(c) < 4:
+            continue
+        if not c[0] & 0x10:
+            why = "it does not take 48 kHz sound"
+            continue
+        if not c[1] & 0x04:
+            why = "it takes only four subbands"
+            continue
+        modes = [(0x02, "stereo", 51), (0x01, "joint stereo", 51),
+                 (0x04, "dual channel", 29), (0x08, "mono", 29)]
+        mode = next((m for m in modes if c[0] & m[0]), None)
+        block = next((b for b in (0x10, 0x20, 0x40, 0x80) if c[1] & b), None)
+        if mode is None or block is None or not c[1] & 0x03:
+            why = "its SBC capabilities are empty"
+            continue
+        lo = max(c[2], 2)
+        pool = min(mode[2], c[3])
+        if pool < lo:
+            why = "its bitpool range is one SBC cannot use"
+            continue
+        alloc = 0x01 if c[1] & 0x01 else 0x02
+        cfg = bytes([0x10 | mode[0], block | 0x04 | alloc, lo, pool])
+        # the frame's length from its header (A2DP 1.3, 12.9)
+        head = bytes([0x9C, 3 << 6 | {0x80: 0, 0x40: 1, 0x20: 2,
+                                      0x10: 3}[block] << 4 |
+                      {0x08: 0, 0x04: 1, 0x02: 2, 0x01: 3}[mode[0]] << 2 |
+                      (0 if alloc == 0x01 else 1) << 1 | 1, pool, 0])
+        if 13 + btsink.sbc_frame_length(head) > min(mtu, 1000):
+            return cfg, "its transport channel is too small for a frame", \
+                False
+        return cfg, "SBC, 48 kHz, %s, bitpool %d" % (mode[1], pool), True
+    return None, why or "it takes no SBC sound", False
+
+
+def a2dp_random_seps(rng):
+    """End points as devices might offer them: sources, sinks in use,
+    video, AAC, and SBC sinks with any capabilities at all"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import btsink as s
+    seps, seids = [], rng.sample(range(1, 63), 6)
+    for k in range(rng.randrange(0, 7)):
+        codec = rng.choice((0, 0, 0, 2))
+        if codec == 0:
+            def bits(mask):
+                return sum(b for b in (1, 2, 4, 8, 16, 32, 64, 128)
+                           if b & mask and rng.random() < 0.6)
+            info = bytes([bits(0xF0) | bits(0x0F),
+                          bits(0xF0) | bits(0x0C) | bits(0x03),
+                          rng.choice((0, 1, 2, 2, 10, 30, 40, 60)),
+                          rng.choice((0, 1, 2, 20, 29, 35, 51, 53, 64, 250))])
+            if rng.random() < 0.5:      # what most do take
+                info = bytes([info[0] | 0x10, info[1] | 0x04]) + info[2:]
+        else:
+            info = bytes([0x80, 0x01, 0x8C, 0x84, 0xE2, 0x00])
+        seps.append(s.Sep(seids[k], media=int(rng.random() < 0.15),
+                          sink=rng.random() < 0.85, codec=codec, info=info,
+                          in_use=rng.random() < 0.2,
+                          delay=rng.random() < 0.3))
+    return seps
+
+
+def a2dp_heard(sbc, channels):
+    """FFmpeg's decoding of what the headphones were sent, a tenth of a
+    second from half a second in: each channel's amplitude at 440 and
+    1000 Hz. (In as many channels as were sent: FFmpeg would spread one
+    over two at 3 dB down each.)"""
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error",
+                          "-f", "sbc", "-i", "-", "-f", "s16le", "-ac",
+                          str(channels), "-"], input=bytes(sbc),
+                         capture_output=True, timeout=60).stdout
+    pcm = struct.unpack("<%dh" % (len(out) // 2), out[:len(out) // 2 * 2])
+    seg = slice(24000, 28800)
+
+    def amp(x, f):
+        w = 2 * math.pi * f / 48000
+        c, s1, s2 = 2 * math.cos(w), 0.0, 0.0
+        for v in x:
+            s1, s2 = v + c * s1 - s2, s1
+        return math.sqrt(max(s1 * s1 + s2 * s2 - c * s1 * s2, 0)) / len(x) * 2
+    chans = [pcm[k::channels][seg] for k in range(channels)]
+    if len(chans[0]) < 4800:
+        return None
+    return [[amp(ch, f) for f in (440, 1000)] for ch in chans]
+
+
+def a2dp_finds(binary, rng):
+    """The kernel's A2DP source against scripts/btsink.py's headphones:
+    the end points of t_bta2dp's pair, sinks that take only joint
+    stereo, two channels or one, and end points made at random - each
+    time the configuration has to be what the specification and the
+    kernel's preferences give for them (or the stream has to fail, and
+    say why), the headphones must find nothing wrong, and a tone played
+    into the four fixed ones, decoded by FFmpeg, has the left note on
+    the left and the right one on the right (both on both, mixed, in
+    one channel). Returns (what went wrong, the conversations, as
+    seeds)"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import btsink as s
+    wrong, seeds = [], []
+    # a triangle wave's fundamental is 8/pi^2 of its peak, 16000
+    full = 8 / math.pi ** 2 * 16000
+    fixed = [
+        ("t_bta2dp's headphones", s.default_seps(), 895,
+         [[full, 0], [0, full]]),
+        ("joint stereo only", [s.Sep(2, info=s.sbc_caps(modes=0x01, hi=35))],
+         672, [[full, 0], [0, full]]),
+        ("two channels only", [s.Sep(1, info=s.sbc_caps(modes=0x04))], 895,
+         [[full, 0], [0, full]]),
+        ("one channel only", [s.Sep(7, info=s.sbc_caps(modes=0x08,
+                                                         blocks=0x40))],
+         300, [[full / 2, full / 2]]),
+    ]
+    for name, seps, mtu, want in fixed:
+        d = A2dpDialog(binary, seps, mtu)
+        n, text = d.settle()
+        cfg, expect, _ = a2dp_choice(seps, mtu)
+        if n != 9 or text != expect or d.sink.config[1] != cfg:
+            wrong.append("%s: %d %r, want %r %s" % (name, n, text, expect,
+                                                    cfg.hex()))
+        else:
+            for _ in range(100):        # a second of the tone
+                d.cmd("tone 480 440 1000")
+                d.step()
+            for _ in range(300):        # and the quiet, until it suspends
+                d.step()
+                if d.sink.state == "open":
+                    break
+            got = a2dp_heard(d.sink.sbc, len(want)) \
+                if shutil.which("ffmpeg") else want
+            if got is None or any(
+                    abs(g - w) > (0.12 * w if w else 0.01 * full)
+                    for gc, wc in zip(got, want) for g, w in zip(gc, wc)):
+                wrong.append("%s: heard %s, want %s" % (name, got, want))
+            frames = sorted(set(p[3] for p in d.sink.packets))
+            size = s.sbc_frame_length(bytes(d.sink.sbc[:4]))
+            if frames != [min(15, (min(mtu, 1000) - 13) // size)]:
+                wrong.append("%s: %s frames to a packet of %d, MTU %d"
+                             % (name, frames, size, mtu))
+        if d.sink.errors or d.sink.late:
+            wrong.append("%s: the headphones found %s (and %d late)"
+                         % (name, d.sink.errors[:3], d.sink.late))
+        seeds.append(d.seed())
+        if d.close() != 0:
+            wrong.append("%s: the harness failed" % name)
+
+    for round_ in range(A2DP_ROUNDS):
+        seps = a2dp_random_seps(rng)
+        mtu = rng.choice((100, 300, 672, 895, 1021))
+        d = A2dpDialog(binary, seps, mtu)
+        n, text = d.settle()
+        cfg, expect, opens = a2dp_choice(seps, mtu)
+        got = d.sink.config[1] if d.sink.config else None
+        if (n, text, got) != (9 if opens else 13, expect, cfg):
+            wrong.append("random end points %d (%s): got %d %r %s, want %r %s"
+                         % (round_, [(x.seid, x.media, x.sink, x.in_use,
+                                      x.codec, x.info.hex()) for x in seps],
+                            n, text, got and got.hex(), expect,
+                            cfg and cfg.hex()))
+        elif opens:
+            for _ in range(20):
+                d.cmd("tone 480 440 1000")
+                d.step()
+        if d.sink.errors or d.sink.late:
+            wrong.append("random end points %d: the headphones found %s"
+                         % (round_, d.sink.errors[:3]))
+        if d.close() != 0:
+            wrong.append("random end points %d: the harness failed" % round_)
+        if round_ < 20:
+            seeds.append(d.seed())
+    return wrong, seeds
+
+
+A2DP_ROUNDS = 150
 
 
 def hid_seeds():
@@ -2230,6 +2504,7 @@ def main():
         mbinaries.update(nbinaries)
         hbinary = build_hid(workdir)
         gbinary = build_gatt(workdir)
+        abinary = build_a2dp(workdir)
         mbinaries["wpa"] = build_wpa(workdir)
         mbinaries["wlan"] = build_wlan(workdir)
         mbinaries["tfs4"] = build_tfs4(workdir)
@@ -2291,6 +2566,11 @@ def main():
               "%d wrong" % len(bad))
         for b in bad:
             failures.append(("gattfinds", b, "the findings differ"))
+        bad, corpus["a2dp"] = a2dp_finds(abinary, rng)
+        print("  A2DP: the stream set up against the headphones' end "
+              "points: %d wrong" % len(bad))
+        for b in bad:
+            failures.append(("a2dpfinds", b, "the stream differs"))
         wrong = fdt_layouts(fbinary, workdir)
         print("  device trees against what they were made with: %d wrong"
               % len(wrong))
@@ -2319,6 +2599,8 @@ def main():
                     cmd = [hbinary, path]
                 elif parser == "gatt":
                     cmd = [gbinary, path]
+                elif parser == "a2dp":
+                    cmd = [abinary, path]
                 elif parser in mbinaries:
                     cmd = [mbinaries[parser], path]
                 elif parser == "fdt":

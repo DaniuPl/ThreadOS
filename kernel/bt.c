@@ -11,7 +11,9 @@
  * name and its version, look for the devices around it, pair with them
  * (classic and LE, below), and keep LE keyboards and mice connected,
  * their reports read over GATT on L2CAP's channel 4 and handed to the
- * same input path as a USB keyboard's (kernel/hidin.c).
+ * same input path as a USB keyboard's (kernel/hidin.c), and paired
+ * headphones too: the sound calls play through them over A2DP
+ * (kernel/a2dp.c) while they are connected.
  *
  * Looking is two searches at once. A phone whose Bluetooth settings
  * are open answers an INQUIRY - classic Bluetooth, the way phones,
@@ -46,6 +48,7 @@
 #include "include/hidin.h"
 #include "include/gatt.h"
 #include "include/mouse.h"
+#include "include/a2dp.h"
 #include "../kernel64/task64.h"
 /* AES alone, for LE pairing's c1 and s1 - not the programs' calls */
 #define THREADOS_UAPI_H
@@ -80,6 +83,8 @@
 #define EV_INQUIRY_RSSI     0x22
 #define EV_INQUIRY_EXT      0x2F
 #define EV_LE_META          0x3E
+#define EV_COMPLETED_PACKETS 0x13
+#define OP_READ_BUFFER_SIZE 0x1005
 
 struct neighbour {
     uint8_t addr[6];
@@ -123,6 +128,8 @@ static uint8_t desc_buf[256] __attribute__((aligned(16)));
 static uint8_t cmdbuf[260] __attribute__((aligned(16)));
 static uint8_t acl_tx[ACL_DATA_MAX + 4] __attribute__((aligned(16)));
 static uint8_t acl_rx[ACL_DATA_MAX + 4] __attribute__((aligned(16)));
+/* Read Buffer Size's answer; until then, what most controllers take */
+static int acl_mtu = 310, acl_slots = 4;
 
 /* Keyboards and mice kept connected ("keyboards and mice: links kept
    up", after LE pairing) */
@@ -151,6 +158,37 @@ static struct link {
     struct hid_map map[GATT_SERVICES];
     struct hidin in[GATT_SERVICES];
 } links[LINKS];
+
+/* Headphones kept connected (A2DP), below at "headphones" */
+#define OP_CREATE_CONN_CANCEL 0x0408
+#define OP_ACCEPT_CONN      0x0409
+#define OP_REJECT_CONN      0x040A
+#define OP_IO_CAP_NEG       0x0434
+#define EV_CONN_REQUEST     0x04
+#define KEPT_SOUND          2           /* bt_key.hid: headphones */
+
+#define AU_OFF              0           /* no headphones paired */
+#define AU_DOWN             1           /* paired, not connected */
+#define AU_PAGING           2           /* our Create Connection is out */
+#define AU_ANSWERING        3           /* theirs, accepted */
+#define AU_AUTH             4           /* the link key asked for */
+#define AU_ENCRYPTING       5
+#define AU_UP               6           /* AVDTP's, from here */
+#define AU_CLOSING          7
+
+static struct {
+    volatile int state;
+    uint8_t addr[6];
+    char name[NAME_MAX];
+    uint16_t handle;
+    uint32_t since;
+    uint32_t retry_at, retry_after;
+    int tries;                          /* pages unanswered in a row */
+    int told;                           /* "connected" said for this one */
+    volatile int drop;                  /* forgotten: closed and let go */
+    volatile int inflight;              /* ACL packets the controller holds */
+    struct a2dp a;
+} au;
 
 static struct link *link_find(const uint8_t *addr);
 static volatile int initiating;         /* our LE Create Connection is out */
@@ -324,6 +362,8 @@ static void remote_name(const uint8_t *p, int len)
 
 static void pair_event(uint8_t code, const uint8_t *p, int plen);
 static int link_event(uint8_t code, const uint8_t *p, int plen);
+static int audio_event(uint8_t code, const uint8_t *p, int plen);
+static void completed_packets(const uint8_t *p, int plen);
 
 void bt_event(const uint8_t *pkt, int len)
 {
@@ -345,7 +385,15 @@ void bt_event(const uint8_t *pkt, int len)
         if (last_status != 0)
             return;
 
-        if (last_opcode == OP_READ_BDADDR && plen >= 10) {
+        if (last_opcode == OP_READ_BUFFER_SIZE && plen >= 11) {
+            /* How long an ACL packet the controller takes, and how many
+               it holds at once: more than that and it drops them */
+            int size = p[4] | (p[5] << 8), num = p[7] | (p[8] << 8);
+            if (size >= 27 && num >= 1) {
+                acl_mtu = size;
+                acl_slots = num;
+            }
+        } else if (last_opcode == OP_READ_BDADDR && plen >= 10) {
             memcpy(local_addr, p + 4, 6);
             have_addr = 1;
         } else if (last_opcode == OP_READ_LOCAL_NAME && plen >= 5) {
@@ -418,8 +466,12 @@ void bt_event(const uint8_t *pkt, int len)
         remote_name(p, plen);
         return;
 
+    case EV_COMPLETED_PACKETS:
+        completed_packets(p, plen);
+        return;
+
     default:
-        if (!link_event(code, p, plen))
+        if (!link_event(code, p, plen) && !audio_event(code, p, plen))
             pair_event(code, p, plen);
         return;
     }
@@ -509,8 +561,11 @@ int bt_acl_send(uint16_t handle, uint8_t packet_boundary, uint8_t broadcast,
                                packet_boundary, broadcast, payload, len);
     if (packet_len < 0)
         return -1;
-    return usbhc_bulk_out(dev, ep_acl_out, acl_tx, packet_len) == packet_len
-               ? 0 : -1;
+    /* Not waited for: the adapter's Number Of Completed Packets says
+       when it has room, and waiting on the bus for each piece as well
+       held the links thread up for a round trip per piece - too slow
+       for headphones' stream */
+    return usbhc_bulk_out_queue(dev, ep_acl_out, acl_tx, packet_len);
 }
 
 int bt_acl_receive(uint16_t *handle, uint8_t *packet_boundary,
@@ -580,13 +635,17 @@ static int acl_poll(void);
 /* One look at the event endpoint, and at the data one: -1 error, 0
    nothing yet, 1 a piece (or data) arrived, 2 a piece arrived and
    completed an event. Data is read on every look, whoever looks: a
-   keyboard's reports must not wait for a search to end. The event
-   first: data for a connection is only understood once the event that
-   opened the connection has been read. */
+   keyboard's reports must not wait for a search to end, nor the sound
+   for headphones, which is sent from here too. The event first: data
+   for a connection is only understood once the event that opened the
+   connection has been read. */
+static void audio_poll(void);
+
 static int poll_event(void)
 {
     int n = usbhc_int_in(dev, ep_events, report, ep_maxpacket);
     int data = acl_poll();
+    audio_poll();
     if (n <= 0)
         return n < 0 ? -1 : data;
     return ev_piece(report, n, ep_maxpacket) ? 2 : 1;
@@ -783,6 +842,7 @@ static int try_port(int port)
     command(OP_READ_BDADDR, (const uint8_t *)0, 0, 1000);
     command(OP_READ_LOCAL_NAME, (const uint8_t *)0, 0, 1000);
     command(OP_READ_VERSION, (const uint8_t *)0, 0, 1000);
+    command(OP_READ_BUFFER_SIZE, (const uint8_t *)0, 0, 1000);
 
     bt_port = port;
     present = 1;
@@ -822,6 +882,12 @@ static void on_unplug(int port)
             mouse_inject(0, 0, 0, 0);
         links[i].state = LINK_DOWN;
         links[i].retry_at = 0;
+    }
+    if (au.state != AU_OFF) {
+        au.state = AU_DOWN;
+        au.inflight = 0;
+        au.told = 0;
+        au.retry_at = 0;
     }
     give_up("the adapter went away (switched off, or unplugged)");
 }
@@ -1276,7 +1342,8 @@ struct bt_key {
     uint8_t le, addr_type;              /* an LE device's, and its address's type */
     uint8_t ediv[2], rand[8];           /* what names the LTK to the device */
     /* - the second version of the file ended here - */
-    uint8_t hid;                        /* an LE keyboard or mouse: kept connected */
+    uint8_t hid;                        /* kept connected: 1 an LE keyboard
+                                           or mouse, 2 headphones */
     uint8_t spare[11];                  /* room to grow without a third version */
 };
 #define KEY2_SIZE 68                    /* a key in the second version */
@@ -1477,6 +1544,9 @@ static int pair_wait(volatile int *flag, uint32_t ms)
     return *flag;
 }
 
+static int audio_hand_over(const struct neighbour *n);
+static void au_down(uint32_t after);
+
 static void pair_thread(void *arg)
 {
     (void)arg;
@@ -1532,6 +1602,12 @@ static void pair_thread(void *arg)
         printk("[bt] paired with %s%s%s\n", pr.name,
                pr.known ? " (the key kept from before)" : "",
                pr.enc_done > 0 ? ", encrypted" : "");
+        if (pr.enc_done > 0 && audio_hand_over(n)) {
+            links_resume();
+            adapter_give();
+            scanning = 0;
+            return;
+        }
     }
     uint8_t d[3] = { (uint8_t)pr.handle, (uint8_t)(pr.handle >> 8), 0x13 };
     send_command(OP_DISCONNECT, d, 3);
@@ -1656,6 +1732,7 @@ int bt_forget(const char *addr_text_in)
         addr_text(keys.k[i].addr, t);
         if (!strcmp(t, addr_text_in)) {
             struct link *l = link_find(keys.k[i].addr);
+            int sound = au.state != AU_OFF && !memcmp(au.addr, keys.k[i].addr, 6);
             memset(&keys.k[i], 0, sizeof(keys.k[i]));
             int r = keys_save();
             /* A keyboard forgotten is let go of at once - typing on it
@@ -1663,6 +1740,11 @@ int bt_forget(const char *addr_text_in)
             if (l) {
                 l->drop = 1;
                 for (int w = 0; w < 5000 && l->used && l->drop; w += 10)
+                    task_sleep(10);
+            }
+            if (sound) {
+                au.drop = 1;
+                for (int w = 0; w < 5000 && au.drop; w += 10)
                     task_sleep(10);
             }
             return r;
@@ -1864,11 +1946,12 @@ static void smp_rx(const uint8_t *m, int n)
    pieces of one connection's frame, which the controller does not mix
    with another's */
 #define L2CAP_CID_ATT       0x0004
-static uint8_t l2_buf[512];
+static uint8_t l2_buf[1024];       /* A2DP's signalling MTU is 672 */
 static int l2_have, l2_want;
 static uint16_t l2_handle;
 
 static void link_att(uint16_t handle, const uint8_t *pdu, int n);
+static int audio_frame(uint16_t handle, uint16_t cid, const uint8_t *p, int n);
 
 static void acl_in(const uint8_t *pkt, int n)
 {
@@ -1899,6 +1982,8 @@ static void acl_in(const uint8_t *pkt, int n)
         return;
     l2_want = 0;
     uint16_t cid = (uint16_t)(l2_buf[2] | (l2_buf[3] << 8));
+    if (audio_frame(handle, cid, l2_buf + 4, l2_have - 4))
+        return;
     if (handle == le.handle && le.conn > 0 && cid == L2CAP_CID_SMP)
         smp_rx(l2_buf + 4, l2_have - 4);
     else if (cid == L2CAP_CID_ATT)
@@ -2426,6 +2511,400 @@ static int le_hand_over(const struct neighbour *n)
     return 1;
 }
 
+/* --- headphones ----------------------------------------------------------
+ *
+ * Paired headphones are kept connected like keyboards, but over classic
+ * Bluetooth: an ACL connection made with the link key kept from the
+ * pairing (Authentication Requested, the key handed over when the
+ * controller asks for it), encrypted, and then A2DP on it
+ * (kernel/a2dp.c). One pair at a time - the sound goes to one place.
+ *
+ * Who connects: headphones switched on look for the last device they
+ * played from and page it, so their Connection Request is accepted;
+ * and this side pages them too - just after start-up, and again a
+ * while after they went away, less and less often - because many only
+ * try for a few seconds.
+ *
+ * The sound is sent from poll_event, whoever holds the adapter: a
+ * search or a pairing must not leave the headphones without it for
+ * seconds. The controller holds only so many ACL packets (Read Buffer
+ * Size); each one sent is counted until Number Of Completed Packets
+ * says it went, and a packet of sound waits for room rather than
+ * being sent into a full controller, which would throw it away.
+ */
+
+static void au_state(int state)
+{
+    au.state = state;
+    au.since = now_ms();
+}
+
+static int is_headphones(uint32_t cod)
+{
+    return ((cod >> 8) & 0x1F) == 0x04; /* the major class: audio/video */
+}
+
+static int au_frag_mtu(void)
+{
+    return acl_mtu < ACL_DATA_MAX ? acl_mtu : ACL_DATA_MAX;
+}
+
+/* An L2CAP frame to the headphones, in as many ACL packets as the
+   controller's size makes it: the first marked as a start (flushable,
+   as classic data is), the rest as continuations */
+static int au_send(void *ctx, uint16_t cid, const uint8_t *p, int n)
+{
+    static uint8_t frame[4 + A2DP_OUT_MAX];
+    (void)ctx;
+    if (n < 0 || n > A2DP_OUT_MAX || au.state < AU_AUTH)
+        return -1;
+    frame[0] = (uint8_t)n;
+    frame[1] = (uint8_t)(n >> 8);
+    frame[2] = (uint8_t)cid;
+    frame[3] = (uint8_t)(cid >> 8);
+    memcpy(frame + 4, p, (uint32_t)n);
+    int total = 4 + n, mtu = au_frag_mtu();
+    for (int at = 0; at < total;) {
+        int len = total - at < mtu ? total - at : mtu;
+        if (bt_acl_send(au.handle, at ? 0x01 : 0x02, 0, frame + at,
+                        (uint16_t)len) < 0)
+            return -1;
+        __sync_fetch_and_add(&au.inflight, 1);
+        at += len;
+    }
+    return 0;
+}
+
+/* Room for a frame of sound: one buffer is always left for the
+   signalling, which is not made to wait */
+static int au_room(void *ctx, int n)
+{
+    (void)ctx;
+    int mtu = au_frag_mtu();
+    int frags = (n + mtu - 1) / mtu;
+    int keep = acl_slots > 2 ? 1 : 0;
+    return au.inflight + frags <= acl_slots - keep;
+}
+
+static void completed_packets(const uint8_t *p, int plen)
+{
+    if (plen < 1)
+        return;
+    for (int i = 0; i < p[0] && 1 + i * 4 + 4 <= plen; i++) {
+        const uint8_t *e = p + 1 + i * 4;
+        uint16_t handle = (uint16_t)((e[0] | (e[1] << 8)) & 0x0FFF);
+        int count = e[2] | (e[3] << 8);
+        if (au.state >= AU_AUTH && handle == au.handle) {
+            int left = au.inflight - count;
+            au.inflight = left < 0 ? 0 : left;
+        }
+    }
+}
+
+/* From acl_in: a frame on the headphones' connection. 1 = theirs */
+static int audio_frame(uint16_t handle, uint16_t cid, const uint8_t *p, int n)
+{
+    if (au.state < AU_AUTH || au.state == AU_CLOSING || handle != au.handle)
+        return 0;
+    a2dp_rx(&au.a, cid, p, n, now_ms());
+    return 1;
+}
+
+/* From poll_event: the sound that is due */
+static void audio_poll(void)
+{
+    if (au.state == AU_UP)
+        a2dp_tick(&au.a, now_ms());
+}
+
+static void au_close(uint32_t retry_after)
+{
+    uint8_t d[3] = { (uint8_t)au.handle, (uint8_t)(au.handle >> 8), 0x13 };
+    au.retry_after = retry_after;
+    send_command(OP_DISCONNECT, d, 3);
+    au_state(AU_CLOSING);
+}
+
+/* Down, to be paged again later: soon after a first failure, then
+   less and less often - headphones in a drawer are paged every few
+   minutes, not every few seconds (a page holds the radio for five) */
+static void au_down(uint32_t after)
+{
+    static const uint32_t backoff[4] = { 5000, 15000, 60000, 300000 };
+    if (!after)
+        after = backoff[au.tries < 3 ? au.tries : 3];
+    if (au.tries < 1000)
+        au.tries++;
+    au.retry_at = now_ms() + after;
+    au.inflight = 0;
+    au_state(AU_DOWN);
+}
+
+static void au_connected(const uint8_t *p)
+{
+    au.handle = (uint16_t)((p[1] | (p[2] << 8)) & 0x0FFF);
+    au.inflight = 0;
+    au.told = 0;
+    a2dp_init(&au.a, au_send, au_room, (void *)0);
+    uint8_t h[2] = { (uint8_t)au.handle, (uint8_t)(au.handle >> 8) };
+    au_state(AU_AUTH);
+    send_command(OP_AUTH_REQUESTED, h, 2);
+}
+
+/* The events of the headphones' connection. 1 = theirs */
+static int audio_event(uint8_t code, const uint8_t *p, int plen)
+{
+    if (au.state == AU_OFF)
+        return 0;
+    int ours = plen >= 3 && au.state >= AU_AUTH &&
+               ((p[1] | (p[2] << 8)) & 0x0FFF) == au.handle;
+    uint8_t r[24];
+    switch (code) {
+    case EV_CONN_REQUEST:
+        if (plen < 10 || memcmp(p, au.addr, 6) || p[9] != 0x01)
+            return 0;
+        memcpy(r, p, 6);
+        if (au.state != AU_DOWN || links_paused) {
+            r[6] = 0x0D;                /* limited resources: later */
+            send_command(OP_REJECT_CONN, r, 7);
+            return 1;
+        }
+        r[6] = 0x01;                    /* they stay the central */
+        send_command(OP_ACCEPT_CONN, r, 7);
+        au_state(AU_ANSWERING);
+        return 1;
+    case EV_CONN_COMPLETE:
+        if (plen < 11 || memcmp(p + 3, au.addr, 6) ||
+            (au.state != AU_PAGING && au.state != AU_ANSWERING))
+            return 0;
+        if (p[0] != 0) {
+            au_down(0);
+            return 1;
+        }
+        au_connected(p);
+        return 1;
+    case EV_LINK_KEY_REQ:
+        if (plen < 6 || memcmp(p, au.addr, 6) || au.state != AU_AUTH)
+            return 0;
+        {
+            const struct bt_key *k = key_find(p);
+            memcpy(r, p, 6);
+            if (k && !k->le) {
+                memcpy(r + 6, k->key, 16);
+                send_command(OP_LINK_KEY_REPLY, r, 22);
+            } else {
+                send_command(OP_LINK_KEY_NEG, r, 6);
+            }
+        }
+        return 1;
+    case EV_IO_CAP_REQ:
+        /* The key was refused and the controller would pair afresh:
+           not without the person asking for it */
+        if (plen < 6 || memcmp(p, au.addr, 6) || au.state != AU_AUTH)
+            return 0;
+        memcpy(r, p, 6);
+        r[6] = 0x18;                    /* pairing not allowed */
+        send_command(OP_IO_CAP_NEG, r, 7);
+        return 1;
+    case EV_AUTH_COMPLETE:
+        if (!ours || au.state != AU_AUTH)
+            return 0;
+        if (p[0] != 0) {
+            printk("[bt] %s refused the key kept for it - pair it again\n",
+                   au.name);
+            au_close(LINK_REFUSED_MS * 5);
+            return 1;
+        }
+        r[0] = (uint8_t)au.handle;
+        r[1] = (uint8_t)(au.handle >> 8);
+        r[2] = 1;
+        au_state(AU_ENCRYPTING);
+        send_command(OP_SET_ENCRYPTION, r, 3);
+        return 1;
+    case EV_ENCRYPT_CHANGE:
+        if (!ours || au.state != AU_ENCRYPTING || plen < 4)
+            return 0;
+        if (p[0] == 0 && p[3]) {
+            au_state(AU_UP);
+            a2dp_begin(&au.a, now_ms());
+        } else {
+            au_close(LINK_REFUSED_MS);
+        }
+        return 1;
+    case EV_DISCONN_COMPLETE:
+        if (!ours)
+            return 0;
+        if (au.told)
+            printk("[bt] %s disconnected\n", au.name);
+        au.told = 0;
+        au.tries = 0;
+        au_down(au.retry_after);
+        au.retry_after = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* Paired headphones, if there are any, are the ones to keep connected */
+static void audio_sync(void)
+{
+    keys_load();
+    for (int i = 0; i < KEYS_MAX; i++) {
+        const struct bt_key *k = &keys.k[i];
+        if (!k->used || k->le || k->hid != KEPT_SOUND)
+            continue;
+        memset(&au, 0, (uint32_t)((uint8_t *)&au.a - (uint8_t *)&au));
+        memcpy(au.addr, k->addr, 6);
+        put_text(au.name, sizeof(au.name), k->name[0] ? k->name
+                                                       : "the headphones");
+        au.retry_at = now_ms() + 1000;
+        au_state(AU_DOWN);
+        return;
+    }
+}
+
+/* One round of the links thread for the headphones */
+static void audio_tick(void)
+{
+    uint32_t now = now_ms();
+    if (au.drop) {
+        if (au.state == AU_DOWN || au.state == AU_OFF) {
+            au.state = AU_OFF;
+            au.drop = 0;
+        } else if (au.state == AU_PAGING) {
+            send_command(OP_CREATE_CONN_CANCEL, au.addr, 6);
+            au.state = AU_OFF;
+            au.drop = 0;
+        } else if (au.state != AU_CLOSING) {
+            au_close(0);
+        }
+        return;
+    }
+    switch (au.state) {
+    case AU_OFF:
+        audio_sync();
+        return;
+    case AU_DOWN:
+        if (!links_paused && (int32_t)(now - au.retry_at) >= 0) {
+            uint8_t c[13];
+            memcpy(c, au.addr, 6);
+            c[6] = 0x18;                /* DM1 DH1 DM3 DH3 DM5 DH5 */
+            c[7] = 0xCC;
+            c[8] = 0x01;                /* page scan repetition mode R1 */
+            c[9] = 0;
+            c[10] = c[11] = 0;          /* no clock offset known */
+            c[12] = 1;                  /* a role switch is allowed */
+            au_state(AU_PAGING);
+            send_command(OP_CREATE_CONN, c, 13);
+        }
+        return;
+    case AU_PAGING:
+        /* a page answers in 5.12 s at most; this is for one never
+           answered at all */
+        if (now - au.since > 15000) {
+            send_command(OP_CREATE_CONN_CANCEL, au.addr, 6);
+            au_down(0);
+        }
+        return;
+    case AU_ANSWERING:
+    case AU_AUTH:
+    case AU_ENCRYPTING:
+        if (now - au.since > LINK_ANSWER_MS) {
+            if (au.state == AU_ANSWERING)
+                au_down(0);
+            else
+                au_close(5000);
+        }
+        return;
+    case AU_UP:
+        a2dp_tick(&au.a, now);
+        if (au.a.state == A2DP_FAILED) {
+            printk("[bt] %s: no sound - %s\n", au.name, au.a.why);
+            au.told = 0;
+            au_close(LINK_REFUSED_MS);
+        } else if (a2dp_ready(&au.a) && !au.told) {
+            au.told = 1;
+            au.tries = 0;
+            printk("[bt] %s connected: sound (%s)\n", au.name, au.a.text);
+        }
+        return;
+    case AU_CLOSING:
+        if (now - au.since > 3000)
+            au_down(au.retry_after);
+        return;
+    }
+}
+
+/* A pairing just made with headphones: A2DP on the pairing's own
+   connection, and if the stream opens, the connection is kept. 1 = it
+   did, and the pairing is not to close it. */
+static int audio_hand_over(const struct neighbour *n)
+{
+    if (!n || !is_headphones(n->cod))
+        return 0;
+    if (au.state != AU_OFF && au.state != AU_DOWN)
+        return 0;                       /* another pair is playing */
+    memset(&au, 0, (uint32_t)((uint8_t *)&au.a - (uint8_t *)&au));
+    memcpy(au.addr, pr.addr, 6);
+    put_text(au.name, sizeof(au.name), pr.name);
+    au.handle = pr.handle;
+    a2dp_init(&au.a, au_send, au_room, (void *)0);
+    au_state(AU_UP);
+    a2dp_begin(&au.a, now_ms());
+    for (uint32_t t = 0; t < 15000 && !a2dp_ready(&au.a) &&
+         au.a.state != A2DP_FAILED && au.state == AU_UP; t += 10)
+        if (poll_event() <= 0)
+            task_sleep(10);
+    if (!a2dp_ready(&au.a)) {
+        printk("[bt] %s: no sound - %s\n", au.name,
+               au.a.state == A2DP_FAILED ? au.a.why : "it did not answer");
+        au.state = AU_OFF;
+        return 0;
+    }
+    struct bt_key *k = key_find(pr.addr);
+    if (k && k->hid != KEPT_SOUND) {
+        k->hid = KEPT_SOUND;
+        keys_save();
+    }
+    au.told = 1;
+    printk("[bt] %s connected: sound (%s)\n", au.name, au.a.text);
+    return 1;
+}
+
+/* --- the sound calls' side (kernel/sound.c) ---------------------------- */
+
+int bt_audio_ready(void)
+{
+    return present && au.state == AU_UP && a2dp_ready(&au.a);
+}
+
+const char *bt_audio_name(void)
+{
+    return au.name;
+}
+
+const char *bt_audio_text(void)
+{
+    return bt_audio_ready() ? au.a.text : "";
+}
+
+int bt_audio_put(const int16_t *pcm, uint32_t frames)
+{
+    if (!bt_audio_ready())
+        return -1;
+    return (int)a2dp_put(&au.a, pcm, frames);
+}
+
+uint32_t bt_audio_queued(void)
+{
+    return bt_audio_ready() ? a2dp_queued(&au.a) : 0;
+}
+
+void bt_audio_drop(void)
+{
+    a2dp_drop(&au.a);
+}
+
 /* Every LE key marked as a keyboard or mouse has a link */
 static void links_sync(void)
 {
@@ -2459,6 +2938,16 @@ static void withdraw(void)
 static void links_pause(void)
 {
     links_paused = 1;
+    if (au.state == AU_PAGING) {
+        /* a page holds the radio: a search or a pairing waits for it
+           to be withdrawn, not for it to time out */
+        send_command(OP_CREATE_CONN_CANCEL, au.addr, 6);
+        for (uint32_t t = 0; t < 2000 && au.state == AU_PAGING; t += 10)
+            if (poll_event() <= 0)
+                task_sleep(10);
+        if (au.state == AU_PAGING)
+            au_down(0);
+    }
     withdraw();
     for (uint32_t t = 0; t < 2000 && initiating; t += 10)
         if (poll_event() <= 0)
@@ -2561,6 +3050,7 @@ static void links_thread(void *arg)
             links_sync();
             links_tick();
         }
+        audio_tick();
         int busy = 0;
         for (int i = 0; i < 16 && poll_event() > 0; i++)
             busy = 1;
@@ -2580,6 +3070,11 @@ int bt_connected(const char *addr_text_in)
         addr_text(links[i].addr, t);
         if (!strcmp(t, addr_text_in))
             return links[i].kinds;
+    }
+    if (bt_audio_ready()) {
+        addr_text(au.addr, t);
+        if (!strcmp(t, addr_text_in))
+            return BT_LINK_SOUND;
     }
     return 0;
 }

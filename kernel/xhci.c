@@ -229,6 +229,20 @@ static int poll_dci[SLOTS];
 static int poll_armed[SLOTS];
 static int poll_len[SLOTS];
 static uint8_t pbuf[SLOTS][POLL_BUF] __attribute__((aligned(64)));
+/* Bulk OUT left on the ring rather than waited for
+   (xhci_bulk_out_queue): which endpoints, their buffers, and the TRB
+   each buffer's transfer went into while it is out. */
+#define ASYNC_EPS  2
+#define ASYNC_BUFS 8
+#define ASYNC_BUF  2048
+static struct {
+    int slot, dci;
+    uint64_t trb[ASYNC_BUFS];          /* its TRB while in flight, else 0 */
+    int failed;
+} aout[ASYNC_EPS];
+/* aligned to their size, so none crosses the 64 KiB line */
+static uint8_t abuf[ASYNC_EPS][ASYNC_BUFS][ASYNC_BUF]
+    __attribute__((aligned(ASYNC_BUF)));
 
 /* Transfers that have finished, waiting for the device they belong to.
  *
@@ -346,11 +360,12 @@ static struct spinlock ring_lock = SPINLOCK_FREE;
 static volatile uint32_t cmd_turn;
 
 /* Puts a TRB into a ring; returns where it went, which is how the
-   controller's answer to a command names the command. */
-static uint64_t insert(struct ring *p, uint64_t param, uint32_t status,
-                       uint32_t control)
+   controller's answer to a command names the command. With the ring
+   lock already held, for a caller that must note that place before
+   the answer can be sorted. */
+static uint64_t insert_held(struct ring *p, uint64_t param, uint32_t status,
+                            uint32_t control)
 {
-    irqflags_t flags = spin_lock_irq(&ring_lock);
     struct trb *t = &p->trb[p->index];
     uint64_t at = fiz(t);
 
@@ -368,6 +383,14 @@ static uint64_t insert(struct ring *p, uint64_t param, uint32_t status,
         p->index = 0;
         p->cycle ^= 1;
     }
+    return at;
+}
+
+static uint64_t insert(struct ring *p, uint64_t param, uint32_t status,
+                       uint32_t control)
+{
+    irqflags_t flags = spin_lock_irq(&ring_lock);
+    uint64_t at = insert_held(p, param, status, control);
     spin_unlock_irq(&ring_lock, flags);
     return at;
 }
@@ -404,6 +427,7 @@ static int event(struct trb *result)
    control word - and that byte is the only reason two devices can
    share one ring at all. */
 static int iso_event(int slot, int dci, const struct trb *t);
+static int async_event(int slot, int dci, const struct trb *t);
 
 static void sort_events(void)
 {
@@ -433,6 +457,10 @@ static void sort_events(void)
            one would be taken for the reply to a control transfer on
            the same device */
         if (iso_event(s, (int)((t.control >> 16) & 0x1F), &t))
+            continue;
+        /* Nor is a queued bulk OUT's: nobody waits for it, and filed
+           it would be the next control transfer's answer */
+        if (async_event(s, (int)((t.control >> 16) & 0x1F), &t))
             continue;
         int next = (done[s - 1].head + 1) % COMPS;
         if (next == done[s - 1].tail)
@@ -1258,6 +1286,12 @@ int xhci_bulk_endpoint(int slot, int in_ep, int out_ep, int maxpacket)
 
     ring_setup(&ep_pier[slot - 1][2], ep_trb[slot - 1][2]);
     ring_setup(&ep_pier[slot - 1][3], ep_trb[slot - 1][3]);
+    /* what was queued on the old ring will never be answered */
+    irqflags_t flags = spin_lock_irq(&ring_lock);
+    for (int k = 0; k < ASYNC_EPS; k++)
+        if (aout[k].slot == slot)
+            memset(&aout[k], 0, sizeof aout[k]);
+    spin_unlock_irq(&ring_lock, flags);
 
     uint8_t *we = in_ctx[slot - 1];
     memset(we, 0, CTX_BYTES);
@@ -1383,6 +1417,109 @@ int xhci_bulk_in_poll(int slot, int ep, void *data, int len)
 int xhci_bulk_out(int slot, int ep, const void *data, int len)
 {
     return bulk_transfer(slot, ep, (void *)(uintptr_t)data, len, 0);
+}
+
+/* --- bulk OUT that is not waited for ---------------------------------
+ *
+ * A Bluetooth adapter is handed its ACL data a few hundred bytes at a
+ * time, and headphones need well over a hundred of those pieces a
+ * second. Waiting for each one to be taken costs a round trip through
+ * the controller per piece - and under QEMU's emulation, whose answer
+ * comes only once this core stops spinning for it, 40-odd
+ * milliseconds: a stream that needs a packet every 13 ms got one every
+ * 70. Nothing is gained by the wait either: the adapter says itself,
+ * in its Number Of Completed Packets, when it has room for more.
+ *
+ * So a piece is copied into a buffer of the endpoint's own, put on
+ * the ring and left there. Its completion is recognised by the TRB it
+ * names and only frees the buffer; a failure is kept for the next
+ * call to report, which is as soon as a sender can do anything about
+ * it. The buffers and the TRBs in flight are declared above, with the
+ * other endpoints' state. */
+
+/* Called with the ring lock held, from sort_events: 1 = it was ours */
+static int async_event(int slot, int dci, const struct trb *t)
+{
+    uint64_t at = (uint64_t)t->p0 | ((uint64_t)t->p1 << 32);
+    for (int k = 0; k < ASYNC_EPS; k++) {
+        if (aout[k].slot != slot || aout[k].dci != dci)
+            continue;
+        for (int b = 0; b < ASYNC_BUFS; b++) {
+            if (aout[k].trb[b] != at)
+                continue;
+            aout[k].trb[b] = 0;
+            int code = (int)(t->status >> 24);
+            if (code != CODE_OK && code != CODE_SHORT)
+                aout[k].failed = 1;
+            return 1;
+        }
+    }
+    return 0;          /* a transfer somebody is waiting for */
+}
+
+/* How long a sender waits for a buffer to come free: the adapter has
+   stopped taking data if all of them are still out after this */
+#define ASYNC_WAIT_MS 1000
+
+int xhci_bulk_out_queue(int slot, int ep, const void *data, int len)
+{
+    if (!base || slot < 1 || slot > SLOTS || len <= 0)
+        return -1;
+    if (len > ASYNC_BUF)
+        return bulk_transfer(slot, ep, (void *)(uintptr_t)data, len, 0) == len
+                   ? 0 : -1;
+    int dci = dci_dir(ep, 0);
+
+    irqflags_t flags = spin_lock_irq(&ring_lock);
+    int k = -1;
+    for (int i = 0; i < ASYNC_EPS && k < 0; i++)
+        if (aout[i].slot == slot && aout[i].dci == dci)
+            k = i;
+    for (int i = 0; i < ASYNC_EPS && k < 0; i++)
+        if (!aout[i].slot) {
+            k = i;
+            memset(&aout[k], 0, sizeof aout[k]);
+            aout[k].slot = slot;
+            aout[k].dci = dci;
+        }
+    spin_unlock_irq(&ring_lock, flags);
+    if (k < 0)         /* more such endpoints than expected: wait instead */
+        return bulk_transfer(slot, ep, (void *)(uintptr_t)data, len, 0) == len
+                   ? 0 : -1;
+
+    uint32_t start = pit_ticks();
+    uint32_t az = start + ASYNC_WAIT_MS / 10 + 1;
+    for (;;) {
+        sort_events();
+        flags = spin_lock_irq(&ring_lock);
+        if (aout[k].failed) {
+            aout[k].failed = 0;
+            spin_unlock_irq(&ring_lock, flags);
+            return -1;
+        }
+        int b = 0;
+        while (b < ASYNC_BUFS && aout[k].trb[b])
+            b++;
+        if (b < ASYNC_BUFS) {
+            memcpy(abuf[k][b], data, (uint32_t)len);
+            /* noted under the same lock that sorts the events: its
+               completion cannot be looked at before it is known */
+            aout[k].trb[b] = insert_held(&ep_pier[slot - 1][3],
+                                         fiz(abuf[k][b]), (uint32_t)len,
+                                         ((uint32_t)TRB_NORMAL << 10) |
+                                         TRB_IOC);
+            spin_unlock_irq(&ring_lock, flags);
+            doorbells[slot] = (uint32_t)dci;
+            return 0;
+        }
+        spin_unlock_irq(&ring_lock, flags);
+        if (pit_ticks() >= az)
+            return -1;
+        if (task_scheduler_ready())
+            task_sleep(pit_ticks() - start < YIELD_TICKS ? 0 : 1);
+        else
+            io_wait();
+    }
 }
 
 int xhci_bulk_in(int slot, int ep, void *data, int len)
@@ -1688,6 +1825,11 @@ int xhci_release(int slot)
         armed[slot - 1][k] = int_dci[slot - 1][k] = 0;
     poll_dci[slot - 1] = poll_armed[slot - 1] = 0;
     done[slot - 1].head = done[slot - 1].tail = 0;
+    irqflags_t flags = spin_lock_irq(&ring_lock);
+    for (int k = 0; k < ASYNC_EPS; k++)
+        if (aout[k].slot == slot)
+            memset(&aout[k], 0, sizeof aout[k]);
+    spin_unlock_irq(&ring_lock, flags);
     return 0;
 }
 

@@ -156,7 +156,7 @@ SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pm
             kbdmap pci ata ahci nvme blk fs tfs3 tfs4 tfs3to4 rtl8139 net dhcp tcp video \
             mouse desktop acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
-            e1000 rtl8168 virtio_net netdev smp random hid hidin gatt iwlwifi acpios power \
+            e1000 rtl8168 virtio_net netdev smp random hid hidin gatt sbc a2dp sound iwlwifi acpios power \
             devices uvc ipc wpa wlan vol
 OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/switch64.o \
@@ -217,6 +217,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/unet64.elf \
                $(BUILD)/user64/guiapp64.elf $(BUILD)/user64/gdeaf.elf \
                $(BUILD)/user64/seq.elf $(BUILD)/user64/spin.elf \
+               $(BUILD)/user64/sndtone.elf \
                $(BUILD)/user64/mkwall.elf \
                $(BUILD)/user64/swaptest64.elf \
                $(BUILD)/user64/shmwrite64.elf \
@@ -2300,6 +2301,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    unet64=$(BUILD)/user64/unet64.elf \
 	    guiapp=$(BUILD)/user64/guiapp64.elf gdeaf=$(BUILD)/user64/gdeaf.elf \
 	    seq=$(BUILD)/user64/seq.elf spin=$(BUILD)/user64/spin.elf \
+	    sndtone=$(BUILD)/user64/sndtone.elf \
 	    mkwall=$(BUILD)/user64/mkwall.elf \
 	    swaptest64=$(BUILD)/user64/swaptest64.elf \
 	    shmwrite64=$(BUILD)/user64/shmwrite64.elf \

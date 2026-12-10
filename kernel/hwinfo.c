@@ -25,6 +25,7 @@
 #include "include/part.h"
 #include "include/pci.h"
 #include "include/hda.h"
+#include "include/sound.h"
 #include "include/string.h"
 #include "include/gpt.h"
 #include "include/pit.h"
@@ -273,7 +274,7 @@ void hwinfo_volume(const char *arg)
 {
     uint32_t v = 0;
 
-    if (!hda_present()) {
+    if (!sound_present()) {
         printk("volume: there is no sound (see 'hardware')\n");
         return;
     }

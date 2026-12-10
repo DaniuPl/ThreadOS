@@ -22,6 +22,7 @@
 #include "../kernel/include/user.h"
 #include "../kernel/include/install.h"
 #include "../kernel/include/hda.h"
+#include "../kernel/include/sound.h"
 #include "../kernel/include/clip.h"
 #include "../kernel/include/config.h"
 #include "../kernel/include/biglock.h"
@@ -1715,7 +1716,7 @@ static void handle(struct regs *r)
             r->rax = (uint64_t)-1;
             return;
         }
-        info.present = (uint32_t)hda_present();
+        info.present = (uint32_t)sound_present();
         info.volume = (uint32_t)hda_volume();
         info.muted = (uint32_t)hda_muted();
         info.steps = (uint32_t)hda_volume_steps();
@@ -1732,26 +1733,26 @@ static void handle(struct regs *r)
         r->rax = 0;
         return;
     case SYS64_SND_BEEP:
-        r->rax = (uint64_t)(int64_t)hda_beep((uint32_t)a1, (uint32_t)a2);
+        r->rax = (uint64_t)(int64_t)sound_beep((uint32_t)a1, (uint32_t)a2);
         return;
     case SYS64_SND_STREAM: {
         static int16_t samples[HDA_STREAM_MAX_FRAMES * 2];
         int result = -1;
         if ((int64_t)a1 == SND_STREAM_BEGIN) {
-            result = hda_stream_begin();
+            result = sound_begin();
         } else if ((int64_t)a1 == SND_STREAM_WRITE) {
-            if (hda_stream_owned() && a3 <= HDA_STREAM_MAX_FRAMES &&
+            if (sound_owned() && a3 <= HDA_STREAM_MAX_FRAMES &&
                 (!a3 || paging64_user_range(a2, a3 * 4))) {
                 if (a3)
                     memcpy(samples, (const void *)(uintptr_t)a2,
                            (size_t)(a3 * 4));
-                result = hda_stream_write(samples, (uint32_t)a3);
+                result = sound_write(samples, (uint32_t)a3);
             } else if (a3 <= HDA_STREAM_MAX_FRAMES && a3 &&
                        !paging64_user_range(a2, a3 * 4)) {
                 result = -1;
             }
         } else if ((int64_t)a1 == SND_STREAM_END) {
-            result = hda_stream_end();
+            result = sound_end();
         }
         r->rax = (uint64_t)(int64_t)result;
         return;

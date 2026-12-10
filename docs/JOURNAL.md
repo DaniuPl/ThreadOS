@@ -12253,3 +12253,83 @@ works and is checked by `make test`.
       second, and the adapter never answered its Reset. A controller
       takes every write as a ring; the model now counts another
       endpoint of the slot with a TRB waiting as rung too.
+
+- [x] **Bluetooth headphones: A2DP with an SBC encoder, and the sound
+      calls routed to them**
+      (kernel/a2dp.c, kernel/include/a2dp.h, kernel/sbc.c,
+      kernel/include/sbc.h, kernel/sound.c, kernel/include/sound.h,
+      kernel/bt.c, kernel/include/bt.h, kernel/xhci.c,
+      kernel/include/xhci.h, kernel/usbhc.c, kernel/include/usbhc.h,
+      kernel64/shell64.c, kernel64/syscall64.c, kernel64/task64.c,
+      kernel/desktop.c, kernel/hwinfo.c, user64/sndtone.c, Makefile,
+      tests/fuzz/a2dp_harness.c, scripts/fuzz_parsers.py,
+      scripts/btadapter.py, scripts/btsink.py,
+      scripts/tests/t_bta2dp.py, scripts/tests/t_intelusb.py)
+      Headphones could be found and paired, and then nothing played in
+      them. Paired headphones are now kept connected the way keyboards
+      are, over classic Bluetooth: paged just after start-up and, less
+      and less often, after they go away, and let in when they page us
+      themselves; encrypted with the key kept from the pairing. On the
+      link, kernel/a2dp.c is the source's side of A2DP: the L2CAP
+      signalling channel, AVDTP's DISCOVER, the capabilities of each
+      free audio sink until one takes SBC, SET_CONFIGURATION with the
+      best it offers (48 kHz, stereo before joint stereo before dual
+      channel before mono, the most blocks, loudness allocation, a
+      bitpool of 51 or what they allow), OPEN, the transport channel,
+      and then START when there is sound and SUSPEND after 2.5 s of
+      quiet. Their own questions are answered on the same channel: a
+      pause button's SUSPEND holds the stream for 3 s, after which the
+      rest plays; their START plays it at once; DISCOVER, GET_CONFIG
+      and a configuration of theirs while one is in use get the
+      answers AVDTP gives. kernel/sbc.c encodes SBC in integers (the
+      kernel does not touch the FPU): the eight-band analysis filter
+      from the specification's window, scale factors, and the bit
+      allocation the sink works out again from them. The RTP packets
+      carry as many frames as the transport's MTU takes, and are sent
+      at the pace they play from a ring of 16384 frames, never more
+      than 40 ms ahead; the controller is sent only as many ACL
+      packets as it has buffers (Read Buffer Size, counted back by
+      Number Of Completed Packets).
+      kernel/sound.c sits under the sound calls: while headphones are
+      connected, the stream, the beep and the level meter go to them,
+      with loudness applied to the samples in the codec's shape (0.4 dB
+      a percentage point: 'volume 50' is 20 dB down); otherwise they go
+      to the codec as before. The beep keeps its phase in a 32-bit turn
+      rather than a period of whole samples, which made 880 Hz into
+      889. 'bt' says "connected: sound (SBC, 48 kHz, stereo, bitpool
+      51)"; 'beep' says where it beeps. sndtone (new) plays a sine of
+      one note in each ear, for the test and for anyone checking which
+      side is which.
+      Under QEMU the stream first ran at a fifth of real time: each ACL
+      piece was a bulk transfer waited for, and QEMU's answer to one
+      arrives only once the guest stops spinning for it - about 44 ms a
+      piece, with more than a hundred pieces a second to send. The
+      xHCI driver can now leave a bulk OUT on the ring
+      (xhci_bulk_out_queue): the data is copied into one of eight
+      buffers of the endpoint's own, its completion is recognised by
+      the TRB it names and only frees the buffer, and a failure is
+      reported by the next call. bt_acl_send uses it; the adapter's
+      own count of completed packets already says when it has room.
+      Other controllers send the old way.
+      t_bta2dp (new) gives scripts/btadapter.py headphones
+      (scripts/btsink.py: an A2DP sink with an AAC and an SBC end
+      point, which checks every message it is sent). Found and paired
+      with nothing asked, they are configured as above, and a 3 s tone
+      is decoded by FFmpeg: every sample there, 440 Hz in the left ear
+      and 1000 Hz in the right at the level played, RTP stamps exact,
+      3 s of sound sent in 3 s, ACL packets within the controller's
+      size and buffer count. 'volume 50' measures -20.00 dB; the beep
+      is 880 Hz for 14400 samples. Paused from the headphones, nothing
+      is sent until the host plays the rest by itself 3 s later; paused
+      and played again, the sound comes back at once, and none of the
+      8 s is lost. Switched off they are paged once in 8 s, not over
+      and over; switched on they connect with the kept key. After a
+      restart, other headphones (joint stereo only, bitpool up to 35,
+      MTU 672) behind another controller (four buffers of 1021 bytes)
+      are connected by the host itself and decode right; forgotten,
+      they are let go and not paged again. fuzz_parsers.py runs the
+      AVDTP dialogue against the same sink in Python with random end
+      points, capabilities and MTUs, checking the choice against a
+      model of it and the sound with FFmpeg, and feeds the parser
+      damaged messages under the sanitizers. t_intelusb builds the new
+      files against its model of a laptop's controller.

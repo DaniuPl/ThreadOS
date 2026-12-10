@@ -81,6 +81,11 @@ int xhci_bulk_out(int slot, int ep, const void *data, int len);
 int xhci_bulk_in(int slot, int ep, void *data, int len);
 /* A bulk IN read as an interrupt one is: 0 nothing yet, n bytes, -1 */
 int xhci_bulk_in_poll(int slot, int ep, void *data, int len);
+/* A bulk OUT copied and left on the ring, not waited for: 0 queued,
+   -1 when an earlier one failed or none of the endpoint's buffers came
+   free in time. For a device that says by other means when it has
+   taken the data - a Bluetooth adapter's ACL. */
+int xhci_bulk_out_queue(int slot, int ep, const void *data, int len);
 
 /* An isochronous IN endpoint - a camera's - for one stream at a time.
    open: declares it ('raw_mps' as the descriptor writes it, extra

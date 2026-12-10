@@ -24,10 +24,18 @@ Around it, three neighbours:
   be carried out of reach and back, and it asks the host a question of
   its own (an MTU exchange), as real ones do.
 
+and, when a test asks for them, headphones - classic Bluetooth again,
+paired with no question asked (they have no screen and no buttons:
+Just Works), and then an A2DP sink: scripts/btsink.py is their side of
+L2CAP and AVDTP. They can be switched off, and on again, when they
+connect to the host themselves, as headphones do.
+
 and a controller as strict as a real one about what it says: an event
 the host's event mask leaves out is not sent. That is the mistake that
 hid every LE device from the first version of the driver - bit 61, the
-LE meta event, is off after a reset.
+LE meta event, is off after a reset. It holds only so many ACL packets
+(Read Buffer Size) and says when each has gone (Number Of Completed
+Packets); a host that sends more, or longer ones, is noted.
 
 What the host sent is kept in 'commands', for the test to look at.
 """
@@ -40,6 +48,7 @@ import time
 
 from usbredir import SUCCESS, STALL, TYPE_INTERRUPT, TYPE_BULK
 import usbredir as u
+import btsink
 
 EVENTS_EP, ACL_OUT, ACL_IN = 1, 2, 2
 EVENTS_MAXPACKET = 16          # small, as on many adapters: events in pieces
@@ -55,7 +64,10 @@ CREATE_CONN, DISCONNECT, AUTH_REQUESTED = 0x0405, 0x0406, 0x0411
 LINK_KEY_REPLY, LINK_KEY_NEG = 0x040B, 0x040C
 IO_CAP_REPLY, USER_CONFIRM, USER_CONFIRM_NEG = 0x042B, 0x042C, 0x042D
 SET_ENCRYPTION, WRITE_SSP_MODE = 0x0413, 0x0C56
+CREATE_CONN_CANCEL, ACCEPT_CONN, REJECT_CONN = 0x0408, 0x0409, 0x040A
+IO_CAP_NEG, READ_BUFFER_SIZE = 0x0434, 0x1005
 HANDLE = 0x0042
+HP_HANDLE = 0x0046              # the headphones' connection
 LE_CREATE_CONN, LE_START_ENC = 0x200D, 0x2019
 LE_CREATE_CANCEL = 0x200E
 LE_ACCEPT_CLEAR, LE_ACCEPT_ADD = 0x2010, 0x2011
@@ -80,6 +92,32 @@ class Phone:
     name = "Pixel 8"
     cod = 0x5A020C               # a smartphone, offering telephony and more
     rssi = -48
+
+
+class Headphones:
+    """Classic Bluetooth headphones: no input, no output (Just Works),
+    and an A2DP sink behind them"""
+    addr = "4c:87:5d:0a:b0:01"
+    name = "ThreadOS Headphones"
+    cod = 0x240418               # audio: headphones, rendering
+    rssi = -52
+    handle = HP_HANDLE
+
+    def __init__(self, seps=None, media_mtu=895):
+        self.on = True               # switched on, and in reach
+        self.connected = self.encrypted = False
+        self.link_key = None         # kept across boots, as theirs is
+        self.pairings = 0
+        self.page = None             # a page of the host's, being answered
+        self.requesting = False      # our Connection Request is out
+        self.rejected = 0
+        self.io_refused = 0
+        self.seps = seps
+        self.media_mtu = media_mtu
+        self.sink = None             # this connection's L2CAP and AVDTP
+        self.sinks = []              # every connection's
+        self.l2 = b""                # an L2CAP frame being put together
+        self.l2_want = 0
 
 
 class LeDevice:
@@ -327,11 +365,21 @@ class BtAdapter:
     address = "00:1b:dc:0f:4e:21"
     local_name = "ThreadOS test adapter"
 
-    def __init__(self, eir=True):
+    def __init__(self, eir=True, headphones=None, acl=(310, 6)):
         # eir=False: an adapter from before extended inquiry results
         # (Bluetooth 2.0), which refuses inquiry mode 2 - the phone's
         # name then has to be asked for
         self.eir = eir
+        self.hp = headphones
+        self.acl_len, self.acl_num = acl
+        self.acl_lock = threading.Lock()
+        self.inflight = 0            # ACL packets of the host's we hold
+        self.most_inflight = 0
+        self.to_complete = 0         # sent on, to be reported done
+        self.acl_sizes = []          # the length of every packet to them
+        self.acl_wrong = []          # what the host did a controller won't take
+        if headphones:
+            threading.Thread(target=self.completer, daemon=True).start()
         self.device = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x0200,
                                   0xE0, 0x01, 0x01, 64, self.vendor,
                                   self.product, 0x0100, 1, 2, 0, 1)
@@ -464,6 +512,10 @@ class BtAdapter:
         elif op == READ_LOCAL_NAME:
             name = self.local_name.encode()
             self.complete(op, b"\0" + name + bytes(248 - len(name)))
+        elif op == READ_BUFFER_SIZE:
+            # ACL length and count, SCO length and count
+            self.complete(op, struct.pack("<BHBHH", 0, self.acl_len, 64,
+                                          self.acl_num, 0))
         elif op == READ_VERSION:
             # HCI 4.0 (6), revision, LMP 4.0, maker 0x0002 (Intel), subversion
             self.complete(op, struct.pack("<BBHBHH", 0, 6, 0x1000, 6, 2,
@@ -491,10 +543,11 @@ class BtAdapter:
             self.complete(op)
         elif op == REMOTE_NAME and len(p) == 10:
             self.status(op)
-            if p[:6] == addr_bytes(self.phone.addr) and self.allowed(7):
-                name = self.phone.name.encode()
-                self.event(0x07, b"\0" + p[:6] + name +
-                           bytes(248 - len(name)), later=0.4)
+            for d in (self.phone, self.hp):
+                if d and p[:6] == addr_bytes(d.addr) and self.allowed(7):
+                    name = d.name.encode()
+                    self.event(0x07, b"\0" + p[:6] + name +
+                               bytes(248 - len(name)), later=0.4)
         elif op == WRITE_SSP_MODE and len(p) == 1:
             self.ssp = p[0] == 1
             self.complete(op)
@@ -507,10 +560,16 @@ class BtAdapter:
             self.le_disconnects += 1
             self.le_disconnect(self.le_by_handle(
                 struct.unpack("<H", p[:2])[0]), 0x16)
+        elif self.hp_owns(op, p):
+            self.hp_command(op, p)
         elif op in (CREATE_CONN, AUTH_REQUESTED, LINK_KEY_REPLY, LINK_KEY_NEG,
                     IO_CAP_REPLY, USER_CONFIRM, USER_CONFIRM_NEG,
                     SET_ENCRYPTION, DISCONNECT):
             self.pairing(op, p)
+        elif op == CREATE_CONN_CANCEL and len(p) == 6:
+            self.complete(op, b"\x02" + p)      # no such connection asked for
+        elif op in (ACCEPT_CONN, REJECT_CONN, IO_CAP_NEG):
+            self.status(op, 0x02)
         elif op == WRITE_INQUIRY_MODE:
             self.complete(op, b"\x12")        # invalid parameters
         else:
@@ -518,8 +577,18 @@ class BtAdapter:
 
     def inquire(self, seconds):
         """The phone answers a little after the inquiry starts, in the
-        form the inquiry mode says - if the mask lets that form through"""
-        ph = self.phone
+        form the inquiry mode says - if the mask lets that form through;
+        the headphones, when there are any and they are on, just after"""
+        heard = [self.phone]
+        if self.hp and self.hp.on:
+            heard.append(self.hp)
+        for k, ph in enumerate(heard):
+            self.answer_inquiry(ph, 0.5 + 0.15 * k)
+        if self.allowed(0):
+            # (a test's inquiry need not take the whole of its length)
+            self.event(0x01, b"\0", later=min(seconds, 2.0))
+
+    def answer_inquiry(self, ph, later):
         a, cod = addr_bytes(ph.addr), struct.pack("<I", ph.cod)[:3]
         clock = struct.pack("<H", 0x1234)
         mode = self.inquiry_mode
@@ -527,16 +596,13 @@ class BtAdapter:
             eir = ad(0x09, ph.name.encode()) + ad(0x01, b"\x06")
             self.event(0x2F, b"\x01" + a + b"\x01\x00" + cod + clock +
                        struct.pack("<b", ph.rssi) + eir + bytes(240 - len(eir)),
-                       later=0.5)
+                       later=later)
         elif mode == 1 and self.allowed(33):
             self.event(0x22, b"\x01" + a + b"\x01\x00" + cod + clock +
-                       struct.pack("<b", ph.rssi), later=0.5)
+                       struct.pack("<b", ph.rssi), later=later)
         elif self.allowed(1):
             self.event(0x02, b"\x01" + a + b"\x01\x00\x00" + cod + clock,
-                       later=0.5)
-        if self.allowed(0):
-            # (a test's inquiry need not take the whole of its length)
-            self.event(0x01, b"\0", later=min(seconds, 2.0))
+                       later=later)
 
     def advertise(self):
         """The watch advertises with no name; its scan response has it.
@@ -739,6 +805,10 @@ class BtAdapter:
 
     def bulk_out(self, ep, data):
         """ACL data from the host: an L2CAP frame in one piece"""
+        if self.hp and len(data) >= 4 and \
+                struct.unpack("<H", data[:2])[0] & 0x0FFF == self.hp.handle:
+            self.hp_acl(data)
+            return
         if len(data) < 8:
             return
         handle, n = struct.unpack("<HH", data[:4])
@@ -813,6 +883,226 @@ class BtAdapter:
                                             st["pres"], 0, 1,
                                             addr_bytes(self.address),
                                             addr_bytes(d.addr)))
+
+    # --- the headphones: a classic connection, and A2DP over it -------------
+
+    def hp_owns(self, op, p):
+        """Is this command about the headphones (their address, or their
+        connection's handle)?"""
+        hp = self.hp
+        if not hp:
+            return False
+        if op in (CREATE_CONN, LINK_KEY_REPLY, LINK_KEY_NEG, IO_CAP_REPLY,
+                  USER_CONFIRM, USER_CONFIRM_NEG, CREATE_CONN_CANCEL,
+                  ACCEPT_CONN, REJECT_CONN, IO_CAP_NEG):
+            return p[:6] == addr_bytes(hp.addr)
+        if op in (AUTH_REQUESTED, SET_ENCRYPTION, DISCONNECT):
+            return len(p) >= 2 and hp.connected and \
+                struct.unpack("<H", p[:2])[0] & 0x0FFF == hp.handle
+        return False
+
+    def hp_command(self, op, p):
+        hp = self.hp
+        a, h = addr_bytes(hp.addr), struct.pack("<H", hp.handle)
+        if op == CREATE_CONN:
+            if len(p) != 13:
+                return self.status(op, 0x12)
+            if hp.connected or hp.page:
+                return self.status(op, 0x0B)     # it exists already
+            self.status(op)
+            # a page answered, or one that times out - in a second here,
+            # not the 5.12 s of a real one
+            hp.page = threading.Timer(0.3 if hp.on else 1.0, self.hp_paged)
+            hp.page.start()
+        elif op == CREATE_CONN_CANCEL:
+            page, hp.page = hp.page, None
+            if page is None:
+                return self.complete(op, b"\x02" + a)
+            page.cancel()
+            self.complete(op, b"\0" + a)
+            if self.allowed(2):
+                self.event(0x03, b"\x02" + h + a + b"\x01\x00")
+        elif op == ACCEPT_CONN and len(p) == 7:
+            if not hp.requesting:
+                return self.status(op, 0x02)
+            hp.requesting = False
+            self.status(op)
+            self.hp_connect(later=0.1)
+        elif op == REJECT_CONN and len(p) == 7:
+            if not hp.requesting:
+                return self.status(op, 0x02)
+            hp.requesting = False
+            hp.rejected += 1
+            self.status(op)
+            if self.allowed(2):
+                self.event(0x03, bytes([p[6]]) + h + a + b"\x01\x00",
+                           later=0.05)
+        elif op == AUTH_REQUESTED:
+            self.status(op)
+            if self.allowed(22):
+                self.event(0x17, a, later=0.05)   # Link Key Request
+        elif op == LINK_KEY_REPLY and len(p) == 22:
+            self.complete(op, b"\0" + a)
+            ok = hp.link_key is not None and p[6:] == hp.link_key
+            if self.allowed(5):
+                self.event(0x06, (b"\0" if ok else b"\x06") + h, later=0.05)
+        elif op == LINK_KEY_NEG:
+            self.complete(op, b"\0" + a)
+            if self.ssp and self.allowed(48):
+                self.event(0x31, a, later=0.05)   # IO Capability Request
+        elif op == IO_CAP_REPLY and len(p) == 9:
+            self.complete(op, b"\0" + a)
+            # no input, no output, no out-of-band data, dedicated bonding
+            # without MITM protection: nothing to compare
+            if self.allowed(49):
+                self.event(0x32, a + b"\x03\x00\x02", later=0.05)
+            if self.allowed(50):
+                self.event(0x33, a + struct.pack("<I", 0), later=0.1)
+        elif op == IO_CAP_NEG and len(p) == 7:
+            self.complete(op, b"\0" + a)
+            hp.io_refused += 1
+            if self.allowed(53):
+                self.event(0x36, b"\x18" + a, later=0.05)
+            if self.allowed(5):
+                self.event(0x06, b"\x18" + h, later=0.1)
+        elif op == USER_CONFIRM:
+            self.complete(op, b"\0" + a)
+            hp.link_key = os.urandom(16)
+            hp.pairings += 1
+            if self.allowed(53):
+                self.event(0x36, b"\0" + a, later=0.05)
+            if self.allowed(23):     # unauthenticated, P-192
+                self.event(0x18, a + hp.link_key + b"\x04", later=0.08)
+            if self.allowed(5):
+                self.event(0x06, b"\0" + h, later=0.12)
+        elif op == USER_CONFIRM_NEG:
+            self.complete(op, b"\0" + a)
+            if self.allowed(5):
+                self.event(0x06, b"\x05" + h, later=0.1)
+        elif op == SET_ENCRYPTION and len(p) == 3:
+            self.status(op)
+            hp.encrypted = p[2] == 1
+            if self.allowed(7):
+                self.event(0x08, b"\0" + h + bytes([p[2]]), later=0.05)
+            # what real headphones ask first, once the link is up
+            threading.Timer(0.15, lambda s=hp.sink: s and s.ask_info()).start()
+        elif op == DISCONNECT and len(p) == 3:
+            self.status(op)
+            self.hp_drop(0x16, later=0.05)
+
+    def hp_paged(self):
+        hp = self.hp
+        if hp.page is None:
+            return                          # withdrawn meanwhile
+        hp.page = None
+        if hp.on:
+            self.hp_connect(later=None)
+        elif self.allowed(2):               # page timeout
+            self.event(0x03, b"\x04" + struct.pack("<H", hp.handle) +
+                       addr_bytes(hp.addr) + b"\x01\x00")
+        self.flush_later()
+
+    def hp_send(self, cid, payload):
+        """An L2CAP frame from the headphones, in one ACL packet"""
+        self.acl_send(self.hp, cid, payload, 0)
+
+    def hp_connect(self, later):
+        hp = self.hp
+        hp.connected, hp.encrypted = True, False
+        hp.l2, hp.l2_want = b"", 0
+        with self.acl_lock:
+            self.inflight = self.to_complete = 0
+        hp.sink = btsink.Sink(self.hp_send, seps=hp.seps,
+                              media_mtu=hp.media_mtu)
+        hp.sinks.append(hp.sink)
+        if self.allowed(2):
+            self.event(0x03, b"\0" + struct.pack("<H", hp.handle) +
+                       addr_bytes(hp.addr) + b"\x01\x00", later=later)
+
+    def hp_drop(self, reason, later=None):
+        hp = self.hp
+        hp.connected = hp.encrypted = False
+        with self.acl_lock:
+            self.inflight = self.to_complete = 0
+        if self.allowed(4):
+            self.event(0x05, b"\0" + struct.pack("<H", hp.handle) +
+                       bytes([reason]), later=later)
+
+    def hp_acl(self, data):
+        """An ACL packet of the host's for the headphones: no longer than
+        the controller said it takes, no more of them waiting than it
+        holds; the L2CAP frame put together from its pieces"""
+        hp = self.hp
+        flags, n = struct.unpack("<HH", data[:4])
+        pb = (flags >> 12) & 3
+        body = bytes(data[4:4 + n])
+        with self.acl_lock:
+            self.inflight += 1
+            self.most_inflight = max(self.most_inflight, self.inflight)
+            if self.inflight > self.acl_num:
+                self.acl_wrong.append("%d packets held, %d room"
+                                      % (self.inflight, self.acl_num))
+            self.to_complete += 1
+        self.acl_sizes.append(n)
+        if n > self.acl_len or n != len(body):
+            self.acl_wrong.append("a packet of %d bytes, at most %d"
+                                  % (n, self.acl_len))
+        if not hp.connected or not hp.sink:
+            return
+        if pb in (0, 2):
+            if hp.l2_want:
+                self.acl_wrong.append("a frame started before the last ended")
+            if len(body) < 4:
+                self.acl_wrong.append("a start without its L2CAP header")
+                return
+            hp.l2, hp.l2_want = body, 4 + struct.unpack("<H", body[:2])[0]
+        elif pb == 1:
+            if not hp.l2_want:
+                self.acl_wrong.append("a continuation of nothing")
+                return
+            hp.l2 += body
+        else:
+            self.acl_wrong.append("packet boundary flags %d" % pb)
+            return
+        if len(hp.l2) > hp.l2_want:
+            self.acl_wrong.append("a frame longer than its header says")
+            hp.l2, hp.l2_want = b"", 0
+        elif len(hp.l2) == hp.l2_want:
+            cid = struct.unpack("<H", hp.l2[2:4])[0]
+            frame, hp.l2, hp.l2_want = hp.l2[4:], b"", 0
+            hp.sink.frame(cid, frame)
+
+    def completer(self):
+        """The packets go out over the air a few milliseconds after they
+        came, and the host is told (Number Of Completed Packets, which
+        no event mask switches off)"""
+        while True:
+            time.sleep(0.004)
+            with self.acl_lock:
+                k, self.to_complete = self.to_complete, 0
+                self.inflight -= k
+            if k and self.hp.connected:
+                self.send_event(bytes([0x13, 5, 1]) +
+                                struct.pack("<HH", self.hp.handle, k))
+
+    def switch_off(self):
+        """The headphones switched off: the link is lost (as far as the
+        host knows, the other side ended it)"""
+        hp = self.hp
+        hp.on = False
+        if hp.connected:
+            self.hp_drop(0x13, later=0.05)
+            self.flush_later()
+
+    def switch_on(self):
+        """Switched on: they connect to the last host they played from"""
+        hp = self.hp
+        hp.on = True
+        if not hp.connected and self.allowed(3):
+            hp.requesting = True
+            self.event(0x04, addr_bytes(hp.addr) +
+                       struct.pack("<I", hp.cod)[:3] + b"\x01", later=0.05)
+            self.flush_later()
 
     # --- the keyboard, in a person's hands ---------------------------------
 

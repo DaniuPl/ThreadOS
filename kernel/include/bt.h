@@ -14,8 +14,9 @@
  * interrupt endpoint.
  *
  * HCI commands and events plus the ACL bulk framing, pairing (classic
- * Secure Simple Pairing, LE legacy pairing) and keyboards and mice over
- * LE (HID over GATT, kernel/gatt.c) are here. QEMU has no Bluetooth
+ * Secure Simple Pairing, LE legacy pairing), keyboards and mice over
+ * LE (HID over GATT, kernel/gatt.c) and headphones over classic
+ * Bluetooth (A2DP, kernel/a2dp.c) are here. QEMU has no Bluetooth
  * device, so t_bt checks recorded packets and, against an adapter it
  * makes up (scripts/btadapter.py), the conversation that finds devices.
  */
@@ -100,6 +101,18 @@ int bt_paired_list(char names[][32], char addrs[][18], int max);
    now: BT_LINK_KEYS | BT_LINK_POINTER, or 0 when it is not. */
 #define BT_LINK_KEYS    1
 #define BT_LINK_POINTER 2
+#define BT_LINK_SOUND   4               /* headphones, playing what we play */
 int bt_connected(const char *addr);
+
+/* Paired headphones (A2DP) are connected the same way, over classic
+   Bluetooth. While they are, the sound calls play through them
+   (kernel/sound.c): put takes 16-bit stereo at 48 kHz and says how
+   many frames it took (0 when full, -1 when they went away). */
+int bt_audio_ready(void);
+const char *bt_audio_name(void);
+const char *bt_audio_text(void);        /* the codec's settings, in words */
+int bt_audio_put(const int16_t *pcm, uint32_t frames);
+uint32_t bt_audio_queued(void);
+void bt_audio_drop(void);
 
 #endif
