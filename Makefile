@@ -503,6 +503,7 @@ $(BUILD)/user64/gcode.elf: user64/gcode.c user/uapi.h user/udraw.h \
 $(BUILD)/user64/ggallery.elf: user64/ggallery.c user/uapi.h user/udraw.h \
                               user/upng.h user/ujpeg.h user/ugif.h \
                               user/uwebp.h user/usvg.h user/uinflate.h \
+                              user/uexif.h \
                               user64/usys64.h user64/compat64.h \
                               $(LIBC64) libc/libc64.ld \
                               | $(BUILD)/user64 $(BUILD)/libc64

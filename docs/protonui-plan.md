@@ -293,5 +293,14 @@ makes it - because it is ProtonUI v2's own catalogue.
   events (RRULE is kept but only the first is drawn), times in another
   zone (TZID, UTC) are taken as the clock's own, and there is no
   dragging of a block - it is moved with the keys.
+- **Gallery in Weave: done** (journal: "Gallery, drawn in Weave").
+  user64/ggallery.c: Days, Months and Folders, the pictures in squares
+  of one size under the day they were taken (Exif, user/uexif.h, or
+  the file's time), knots to pick them and Move to Trash into Files'
+  Trash; one picture on its own with Back and "4 / 6". Not like the
+  design yet: the window's title has no "Pictures · November" after
+  it (a program cannot set a second part of its title), picking a
+  range with Shift is not there, and the Mixer beside it in the same
+  design is still the classic one.
 
 **In all: about 13 to 15 working days** for stages 1-7.

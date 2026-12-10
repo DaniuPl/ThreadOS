@@ -762,6 +762,46 @@ JPEG_GRADIENT = base64.b64decode(
     "fAvT9z+ldPpPgXp+5/Su/wBJ8Cng+T+ldPpPgQ8fuf0r5PGcQ76n9BcNcU/D7x//2Q==")
 
 
+def exif_tiff(big=False, ifd0=None, sub=None):
+    """An Exif block's TIFF, written here byte by byte as a camera writes
+    one: ASCII tags in the first directory (ifd0) and in the Exif
+    directory (sub, which the first links to by tag 0x8769), in either
+    byte order - Pillow only ever writes the Intel one. A JPEG wants
+    b"Exif\\0\\0" in front of it; a PNG's eXIf chunk and a WebP's EXIF
+    chunk take it as it is. What a test expects from it is read back by
+    Pillow, not taken from here."""
+    e = ">" if big else "<"
+
+    def directory(tags, at, link):
+        entries = []
+        n = len(tags) + (link is not None)
+        data_at = at + 2 + n * 12 + 4
+        data = b""
+        for tag in sorted(tags):
+            value = tags[tag].encode() + b"\0"
+            if len(value) <= 4:
+                field = value.ljust(4, b"\0")
+            else:
+                field = struct.pack(e + "I", data_at + len(data))
+                data += value + b"\0" * (len(value) & 1)
+            entries.append((tag, struct.pack(e + "HHI", tag, 2, len(value)) +
+                            field))
+        if link is not None:
+            entries.append((0x8769, struct.pack(e + "HHII", 0x8769, 4, 1,
+                                                link)))
+        entries.sort()
+        return (struct.pack(e + "H", n) + b"".join(b for _, b in entries) +
+                struct.pack(e + "I", 0) + data)
+
+    head = (b"MM" if big else b"II") + struct.pack(e + "HI", 42, 8)
+    ifd0 = ifd0 or {}
+    if not sub:
+        return head + directory(ifd0, 8, None)
+    first = directory(ifd0, 8, 0)
+    first = directory(ifd0, 8, 8 + len(first))
+    return head + first + directory(sub, 8 + len(first), None)
+
+
 _FONT8X8 = None
 
 
@@ -2651,10 +2691,13 @@ class Qemu:
     n_win = 0
 
     def launch_menu(self, name):
-        """Starts a program from the menu, by the name it runs under"""
+        """Starts a program from the menu, by the name it runs under - in
+        the second column when the menu has two and it stands there"""
         self.open_menu()
-        self.click(MENU_X0 + 60,
-                   menu_y(name, top=menu_top(h=self.size()[1])))
+        h = self.size()[1]
+        room = _bar_room(h=h)
+        self.click(MENU_X0 + menu_x(name, room) + 60,
+                   menu_y(name, top=menu_top(h=h), room=room))
         self.n_win += 1
 
     def launch_dock(self, k, n_w=None, **kw):

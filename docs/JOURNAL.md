@@ -12020,3 +12020,47 @@ works and is checked by `make test`.
       the new one's UID and DTSTAMP, the kept LOCATION and alarm,
       X-WR-CALNAME, and lines of CRLF no longer than 75 octets. CI
       installs icalendar for it.
+- [x] **Gallery, drawn in Weave, by the day a picture was taken**
+      (user64/ggallery.c, user/uexif.h)
+      Gallery is drawn as Media.dc.html has it when the style is Weave:
+      a bar with Days, Months and Folders and how many pictures there
+      are, and under it the pictures in squares all of one size - the
+      picture filling its square, its middle cut to the square's shape,
+      the corners rounded - under the name of the day, month or folder
+      they belong to, the newest first. A folder of photographs copied
+      from a phone all carry the afternoon they were copied, so a
+      picture's day is the camera's: the Exif date (DateTimeOriginal,
+      then DateTimeDigitized, then an editor's DateTime) read by a new
+      header, user/uexif.h, out of a JPEG's APP1, a PNG's eXIf or a
+      WebP's EXIF chunk, in either byte order; only the first 16 KiB of
+      each file are read while the folder is listed, and a WebP that
+      keeps its Exif at the end moves to its day when it is read whole
+      for its square. Folders one level down are shown too. A knot in a
+      square's corner picks it (once one is picked a click anywhere on a
+      square does), and Move to Trash moves the picked ones into
+      ~/.Trash with the records Files keeps in ~/.Trash/.index, so Files
+      can put them back. A click opens one picture on its own, with
+      Back and "4 / 6"; the arrows go along the grid's order. The
+      classic Gallery stays in the other styles.
+      t_galleryweave: six pictures made by Pillow, each dated where a
+      different program puts the date - Exif in a JPEG (Intel order), a
+      PNG's eXIf (Motorola order), an editor's DateTime only, a WebP
+      with its Exif past the first 16 KiB, no Exif and a file time, a
+      picture one folder down from last year. The days are read off the
+      screen where the layout puts them (with End for the last, which
+      has its year), the wide and the tall picture's middle bands fill
+      their squares' edges, corners and knots are as drawn, picking
+      shows the outline, the count and Move to Trash, the opened
+      picture is whole and "4 / 6", Months and Folders name their
+      groups; two pictures moved to the Trash leave four, and in Polish
+      the days are Polish and the bar says "4 zdjęcia". The disk image
+      read afterwards has both pictures in ~/.Trash byte for byte, one
+      renamed past the edited.jpg already there, and .index the record
+      that was there then one for each, as user/gfiles.c lays them out.
+      scripts/fuzz_parsers.py runs uexif.h on damaged pictures under
+      the sanitizers, and holds the dates it finds in 36 pictures
+      against Pillow's reading of them.
+      Running t_gallery and t_camera beside it showed both failing to
+      open their program since the menu went to two columns: ptest's
+      launch_menu clicked every name in the first column. It now
+      clicks in the column the name stands in.

@@ -697,6 +697,15 @@ static const struct translation translations[] = {
     { "Title", "Tytuł" },
     { "all day", "cały dzień" },
     { "more", "więcej" },
+    { "Days", "Dni" },
+    { "Months", "Miesiące" },
+    { "Folders", "Foldery" },
+    { "Move to Trash", "Przenieś do Kosza" },
+    { "No pictures yet.", "Nie ma jeszcze zdjęć." },
+    { "Put them in the Gallery folder in your home,", "Włóż je do folderu Gallery w katalogu domowym," },
+    { "or take some with the Camera.", "albo zrób je Aparatem." },
+    { "cannot be shown", "nie da się pokazać" },
+    { "This picture cannot be shown.", "Tego zdjęcia nie da się pokazać." },
 };
 
 static volatile int polish;

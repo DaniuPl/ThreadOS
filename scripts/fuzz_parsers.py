@@ -1342,7 +1342,7 @@ def seeds(workdir):
     out = {"x509": [], "ecdsa": [], "html": [], "http": [],
            "inflate": [], "jpeg": [], "cookie": [], "gif": [], "png": [],
            "svg": [], "webp": [],
-           "brotli": [], "woff": []}
+           "brotli": [], "woff": [], "exif": []}
 
     for tag, keyargs in [("rsa", ["-newkey", "rsa:2048"]),
                          ("p256", ["-newkey", "ec", "-pkeyopt",
@@ -1440,7 +1440,76 @@ def seeds(workdir):
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     from ptest import JPEG_IMAGE           # noqa: E402 - it lives there
     out["jpeg"].append(JPEG_IMAGE)
+    out["exif"] += [e for e, _ in exif_samples()]
     return out
+
+
+def exif_samples():
+    """Pictures with an Exif date, as (file, what Pillow reads as their
+    date or None): a JPEG, a PNG and a WebP, each in both byte orders,
+    with the date where cameras put it, only where an editor puts it,
+    both (the camera's wins), a camera with no clock set (the next tag
+    then), and none at all"""
+    from PIL import Image
+    import io
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    from ptest import exif_tiff             # noqa: E402
+
+    kinds = [({}, {0x9003: "2030:06:11 15:04:05"}),
+             ({0x0132: "2029:12:24 08:00:59"}, {}),
+             ({0x0132: "2001:02:03 04:05:06"}, {0x9003: "2030:01:31 23:59:58"}),
+             ({}, {0x9003: "0000:00:00 00:00:00", 0x9004: "2028:07:04 12:00:00"}),
+             ({0x010F: "Maker", 0x0110: "Model 7"}, {0x9003: "    :  :     :  :  "}),
+             (None, None)]
+    out = []
+    im = Image.new("RGB", (24, 16), (40, 90, 200))
+    for big in (False, True):
+        for ifd0, sub in kinds:
+            tiff = exif_tiff(big, ifd0, sub) if ifd0 is not None else None
+            for fmt, prefix in (("JPEG", b"Exif\0\0"), ("PNG", b""),
+                                ("WEBP", b"Exif\0\0")):
+                buf = io.BytesIO()
+                if tiff:
+                    im.save(buf, fmt, exif=prefix + tiff)
+                else:
+                    im.save(buf, fmt)
+                data = buf.getvalue()
+                read = Image.open(io.BytesIO(data)).getexif()
+                want = None
+                for v in (read.get_ifd(0x8769).get(0x9003),
+                          read.get_ifd(0x8769).get(0x9004), read.get(0x0132)):
+                    if want is None and exif_date_valid(v):
+                        want = v
+                out.append((data, want))
+    return out
+
+
+def exif_date_valid(v):
+    """What user/uexif.h takes for a date: the shape, and numbers a clock
+    can show"""
+    import re
+    m = re.fullmatch(r"(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)", v or "")
+    if not m:
+        return False
+    y, mo, d, h, mi, s = (int(x) for x in m.groups())
+    return y >= 1 and 1 <= mo <= 12 and 1 <= d <= 31 and h <= 23 and \
+        mi <= 59 and s <= 60
+
+
+def exif_whens(binary):
+    """The Gallery's Exif dates against Pillow's reading of the same
+    files: the ones that came out different"""
+    wrong = []
+    for i, (data, want) in enumerate(exif_samples()):
+        path = os.path.join(os.path.dirname(binary), "sample.exif")
+        with open(path, "wb") as f:
+            f.write(data)
+        run = subprocess.run([binary, "exifwhen", path], capture_output=True,
+                             text=True, timeout=30)
+        got = run.stdout.strip()
+        if got != (want or "none"):
+            wrong.append("sample %d: got %s, want %s" % (i, got, want))
+    return wrong
 
 
 def gif_samples():
@@ -1700,6 +1769,11 @@ def main():
         print("  PNGs against Pillow's reading of them: %d wrong" % len(bad))
         for b in bad:
             failures.append(("pngpixels", b, "the pixels differ"))
+        bad = exif_whens(binary)
+        print("  Exif dates against Pillow's reading of them: %d wrong"
+              % len(bad))
+        for b in bad:
+            failures.append(("exifwhen", b, "the dates differ"))
         wrong = fdt_layouts(fbinary, workdir)
         print("  device trees against what they were made with: %d wrong"
               % len(wrong))

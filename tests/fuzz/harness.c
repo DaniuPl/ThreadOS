@@ -8,7 +8,7 @@
  * data that was correct.
  *
  * Usage: harness <x509|html|http|ecdsa|inflate|jpeg|cookie|gif|png|svg|webp|
- *                 brotli|woff> <file>
+ *                 brotli|woff|exif> <file>
  */
 
 #include <stdio.h>
@@ -26,6 +26,7 @@
 #include "usvg.h"
 #include "uwebp.h"
 #include "uwoff2.h"
+#include "uexif.h"
 
 #define MAX_INPUT (1 << 20)
 
@@ -290,6 +291,26 @@ static void run_gifpixels(const unsigned char *data, size_t len)
     free(out);
 }
 
+/* A picture's Exif date (user/uexif.h): the Gallery reads it from
+   any file put among a person's pictures */
+static void run_exif(const unsigned char *data, size_t len)
+{
+    struct exif_when w;
+    exif_when(data, len, &w);
+}
+
+/* Not a fuzz target: the date found, for scripts/fuzz_parsers.py to
+   hold against what Pillow reads from the same file */
+static void run_exifwhen(const unsigned char *data, size_t len)
+{
+    struct exif_when w;
+    if (exif_when(data, len, &w) == 0)
+        printf("%04d:%02d:%02d %02d:%02d:%02d\n", w.year, w.month, w.day,
+               w.hour, w.min, w.sec);
+    else
+        printf("none\n");
+}
+
 /* A PNG into a buffer as large as its header asks, within reason */
 static int png_run(const unsigned char *data, size_t len, unsigned char **px,
                    int *w, int *h, const char **why)
@@ -413,6 +434,10 @@ int main(int argc, char **argv)
         run_brotli(input, len);
     else if (!strcmp(argv[1], "woff"))
         run_woff(input, len);
+    else if (!strcmp(argv[1], "exif"))
+        run_exif(input, len);
+    else if (!strcmp(argv[1], "exifwhen"))
+        run_exifwhen(input, len);
     else {
         fprintf(stderr, "no such parser: %s\n", argv[1]);
         free(input);
