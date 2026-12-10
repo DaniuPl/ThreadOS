@@ -252,9 +252,10 @@ makes it - because it is ProtonUI v2's own catalogue.
   programs now reach (SYS64_VOLUME, kernel/vol.c): copies of the home a
   day at a time, only what changed copied again; the days as knots on a
   thread; a folder as it was, each file the same, changed since or
-  deleted since; a file brought back beside the one there is. Not like
-  the design yet: no copy at night by itself ("next tonight") - nothing
-  starts a program on a schedule.
+  deleted since; a file brought back beside the one there is. The copy
+  at night came with the schedule (journal: "The schedule"): the first
+  Copy now puts "daily 02:00 gmend --copy" in ~/.schedule, which the
+  desktop runs, and the screen says "next tonight".
 - **Skein: done** (journal: "Skein, the music player"). user64/gskein.c:
   ~/Music through FFmpeg, albums woven from their pictures' colours,
   the queue as a thread, the waveform spun as it plays, the shuttle

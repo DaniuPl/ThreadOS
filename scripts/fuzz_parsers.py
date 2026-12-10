@@ -1342,7 +1342,7 @@ def seeds(workdir):
     out = {"x509": [], "ecdsa": [], "html": [], "http": [],
            "inflate": [], "jpeg": [], "cookie": [], "gif": [], "png": [],
            "svg": [], "webp": [],
-           "brotli": [], "woff": [], "exif": []}
+           "brotli": [], "woff": [], "exif": [], "sched": []}
 
     for tag, keyargs in [("rsa", ["-newkey", "rsa:2048"]),
                          ("p256", ["-newkey", "ec", "-pkeyopt",
@@ -1441,6 +1441,14 @@ def seeds(workdir):
     from ptest import JPEG_IMAGE           # noqa: E402 - it lives there
     out["jpeg"].append(JPEG_IMAGE)
     out["exif"] += [e for e, _ in exif_samples()]
+    # a schedule, its first eight bytes the minute its times count from,
+    # and a record of when its tasks ran
+    out["sched"] += [
+        b"\x00\x00\x00\x00\x03\xc5\x4a\x18\n# tasks\n"
+        b"daily 02:00 gmend --copy\nweekly sat 09:00 gpaint\n"
+        b"hourly :45 gmon\ndayly 3:00 x\n",
+        b"1a2b3c4d 63309240\n0badf00d 1\nzz 5\n",
+        b"weekly sun 23:59 " + b"x" * 94 + b"\n\tdaily\t00:00\tgclock  \r\n"]
     return out
 
 
@@ -1510,6 +1518,77 @@ def exif_whens(binary):
         if got != (want or "none"):
             wrong.append("sample %d: got %s, want %s" % (i, got, want))
     return wrong
+
+
+def sched_whens(binary, rng):
+    """The schedule's times against Python's datetime: random tasks and a
+    random minute, each task's line as the file keeps it, its number
+    (FNV-1a of that line), when it was last due and when it is next.
+    Returns what came out different."""
+    import datetime
+    epoch = datetime.datetime(1970, 1, 1)
+    wdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+    wrong = []
+    for round_ in range(20):
+        now = epoch + datetime.timedelta(
+            minutes=rng.randrange(0, 100 * 366 * 1440))
+        lines, want, bad = [], [], 0
+        for _ in range(SCHED_ROUND):
+            kind = rng.choice(["hourly", "daily", "weekly", "bad"])
+            h, m = rng.randrange(24), rng.randrange(60)
+            cmd = rng.choice(["gclock", "gmend --copy", "gcalc -x y"])
+            if kind == "hourly":
+                line = "hourly :%02d %s" % (m, cmd)
+                prev = now.replace(minute=m, second=0)
+                if prev > now:
+                    prev -= datetime.timedelta(hours=1)
+                step = datetime.timedelta(hours=1)
+            elif kind == "daily":
+                line = "daily %02d:%02d %s" % (h, m, cmd)
+                prev = now.replace(hour=h, minute=m, second=0)
+                if prev > now:
+                    prev -= datetime.timedelta(days=1)
+                step = datetime.timedelta(days=1)
+            elif kind == "weekly":
+                d = rng.randrange(7)
+                line = "weekly %s %02d:%02d %s" % (wdays[d], h, m, cmd)
+                prev = now.replace(hour=h, minute=m, second=0)
+                while prev > now or prev.weekday() != d:
+                    prev -= datetime.timedelta(days=1)
+                step = datetime.timedelta(days=7)
+            else:
+                lines.append(rng.choice(["daily 24:00 x", "weekly xyz 01:00 x",
+                                         "hourly 5 x", "daily 01:00",
+                                         "nightly 01:00 x", "daily 1:00 x"]))
+                bad += 1
+                continue
+            # the file may space a line out; the canonical form may not
+            spaced = line.replace(" ", rng.choice([" ", "  ", "\t"]), 1)
+            lines.append(spaced)
+            h32 = 2166136261
+            for b in line.encode():
+                h32 = ((h32 ^ b) * 16777619) & 0xFFFFFFFF
+            mins = lambda t: int((t - epoch).total_seconds()) // 60
+            want.append("%s\t%08x\t%d\t%d" % (line, h32, mins(prev),
+                                                mins(prev + step)))
+        path = os.path.join(os.path.dirname(binary), "sched.txt")
+        with open(path, "w") as f:
+            f.write("%d\n" % (int((now - epoch).total_seconds()) // 60))
+            f.write("\n".join(lines) + "\n")
+        run = subprocess.run([binary, "schedwhen", path], capture_output=True,
+                             text=True, timeout=30)
+        got = run.stdout.splitlines()
+        want.append("bad %d" % bad)
+        for g, w in zip(got, want):
+            if g != w:
+                wrong.append("round %d: got %r, want %r" % (round_, g, w))
+        if len(got) != len(want):
+            wrong.append("round %d: %d lines, want %d" % (round_, len(got),
+                                                          len(want)))
+    return wrong
+
+
+SCHED_ROUND = 30
 
 
 def gif_samples():
@@ -1774,6 +1853,11 @@ def main():
               % len(bad))
         for b in bad:
             failures.append(("exifwhen", b, "the dates differ"))
+        bad = sched_whens(binary, rng)
+        print("  schedule times against Python's datetime: %d wrong"
+              % len(bad))
+        for b in bad:
+            failures.append(("schedwhen", b, "the times differ"))
         wrong = fdt_layouts(fbinary, workdir)
         print("  device trees against what they were made with: %d wrong"
               % len(wrong))

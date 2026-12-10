@@ -19,6 +19,8 @@ changed, a list the same, a file since deleted. Under Weave:
   has them; the bytes of what is new or changed are there, as the image
   holds them; what did not change is not copied again but pointed at
   the earlier day; and the thread has the new day as Today
+  the first Copy now puts Mend's copy at night in ~/.schedule (read
+  off the disk image), which the screen says: "next tonight"
 
 Run on its own or through scripts/run_tests.py.
 """
@@ -118,6 +120,9 @@ def walk_home(e):
 
 def after(img, stick, start, today):
     e = Ext2Image(img)
+    sched = e.read("/home/admin/.schedule")
+    check(f"on the disk, ~/.schedule has Mend's copy at night ({sched!r})",
+          sched == b"daily 02:00 gmend --copy\n")
     back = e.read("/home/admin/Documents/notes (Tuesday).txt")
     now = e.read("/home/admin/Documents/notes.txt")
     check(f"on the disk: the note brought back beside the one there is "
@@ -221,6 +226,10 @@ def run(q):
     check(f"the screen: the files are copied ({title!r}), and Documents as "
           f"it was ({shown})", title == "Your files are copied" and
           shown == ["notes.txt", "market-list.txt", "budget.csv"])
+    sub = q.read_ui(ox + d("PAD_X") + d("BADGE") + 14, oy + d("PAD_Y") + 42,
+                    420, px=d("STATE_SUB_PX"), face="inter", screen=scr)
+    check(f"nothing is copied at night before the first Copy now ({sub!r})",
+          sub.startswith("On ") and "MENDSTICK" in sub and "next" not in sub)
 
     # the changed note, brought back beside the one there is
     seen = len(q.serial())
@@ -246,8 +255,16 @@ def run(q):
     check(f"Copy now: copied to the stick, and the thread has a second day "
           f"({today})", "[mend] copied" in out and "to MENDSTICK" in out and
           today is not None)
+    check("and the first copy asks for one each night (~/.schedule)",
+          "[mend] each night: daily 02:00 gmend --copy" in out)
     time.sleep(1)
     scr = q.screen_raw()
+    sub = q.read_ui(ox + d("PAD_X") + d("BADGE") + 14, oy + d("PAD_Y") + 42,
+                    420, px=d("STATE_SUB_PX"), face="inter", screen=scr,
+                    charset=UiFont.CHARSET + "\u00b7")
+    check(f"which the screen says: copied today, the next copy tonight "
+          f"({sub!r})", re.match(r"Today at \d+:\d\d, to MENDSTICK", sub) and
+          sub.endswith(" \u00b7 next tonight"))
     # the second of two knots is at the thread's right end
     right = cw - d("PAD_X") - 10
     lab = q.find_ui(ox + right - 60, ox + right + 20,

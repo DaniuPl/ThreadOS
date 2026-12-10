@@ -231,6 +231,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/gfind.elf \
                $(BUILD)/user64/gnotes.elf \
                $(BUILD)/user64/gmend.elf \
+               $(BUILD)/user64/schedule.elf \
                $(BUILD)/user64/gskein.elf \
                $(BUILD)/user64/gtasks.elf \
                $(BUILD)/user64/udtest.elf \
@@ -467,13 +468,22 @@ $(BUILD)/user64/gnotes.elf: user64/gnotes.c user/uapi.h user/udraw.h \
 	$(call LIBC64_LINK,$(BUILD)/libc64/gnotes.o) -o $@
 
 # Mend: the backup, on a stick - musl, for a home of any size
-$(BUILD)/user64/gmend.elf: user64/gmend.c user/uapi.h user/udraw.h \
+$(BUILD)/user64/gmend.elf: user64/gmend.c user/usched.h user/uapi.h user/udraw.h \
                            user/ugui.h user64/usys64.h user64/compat64.h \
                            $(LIBC64) libc/libc64.ld \
                            | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Iuser -D_GNU_SOURCE -DTHREADOS_LIBC \
 	    -Wall -Wextra -c $< -o $(BUILD)/libc64/gmend.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/gmend.o) -o $@
+
+# schedule: the programs the desktop starts at a time (user/usched.h)
+$(BUILD)/user64/schedule.elf: user64/schedule.c user/usched.h user/uapi.h \
+                              user64/usys64.h user64/compat64.h \
+                              $(LIBC64) libc/libc64.ld \
+                              | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Iuser -D_GNU_SOURCE -DTHREADOS_LIBC \
+	    -Wall -Wextra -c $< -o $(BUILD)/libc64/schedule.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/schedule.o) -o $@
 
 # Skein: the music player - musl for its playing thread, FFmpeg (the
 # build gmedia links) for every kind of file and its tags and pictures
@@ -2290,6 +2300,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    gfind=$(BUILD)/user64/gfind.elf \
 	    gnotes=$(BUILD)/user64/gnotes.elf \
 	    gmend=$(BUILD)/user64/gmend.elf \
+	    schedule=$(BUILD)/user64/schedule.elf \
 	    gskein=$(BUILD)/user64/gskein.elf \
 	    gtasks=$(BUILD)/user64/gtasks.elf \
 	    udtest=$(BUILD)/user64/udtest.elf \
@@ -2436,6 +2447,8 @@ $(BUILD)/64/%.o: kernel/%.c $(ACPICA_STAMP) kernel/acpica/acthreados.h \
                  $(KERNEL_HEADERS) | $(BUILD)/64
 	$(CC) $(ACPICA_OWN) -c $< -o $@
 
+# the desktop starts the tasks of ~/.schedule, read as user/usched.h reads it
+$(BUILD)/64/desktop.o: user/usched.h
 $(BUILD)/64/wpa.o: user/uwpa.h user/uaes.h user/usha1.h
 
 $(KERNEL64): $(OBJS64) $(ACPICA_LIB) kernel64/linker64.ld

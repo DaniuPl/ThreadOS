@@ -21,12 +21,20 @@
  * The home is copied but for what begins with a dot (the system's own),
  * files up to 16 MiB each.
  *
+ * The first copy made with Copy now puts "daily 02:00 gmend --copy" in
+ * ~/.schedule (user/usched.h), and the desktop starts Mend so each
+ * night - or, for a machine that was off then, when it is next on: with
+ * --copy it opens no window, copies, says how it went as a notification
+ * and ends. A copy the person did not ask for at that moment has to be
+ * one they asked for once, so nothing is scheduled before the first.
+ *
  * What it does is said on the serial port, for scripts/tests/t_mend.py:
  *
  *   [mend] drawn W H
  *   [mend] stick LABEL KIND on disk N | [mend] no stick
  *   [mend] days N: DAY DAY ...
  *   [mend] copied N files, M new or changed, to LABEL
+ *   [mend] each night: daily 02:00 gmend --copy
  *   [mend] chose DAY
  *   [mend] row NAME STATE
  *   [mend] brought back PATH as NAME
@@ -42,6 +50,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "ugui.h"
+#include "usched.h"
 
 /* --- where things are (scripts/tests/t_mend.py reads these) ---------- */
 
@@ -342,11 +351,11 @@ static void copy_tree(const char *rel)
     closedir(d);
 }
 
-static void copy_now(void)
+static int copy_now(void)
 {
     if (!have_stick || !mounted()) {
         snprintf(note, sizeof(note), "There is no stick to copy to");
-        return;
+        return -1;
     }
     char day[11];
     today(day);
@@ -361,7 +370,7 @@ static void copy_now(void)
     list_len = 0;
     list_out = open_memstream(&list_buf, &list_len);
     if (!list_out)
-        return;
+        return -1;
     fprintf(list_out, "#mend 1 %lld\n", (long long)time(NULL));
     copy_tree("");
     fclose(list_out);
@@ -382,6 +391,7 @@ static void copy_now(void)
     pick = ndays - 1;
     if (pick >= 0)
         load_day(days[pick]);
+    return r == 0 ? 0 : -1;
 }
 
 /* --- a folder as it was ---------------------------------------------- */
@@ -537,6 +547,76 @@ static uint32_t mix(uint32_t a, uint32_t b, int alpha)
     return r << 16 | g << 8 | bl;
 }
 
+/* --- the copy at night (~/.schedule, user/usched.h) ------------------ */
+
+#define NIGHT_TASK "daily 02:00 gmend --copy"
+
+/* Mend's own task in the person's schedule, when there is one: the
+   desktop starts "gmend --copy" at its time */
+static int night_task(struct sched_task *out)
+{
+    char path[300], text[SCHED_FILE_MAX + 1];
+    snprintf(path, sizeof(path), "%s/.schedule", home);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    int n = (int)fread(text, 1, SCHED_FILE_MAX, f);
+    fclose(f);
+    struct sched_task t[SCHED_MAX];
+    int count = sched_parse(text, n, t, SCHED_MAX, 0);
+    for (int k = 0; k < count; k++)
+        if (!strncmp(t[k].cmd, "gmend --copy", 12) &&
+            (t[k].cmd[12] == 0 || t[k].cmd[12] == ' ')) {
+            *out = t[k];
+            return 1;
+        }
+    return 0;
+}
+
+static void schedule_night(void)
+{
+    struct sched_task t;
+    if (night_task(&t))
+        return;
+    char path[300];
+    snprintf(path, sizeof(path), "%s/.schedule", home);
+    FILE *f = fopen(path, "ab");
+    if (!f)
+        return;
+    /* after a line of somebody's that has no newline of its own */
+    long end = ftell(f);
+    int bare = 0;
+    if (end > 0) {
+        FILE *r = fopen(path, "rb");
+        if (r && fseek(r, end - 1, SEEK_SET) == 0)
+            bare = fgetc(r) != '\n';
+        if (r)
+            fclose(r);
+    }
+    fprintf(f, "%s%s\n", bare ? "\n" : "", NIGHT_TASK);
+    fclose(f);
+    say("each night: %s%s", NIGHT_TASK, "");
+}
+
+/* " · next tonight", " · next at 14:00", " · next on Monday" */
+static void next_words(char *out, size_t cap)
+{
+    struct sched_task t;
+    out[0] = 0;
+    if (!night_task(&t))
+        return;
+    long long now = (long long)time(NULL) / 60;
+    long long next = sched_next(&t, now);
+    int h = (int)(next % 1440 / 60);
+    if (next - now <= 24 * 60 && (h >= 18 || h < 6))
+        snprintf(out, cap, " \xC2\xB7 next tonight");
+    else if (next - now <= 24 * 60)
+        snprintf(out, cap, " \xC2\xB7 next at %d:%02d", h, (int)(next % 60));
+    else
+        snprintf(out, cap, " \xC2\xB7 next on %s",
+                 wday[(sched_wday_of(next / 1440) + 1) % 7]);
+}
+
 static void when_words(long long t, char *out, size_t cap)
 {
     time_t now = time(NULL), tt = (time_t)t;
@@ -544,7 +624,10 @@ static void when_words(long long t, char *out, size_t cap)
     gmtime_r(&tt, &a);
     gmtime_r(&now, &b);
     long long days_ago = (long long)now / 86400 - t / 86400;
-    if (days_ago <= 0)
+    /* the copy the night made, as a person would say it */
+    if ((days_ago == 0 && a.tm_hour < 6) || (days_ago == 1 && a.tm_hour >= 18))
+        snprintf(out, cap, "Last night at %d:%02d", a.tm_hour, a.tm_min);
+    else if (days_ago <= 0)
         snprintf(out, cap, "Today at %d:%02d", a.tm_hour, a.tm_min);
     else if (days_ago == 1)
         snprintf(out, cap, "Yesterday at %d:%02d", a.tm_hour, a.tm_min);
@@ -590,7 +673,9 @@ static void draw(void)
     } else {
         title = "Your files are copied";
         when_words(last_copy, when, sizeof(when));
-        snprintf(sub, sizeof(sub), "%s, to %s", when, stick_name());
+        char next[40];
+        next_words(next, sizeof(next));
+        snprintf(sub, sizeof(sub), "%s, to %s%s", when, stick_name(), next);
     }
     int tx = x + BADGE + 14;
     ud_text(win, tx, y + 22, title, L.text, UD_BOLD, STATE_PX);
@@ -710,7 +795,8 @@ static void click(int x, int y)
             if (i == 0)
                 bring_back();
             else {
-                copy_now();
+                if (copy_now() == 0)
+                    schedule_night();
                 last_copy = day_time;
                 if (pick >= 0)
                     lay_rows();
@@ -765,10 +851,24 @@ static void click(int x, int y)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     if (!getcwd(home, sizeof(home)))
         strcpy(home, "/");
+    /* started by the schedule: a copy, a word on how it went, no window */
+    if (argc > 1 && !strcmp(argv[1], "--copy")) {
+        find_stick();
+        if (!have_stick) {
+            sys_notify("Mend", "No stick to copy to - put it in and the "
+                       "copy is made tomorrow night");
+            return 1;
+        }
+        scan_days();
+        int r = copy_now();
+        sys_notify("Mend", note);
+        vol_umount();
+        return r == 0 ? 0 : 1;
+    }
     static const int sz[2][2] = { { W1, H1 }, { W0, H0 } };
     for (int i = 0; i < 2 && win < 0; i++) {
         win = (int)win_create(sz[i][0], sz[i][1], "Mend");

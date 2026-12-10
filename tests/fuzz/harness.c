@@ -27,6 +27,7 @@
 #include "uwebp.h"
 #include "uwoff2.h"
 #include "uexif.h"
+#include "usched.h"
 
 #define MAX_INPUT (1 << 20)
 
@@ -311,6 +312,55 @@ static void run_exifwhen(const unsigned char *data, size_t len)
         printf("none\n");
 }
 
+/* A person's schedule (user/usched.h): the kernel's desktop reads it
+   each minute, and ~/.schedule-ran beside it. The first eight bytes
+   are a minute to work the tasks' times out from. */
+static void run_sched(const unsigned char *data, size_t len)
+{
+    struct sched_task t[SCHED_MAX];
+    unsigned ids[SCHED_MAX];
+    long long mins[SCHED_MAX], now = 0;
+    char line[SCHED_CMD + 32];
+    int bad;
+    for (size_t i = 0; i < 8 && i < len; i++)
+        now = now << 8 | data[i];
+    int n = sched_parse((const char *)data, (int)len, t, SCHED_MAX, &bad);
+    for (int k = 0; k < n; k++) {
+        sched_format(&t[k], line, (int)sizeof(line));
+        (void)sched_id(&t[k]);
+        (void)sched_prev(&t[k], now % (1LL << 40));
+        (void)sched_next(&t[k], now % (1LL << 40));
+    }
+    sched_parse_ran((const char *)data, (int)len, ids, mins, SCHED_MAX);
+}
+
+/* Not a fuzz target: a schedule whose first line is the minute "now",
+   each task as the file keeps it, its number, when it was last due and
+   when it is next - for scripts/fuzz_parsers.py to hold against
+   Python's datetime - then how many lines were not tasks */
+static void run_schedwhen(const unsigned char *data, size_t len)
+{
+    const char *s = (const char *)data;
+    long long now = 0;
+    size_t i = 0;
+    for (; i < len && s[i] >= '0' && s[i] <= '9'; i++)
+        now = now * 10 + (s[i] - '0');
+    while (i < len && s[i] != '\n')
+        i++;
+    if (i < len)
+        i++;
+    static struct sched_task t[SCHED_MAX];
+    char line[SCHED_CMD + 32];
+    int bad;
+    int n = sched_parse(s + i, (int)(len - i), t, SCHED_MAX, &bad);
+    for (int k = 0; k < n; k++) {
+        sched_format(&t[k], line, (int)sizeof(line));
+        printf("%s\t%08x\t%lld\t%lld\n", line, sched_id(&t[k]),
+               sched_prev(&t[k], now), sched_next(&t[k], now));
+    }
+    printf("bad %d\n", bad);
+}
+
 /* A PNG into a buffer as large as its header asks, within reason */
 static int png_run(const unsigned char *data, size_t len, unsigned char **px,
                    int *w, int *h, const char **why)
@@ -438,6 +488,10 @@ int main(int argc, char **argv)
         run_exif(input, len);
     else if (!strcmp(argv[1], "exifwhen"))
         run_exifwhen(input, len);
+    else if (!strcmp(argv[1], "sched"))
+        run_sched(input, len);
+    else if (!strcmp(argv[1], "schedwhen"))
+        run_schedwhen(input, len);
     else {
         fprintf(stderr, "no such parser: %s\n", argv[1]);
         free(input);

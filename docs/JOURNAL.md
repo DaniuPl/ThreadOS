@@ -12064,3 +12064,46 @@ works and is checked by `make test`.
       open their program since the menu went to two columns: ptest's
       launch_menu clicked every name in the first column. It now
       clicks in the column the name stands in.
+
+- [x] **The schedule: programs started at a time of day, Mend's copy at night**
+      (user/usched.h, kernel/desktop.c, user64/schedule.c, user64/gmend.c,
+      tests/fuzz/harness.c, scripts/fuzz_parsers.py,
+      scripts/tests/t_schedule.py, t_mend.py)
+      Mend's design says "next tonight", and nothing started a program
+      without somebody clicking it. ~/.schedule now holds tasks a line -
+      "daily 02:00 gmend --copy", "weekly sat 09:00 PROGRAM", "hourly :45
+      PROGRAM" - and the desktop reads it each minute and starts what is
+      due in the session of the person signed in, as though its tile had
+      been clicked. A machine that was off when a task was due starts it
+      once when it is next on, as anacron does: a laptop shut in its bag
+      at 2:00 makes the night's copy in the morning, not never. When each
+      task last ran is kept in ~/.schedule-ran under a number made from
+      the task's line (FNV-1a), so a task changed in any way is a new one
+      and is due from then on, not at once. Only a schedule that is the
+      person's own (or the system's) is read: one somebody else could
+      write would start programs as them. The parser, the line's form and
+      the minute arithmetic are one freestanding header the kernel and
+      the programs share. 'schedule' lists the tasks with when each runs
+      next and names a line that is not a task (the desktop passes it by
+      in silence), 'schedule add' and 'schedule remove N' edit the file
+      and keep its comments. Mend's first Copy now puts its copy at night
+      in the schedule - a copy nobody asked for at that moment has to be
+      one they asked for once - and says "next tonight"; started as
+      "gmend --copy" it opens no window, copies, says how it went as a
+      notification and ends.
+      t_schedule starts the guest's clock at 01:58:30 with a home whose
+      schedule has a task missed this morning (its record, written with
+      Python's FNV-1a, says yesterday), one that ran today, one new at
+      02:00, Mend at 02:00 with a stick in, two not due and a line that
+      is not a task: the missed one starts at sign-in, the one at 02:00
+      within seconds of 02:00 by the guest's clock reckoned from the
+      host's, Mend copies the home to the stick with no window (mtools
+      reads the day's list and the note's bytes off it), nothing else
+      starts; 'schedule' gives each task's next time as Python's datetime
+      works it out, add and remove leave the file as asked on the disk
+      image, and ~/.schedule-ran has each task's minute. A second start
+      with ~/.schedule belonging to another uid starts nothing, though a
+      task in it is overdue. t_mend checks that the first Copy now writes
+      the line and that the screen says "next tonight". fuzz_parsers.py
+      fuzzes the schedule and the record under the sanitizers and holds
+      600 random tasks' lines, numbers and times against datetime.

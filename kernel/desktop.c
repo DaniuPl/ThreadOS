@@ -54,6 +54,7 @@
 #include "include/fonts.h"
 #include "include/weave.h"
 #include "include/power.h"
+#include "../user/usched.h"
 #include "../kernel64/task64.h"
 #define desktop_uid task64_uid
 #define desktop_kill_uid task64_kill_uid
@@ -3391,6 +3392,176 @@ static int desktop_spawn_app(const char *command)
     if (!strcmp(command, WEB_APP) && prog_exists(WEBKIT_APP))
         return exec_spawn(WEBKIT_APP);
     return exec_spawn(command);
+}
+
+/* --- the schedule: programs started at a time of day ----------------
+ *
+ * ~/.schedule (user/usched.h) names programs to start at a time - Mend
+ * puts its copy at night there - and they are started here, in the
+ * session of the person signed in, as though they had been clicked.
+ * When each last ran is kept in ~/.schedule-ran, so that a task the
+ * machine was off for is started once when it is next on. Only a file
+ * of the person's own (or the system's) is read: a schedule somebody
+ * else could write would start programs as this person. */
+
+static char sched_who[32];               /* whose ran-file is loaded */
+static unsigned sched_ran_id[SCHED_MAX];
+static long long sched_ran_min[SCHED_MAX];
+static int sched_ran_n;
+static long long sched_seen = -1;        /* the minute last looked at */
+static int sched_warned;                 /* said once that it is not theirs */
+
+static int account_uid_of(const char *who)
+{
+    char name[32];
+    int id, level;
+    for (int i = 0;
+         user_account_info(i, name, sizeof(name), &id, &level) == 0; i++)
+        if (!strcmp(name, who))
+            return id;
+    return -1;
+}
+
+/* A file of the home read whole into buf (up to cap - 1 bytes and a
+   zero): its length, or -1 - and -2 when it is somebody else's */
+static int sched_read(const char *file, int uid, char *buf, int cap)
+{
+    char home[64], path[96];
+    if (!desktop_home_path(home, sizeof(home)) ||
+        !path_append(path, sizeof(path), home, file))
+        return -1;
+    int slot = fs_open(FS_ROOT, path, 0);
+    if (slot < 0)
+        return -1;
+    int owner = fs_owner(slot);
+    if (owner != 0 && owner != uid)
+        return -2;
+    int n = fs_read_at(slot, 0, buf, (uint32_t)cap - 1);
+    if (n < 0)
+        return -1;
+    buf[n] = 0;
+    return n;
+}
+
+static void sched_save_ran(int uid)
+{
+    char home[64], path[96], buf[SCHED_MAX * 24];
+    int n = 0;
+    for (int k = 0; k < sched_ran_n; k++) {
+        int w = sched_format_ran(sched_ran_id[k], sched_ran_min[k], buf + n,
+                                 (int)sizeof(buf) - n);
+        if (w < 0)
+            break;
+        n += w;
+    }
+    if (!desktop_home_path(home, sizeof(home)) ||
+        !path_append(path, sizeof(path), home, ".schedule-ran"))
+        return;
+    int slot = fs_open(FS_ROOT, path, 1);
+    if (slot < 0 || fs_truncate(slot) < 0 ||
+        fs_write_at(slot, 0, buf, (uint32_t)n) != n) {
+        printk("[schedule] could not keep when the tasks ran\n");
+        return;
+    }
+    if (uid > 0)
+        fs_set_owner(slot, uid);
+}
+
+static void schedule_step(void)
+{
+    const char *who = user_current_name();
+    if (!fs_ready() || setup_mode || !who || !who[0])
+        return;
+    struct rtc_time r;
+    rtc_read(&r);
+    if (r.month < 1 || r.month > 12 || r.day < 1 || r.day > 31)
+        return;
+    long long now = sched_minute(r.year, r.month, r.day, r.hour, r.min);
+    int same = !strcmp(who, sched_who);
+    if (same && now == sched_seen)
+        return;                          /* once a minute is enough */
+    int uid = account_uid_of(who);
+    if (uid < 0)
+        return;
+    if (!same) {
+        /* somebody else signed in: their own record of what ran */
+        static char ran[SCHED_MAX * 24 + 1];
+        int n = sched_read(".schedule-ran", uid, ran, sizeof(ran));
+        sched_ran_n = n > 0 ? sched_parse_ran(ran, n, sched_ran_id,
+                                              sched_ran_min, SCHED_MAX) : 0;
+        int i = 0;
+        for (; who[i] && i < (int)sizeof(sched_who) - 1; i++)
+            sched_who[i] = who[i];
+        sched_who[i] = 0;
+        sched_warned = 0;
+    }
+    sched_seen = now;
+
+    static char text[SCHED_FILE_MAX + 1];
+    static struct sched_task task[SCHED_MAX];
+    int n = sched_read(".schedule", uid, text, sizeof(text));
+    if (n == -2) {
+        if (!sched_warned)
+            printk("[schedule] ~/.schedule is not %s's own: passed over\n",
+                   who);
+        sched_warned = 1;
+        return;
+    }
+    sched_warned = 0;
+    int count = n > 0 ? sched_parse(text, n, task, SCHED_MAX, 0) : 0;
+
+    /* the record, for the tasks there are now: a task taken out of the
+       file is forgotten, one put in is due from now on */
+    unsigned ids[SCHED_MAX];
+    long long mins[SCHED_MAX];
+    int kept = 0, changed = 0;
+    for (int t = 0; t < count; t++) {
+        unsigned id = sched_id(&task[t]);
+        long long due = sched_prev(&task[t], now), ran = -1;
+        int dup = 0;
+        for (int k = 0; k < kept; k++)
+            dup |= ids[k] == id;
+        if (dup)
+            continue;                    /* the same line twice: once */
+        for (int k = 0; k < sched_ran_n; k++)
+            if (sched_ran_id[k] == id)
+                ran = sched_ran_min[k];
+        if (ran < 0) {
+            ran = due == now ? due - 1 : now;
+            changed = 1;
+        }
+        if (ran < due) {
+            char prog[16];
+            int p = 0;
+            while (task[t].cmd[p] && task[t].cmd[p] != ' ' &&
+                   p < (int)sizeof(prog) - 1) {
+                prog[p] = task[t].cmd[p];
+                p++;
+            }
+            prog[p] = 0;
+            int from = icon_of_app(prog);
+            int pid = desktop_spawn_app(task[t].cmd);
+            printk("[schedule] %s '%s'%s\n", pid >= 0 ? "started" : "could not start",
+                   task[t].cmd, due < now ? " (missed while off)" : "");
+            if (pid >= 0)
+                remember_launch(pid, from,
+                                from >= 0 ? icons[from].art : art_of_app(prog));
+            ran = now;
+            changed = 1;
+        }
+        ids[kept] = id;
+        mins[kept] = ran;
+        kept++;
+    }
+    if (kept != sched_ran_n)
+        changed = 1;
+    sched_ran_n = kept;
+    for (int k = 0; k < kept; k++) {
+        sched_ran_id[k] = ids[k];
+        sched_ran_min[k] = mins[k];
+    }
+    if (changed)
+        sched_save_ran(uid);
 }
 
 static void desktop_open_icon(int index)
@@ -10780,6 +10951,8 @@ static void desktop_thread(void *arg)
         if (frames && frames % (2 * FRAME_HZ) == 0 &&
             desktop_read_items())
             desktop_layout_load();
+        if (frames % FRAME_HZ == 0)
+            schedule_step();
 
         int mx, my, buttons;
         mouse_get(&mx, &my, &buttons);
