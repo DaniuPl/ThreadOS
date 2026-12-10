@@ -31,7 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary
+from ptest import check, summary, _bar_room
 
 DARK = theme("dark")
 
@@ -128,10 +128,11 @@ def session(slog, disk):
               got == ["About ThreadOS", "Lock Screen", "Log Out...",
                       "Restart...", "Shut Down..."])
         _, _, at = scr
-        line = at(MENU_X0 + MENU_W // 2,
-                  MENU_Y + MENU_PAD + len(MENU_ITEMS) * MENU_ROW + MENU_SEP // 2)
-        below = at(MENU_X0 + MENU_W // 2,
-                   MENU_Y + MENU_PAD + len(MENU_ITEMS) * MENU_ROW + 1)
+        # under the programs' column - however many rows the menu put
+        # them in, from wherever it hangs (as session_y() finds them)
+        foot = menu_top() + MENU_PAD + menu_per_col(_bar_room()) * MENU_ROW
+        line = at(MENU_X0 + MENU_W // 2, foot + MENU_SEP // 2)
+        below = at(MENU_X0 + MENU_W // 2, foot + 1)
         check("with a line between them and the programs (%s on %s)"
               % (line, below), line != below)
         q.mouse_goto(MENU_X0 + 60, session_y("Restart..."))

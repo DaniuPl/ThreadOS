@@ -232,6 +232,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/gnotes.elf \
                $(BUILD)/user64/gmend.elf \
                $(BUILD)/user64/schedule.elf \
+               $(BUILD)/user64/gmarket.elf \
                $(BUILD)/user64/gskein.elf \
                $(BUILD)/user64/gtasks.elf \
                $(BUILD)/user64/udtest.elf \
@@ -475,6 +476,19 @@ $(BUILD)/user64/gmend.elf: user64/gmend.c user/usched.h user/uapi.h user/udraw.h
 	$(CC) $(LIBC64_CFLAGS) -Iuser -D_GNU_SOURCE -DTHREADOS_LIBC \
 	    -Wall -Wextra -c $< -o $(BUILD)/libc64/gmend.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/gmend.o) -o $@
+
+# Market: the apps made for ThreadOS (user/umarket.h), got over the
+# network and put on the system - musl, for its formatting and files
+$(BUILD)/user64/gmarket.elf: user64/gmarket.c user/umarket.h user/usched.h \
+                             user/uhttp.h user/utls.h user/ucert.h \
+                             user/utapp.h user/usignkey.h user/uecdsa.h \
+                             user/usha256.h user/uapi.h user/udraw.h \
+                             user/ugui.h user/ulocale.h user64/usys64.h \
+                             user64/compat64.h $(LIBC64) libc/libc64.ld \
+                             | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Iuser -D_GNU_SOURCE -DTHREADOS_LIBC \
+	    -Wall -Wextra -c $< -o $(BUILD)/libc64/gmarket.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/gmarket.o) -o $@
 
 # schedule: the programs the desktop starts at a time (user/usched.h)
 $(BUILD)/user64/schedule.elf: user64/schedule.c user/usched.h user/uapi.h \
@@ -2302,6 +2316,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    gmend=$(BUILD)/user64/gmend.elf \
 	    schedule=$(BUILD)/user64/schedule.elf \
 	    gskein=$(BUILD)/user64/gskein.elf \
+	    gmarket=$(BUILD)/user64/gmarket.elf \
 	    gtasks=$(BUILD)/user64/gtasks.elf \
 	    udtest=$(BUILD)/user64/udtest.elf \
 	    gcalc=$(BUILD)/user64/gcalc.elf gcal=$(BUILD)/user64/gcal.elf \

@@ -1342,7 +1342,7 @@ def seeds(workdir):
     out = {"x509": [], "ecdsa": [], "html": [], "http": [],
            "inflate": [], "jpeg": [], "cookie": [], "gif": [], "png": [],
            "svg": [], "webp": [],
-           "brotli": [], "woff": [], "exif": [], "sched": []}
+           "brotli": [], "woff": [], "exif": [], "sched": [], "market": []}
 
     for tag, keyargs in [("rsa", ["-newkey", "rsa:2048"]),
                          ("p256", ["-newkey", "ec", "-pkeyopt",
@@ -1449,6 +1449,9 @@ def seeds(workdir):
         b"hourly :45 gmon\ndayly 3:00 x\n",
         b"1a2b3c4d 63309240\n0badf00d 1\nzz 5\n",
         b"weekly sun 23:59 " + b"x" * 94 + b"\n\tdaily\t00:00\tgclock  \r\n"]
+    # Market's catalogues: made as market_reads makes them
+    rng = random.Random(7)
+    out["market"] += [market_text(rng) for _ in range(6)]
     return out
 
 
@@ -1589,6 +1592,254 @@ def sched_whens(binary, rng):
 
 
 SCHED_ROUND = 30
+
+
+# --- Market's catalogue (user/umarket.h), read here as the format says
+
+MK_SIZES = {"id": 16, "name": 32, "name.pl": 32, "label": 16, "glyph": 8,
+            "what": 96, "what.pl": 96, "summary": 128, "by": 32,
+            "works": 64, "about": 640, "new": 112, "note": 48,
+            "licence": 40, "built": 24, "libraries": 128, "source": 160,
+            "file": 48}
+MK_TEXT = ("name", "name.pl", "label", "glyph", "what", "what.pl", "summary",
+           "by", "works", "about", "licence", "built", "libraries", "source")
+MK_SECTIONS = ["other", "games", "work", "pictures", "developers"]
+MK_USES = ["files", "network", "camera", "microphone", "location"]
+
+
+def mk_cut(v, cap):
+    """A value as a field of 'cap' bytes holds it: cut where it fits but
+    not inside a character, control characters as spaces"""
+    n = len(v)
+    if n > cap - 1:
+        n = cap - 1
+        while n > 0 and (v[n] & 0xC0) == 0x80:
+            n -= 1
+    return bytes(0x20 if c < 0x20 else c for c in v[:n])
+
+
+def mk_hex(v, n):
+    if len(v) != 2 * n or any(c not in b"0123456789abcdefABCDEF" for c in v):
+        return None
+    return bytes.fromhex(v.decode())
+
+
+def mk_number(v):
+    return int(v) if 1 <= len(v) <= 9 and all(48 <= c <= 57 for c in v) \
+        else None
+
+
+def mk_id_ok(v):
+    return 1 <= len(v) <= 15 and all(c in b"abcdefghijklmnopqrstuvwxyz"
+                                     b"0123456789-" for c in v)
+
+
+def mk_file_ok(v):
+    ok = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."
+    return 6 <= len(v) <= 47 and v[:1] != b"." and \
+        all(c in ok for c in v) and v.endswith(b".tapp")
+
+
+def py_market(t):
+    """What the catalogue says, as user/umarket.h is to read it, in the
+    lines tests/fuzz/harness.c's marketdump prints - or None"""
+    head = b"ThreadOS market 1\n"
+    if len(t) > 96 * 1024 or not t.startswith(head):
+        return None
+    apps, featured, signed, sig, cur = [], b"", 0, None, None
+
+    def whole(a):
+        return a["id"] and a["name"] and a["version"] and a["has_file"]
+
+    at = len(head)
+    while at < len(t):
+        start = at
+        end = t.find(b"\n", at)
+        end = len(t) if end < 0 else end
+        at = end + 1 if end < len(t) else end
+        e = end - 1 if end > start and t[end - 1] == 13 else end
+        line = t[start:e]
+        sp = line.find(b" ")
+        k, v = (line, b"") if sp < 0 else (line[:sp], line[sp + 1:])
+        if k == b"signature":
+            if any(c not in b"\n\r " for c in t[at:]):
+                return None
+            sig = mk_hex(v, 64)
+            if sig is None:
+                return None
+            signed = start
+            break
+        if k == b"featured":
+            if mk_id_ok(v):
+                featured = mk_cut(v, 16)
+            continue
+        if k == b"app":
+            if cur is not None and not whole(cur):
+                apps.pop()
+            cur = None
+            if not mk_id_ok(v) or len(apps) >= 48 or \
+                    any(a["id"] == v for a in apps):
+                continue
+            cur = {"id": v, "version": 0, "section": 0, "dye": 0x3F5EE8,
+                   "news": [], "uses": {}, "has_file": False,
+                   "file": b"", "size": 0, "sha": bytes(32)}
+            for f in MK_TEXT:
+                cur[f] = b""
+            apps.append(cur)
+            continue
+        if cur is None or not k:
+            continue
+        key = k.decode("latin-1")
+        if key in MK_TEXT:
+            cur[key] = mk_cut(v, MK_SIZES[key])
+        elif key == "version":
+            cur["version"] = mk_number(v) or 0
+        elif key == "section":
+            name = v.decode("latin-1")
+            cur["section"] = MK_SECTIONS.index(name) \
+                if name in MK_SECTIONS[1:] else 0
+        elif key == "dye":
+            rgb = mk_hex(v, 3)
+            if rgb is not None:
+                cur["dye"] = int.from_bytes(rgb, "big")
+        elif key == "new":
+            if len(cur["news"]) < 4:
+                cur["news"].append(mk_cut(v, MK_SIZES["new"]))
+        elif key == "uses":
+            sp = v.find(b" ")
+            word, note = (v, b"") if sp < 0 else (v[:sp], v[sp + 1:])
+            name = word.decode("latin-1")
+            if name in MK_USES:
+                cur["uses"][name] = mk_cut(note, MK_SIZES["note"])
+        elif key == "file":
+            cur["has_file"] = False
+            parts = v.split(b" ", 2)
+            if len(parts) < 3 or not mk_file_ok(parts[0]):
+                continue
+            size = mk_number(parts[1])
+            sha = mk_hex(parts[2], 32)
+            if not size or sha is None:
+                continue
+            cur.update(file=mk_cut(parts[0], 48), size=size, sha=sha,
+                       has_file=True)
+    if cur is not None and not whole(cur):
+        apps.pop()
+    out = [b"featured " + featured,
+           b"signed %d %d" % (signed, sig is not None)]
+    if sig is not None:
+        out.append(b"sig " + sig.hex().encode())
+    for a in apps:
+        glyph = a["glyph"]
+        if not glyph:
+            n = 1
+            while n < 4 and n < len(a["name"]) and \
+                    (a["name"][n] & 0xC0) == 0x80:
+                n += 1
+            glyph = mk_cut(a["name"][:n], 8)
+        out += [b"app " + a["id"], b"name " + a["name"],
+                b"name.pl " + a["name.pl"], b"version %d" % a["version"],
+                b"label " + a["label"],
+                b"section " + MK_SECTIONS[a["section"]].encode(),
+                b"dye %06x" % a["dye"], b"glyph " + glyph,
+                b"what " + a["what"], b"what.pl " + a["what.pl"],
+                b"summary " + a["summary"], b"by " + a["by"],
+                b"works " + a["works"], b"about " + a["about"]]
+        out += [b"new " + n for n in a["news"]]
+        out += [b"uses %s %s" % (u.encode(), a["uses"][u])
+                for u in MK_USES if u in a["uses"]]
+        out += [b"licence " + a["licence"], b"built " + a["built"],
+                b"libraries " + a["libraries"], b"source " + a["source"],
+                b"file %s %d %s" % (a["file"], a["size"],
+                                    a["sha"].hex().encode())]
+    return b"\n".join(out) + b"\n"
+
+
+def market_text(rng):
+    """A catalogue as a server might send one: mostly right, with the
+    things the format has to stand - values too long for their fields
+    (cut through a two-byte letter), fields it does not know, apps not
+    whole, the same app twice, names that are not names, a file line
+    not as it should be, Windows' line ends, and a signature that is
+    there, damaged, missing or followed by more"""
+    words = ["thread", "knot", "warp", "weft", "\u017c\u00f3\u0142w",
+             "loom", "shuttle", "x" * 30, "\u0105" * 20, "a\tb", "spool"]
+
+    def text(n):
+        return " ".join(rng.choice(words) for _ in range(n))
+
+    lines = ["ThreadOS market 1"]
+    if rng.random() < 0.7:
+        lines.append("featured " + rng.choice(["app0", "app1", "Bad", "x" * 16]))
+    for i in range(rng.randrange(0, 14)):
+        aid = rng.choice(["app%d" % i] * 6 + ["app0", "UP", "a/b", "x" * 16,
+                                              "", "ok-%d" % i])
+        lines += ["", "app " + aid]
+        fields = [("name", text(rng.randrange(1, 6))),
+                  ("name.pl", text(2)), ("label", "1.%d" % i),
+                  ("version", rng.choice([str(i + 1)] * 6 +
+                                         ["0", "12a", "1" * 10, "",
+                                          str(rng.randrange(1, 99999))])),
+                  ("section", rng.choice(MK_SECTIONS + ["toys", ""])),
+                  ("dye", rng.choice(["6A4FD6", "zzzzzz", "12345", "abcdef"])),
+                  ("what", text(rng.randrange(1, 12))), ("what.pl", text(3)),
+                  ("summary", text(rng.randrange(1, 20))), ("by", text(1)),
+                  ("works", text(4)), ("about", text(rng.randrange(1, 120))),
+                  ("licence", rng.choice(["MIT", "BSD-3-Clause", text(8)])),
+                  ("built", "7c1e04a"), ("libraries", text(5)),
+                  ("source", "https://example.org/" + "s" * rng.randrange(200)),
+                  ("colour", "unknown field")]
+        if rng.random() < 0.5:
+            fields.append(("glyph", rng.choice(["S", "\u017b", "$", "", "LONGGLYPH"])))
+        for _ in range(rng.randrange(0, 6)):
+            fields.append(("new", text(rng.randrange(1, 30))))
+        for _ in range(rng.randrange(0, 4)):
+            fields.append(("uses", rng.choice(MK_USES + ["teleport"]) +
+                           rng.choice(["", " " + text(rng.randrange(1, 10))])))
+        sha = "%064x" % rng.getrandbits(256)
+        fields.append(("file", rng.choice([
+            "app%d.tapp %d %s" % (i, rng.randrange(1, 1 << 24), sha)] * 6 + [
+            "app%d.tapp 0 %s" % (i, sha), "../x.tapp 5 %s" % sha,
+            "app.zip 5 %s" % sha, "app%d.tapp 5 %s" % (i, sha[:-2]),
+            "app%d.tapp 5" % i, "app%d.tapp %d %s" % (i, 7, sha.upper())])))
+        rng.shuffle(fields)
+        if rng.random() < 0.15:
+            fields = fields[:rng.randrange(len(fields))]
+        lines += ["%s %s" % kv for kv in fields]
+    body = "\n".join(lines) + "\n\n"
+    if rng.random() < 0.3:      # past the first line, which is exact
+        body = lines[0] + "\n" + body[len(lines[0]) + 1:].replace("\n",
+                                                                   "\r\n")
+    sig = "%0128x" % rng.getrandbits(512)
+    tail = rng.choice(["signature %s\n" % sig, "signature %s\n\n \n" % sig,
+                       "signature %s\nmore\n" % sig, "signature %s\n" % sig[:-1],
+                       ""])
+    return (body + tail).encode()
+
+
+def market_reads(binary, rng):
+    """Catalogues read by user/umarket.h against the reading above:
+    returns the ones that came out different"""
+    wrong = []
+    path = os.path.join(os.path.dirname(binary), "market.txt")
+    for round_ in range(MARKET_ROUNDS):
+        t = market_text(rng)
+        with open(path, "wb") as f:
+            f.write(t)
+        run = subprocess.run([binary, "marketdump", path], capture_output=True,
+                             timeout=30)
+        want = py_market(t)
+        want = b"not a catalogue\n" if want is None else want
+        if run.stdout != want:
+            got, exp = run.stdout.split(b"\n"), want.split(b"\n")
+            at = next((i for i, (g, w) in enumerate(zip(got, exp)) if g != w),
+                      min(len(got), len(exp)))
+            wrong.append("round %d, line %d: got %r, want %r"
+                         % (round_, at, got[at] if at < len(got) else None,
+                            exp[at] if at < len(exp) else None))
+    return wrong
+
+
+MARKET_ROUNDS = 300
 
 
 def gif_samples():
@@ -1858,6 +2109,11 @@ def main():
               % len(bad))
         for b in bad:
             failures.append(("schedwhen", b, "the times differ"))
+        bad = market_reads(binary, rng)
+        print("  Market's catalogues against a reading in Python: %d wrong"
+              % len(bad))
+        for b in bad:
+            failures.append(("marketdump", b, "the readings differ"))
         wrong = fdt_layouts(fbinary, workdir)
         print("  device trees against what they were made with: %d wrong"
               % len(wrong))

@@ -119,7 +119,7 @@ struct icon {
    browser instead (desktop_spawn_app). */
 #define WEB_APP "web"
 #define WEBKIT_APP "weft"
-#define ART_N      26
+#define ART_N      27
 #define ART_LETTER 14
 #define ART_TRASH  15
 /* Pictures drawn later than the letter and the waste bin come after
@@ -135,6 +135,7 @@ struct icon {
 #define ART_NOTES  23
 #define ART_MEND   24
 #define ART_SKEIN  25
+#define ART_MARKET 26
 /* The time is on the bar, so the clock is not in the dock; it and the
    demonstration program stay in the menu, with everything else */
 static struct icon icons[ICON_MAX] = {
@@ -296,6 +297,8 @@ static const struct { const char *app, *label; int art; } known_apps[] = {
     { "gmend", "Mend", ART_MEND },
     /* the music player */
     { "gskein", "Skein", ART_SKEIN },
+    /* the apps made for ThreadOS */
+    { "gmarket", "Market", ART_MARKET },
 };
 #define KNOWN_N ((int)(sizeof(known_apps) / sizeof(known_apps[0])))
 
@@ -838,7 +841,8 @@ static const char *menu_items[] = {"guiapp", "gclock", "gfiles", "gusers", WEB_A
                                   "gedit", "gtasks", "gmikser", "gappear",
                                   "gcalc", "gcal", "gpaint", "ggallery",
                                   "gcamera", "grecord", "gcode", "gswatch",
-                                  "gfind", "gnotes", "gmend", "gskein"};
+                                  "gfind", "gnotes", "gmend", "gskein",
+                                  "gmarket"};
 
 /* Under a line at the bottom of the same menu: not programs but what is
    done to the session and to the machine. The three that end something
@@ -1918,7 +1922,7 @@ static const char *const weave_art[ART_N] = {
     0, "clock", "files", "monitor", "term", "weft", "settings", "editor",
     "tasks", "mixer", "swatch", "calculator", "calendar", "paint", 0,
     "trash", "code", "accounts", "gallery", "gallery", "camera", "recorder",
-    "find", "notes", "mend", "skein",
+    "find", "notes", "mend", "skein", "market",
 };
 
 static void draw_art(int art, int x, int y, int s, char letter)
@@ -1960,6 +1964,7 @@ static void draw_art(int art, int x, int y, int s, char letter)
         { 0xFFC14D, 0xD9860B },   /* Notes */
         { 0x4CC27E, 0x1E8A4C },   /* Mend */
         { 0xE06BB8, 0xB23D8C },   /* Skein */
+        { 0xE0609A, 0xC2366F },   /* Market */
     };
     if (art < 0 || art >= ART_N)
         art = ART_LETTER;
@@ -2086,6 +2091,12 @@ static void draw_art(int art, int x, int y, int s, char letter)
         gfx_line16(PX(90), PY(176), PX(176), PY(244), D(12), 0xFFFFFF, 200);
         gfx_line16(PX(124), PY(100), PX(226), PY(180), D(12), 0xFFFFFF, 200);
         gfx_line16(PX(228), PY(108), PX(272), PY(60), D(12), 0xFFFFFF, 255);
+        break;
+    case ART_MARKET:                              /* a bag, and its handle */
+        gfx_rrect16(PX(78), PY(118), D(164), D(140), D(20), 0xFFFFFF, 245);
+        gfx_circle16(PX(160), PY(118), D(44), D(14), 0xFFFFFF, 255);
+        gfx_disc16(PX(126), PY(160), D(9), 0xC2366F, 255);
+        gfx_disc16(PX(194), PY(160), D(9), 0xC2366F, 255);
         break;
     case ART_MEND:                                /* a needle and its thread */
         gfx_line16(PX(90), PY(230), PX(220), PY(100), D(18), 0xFFFFFF, 255);
@@ -6011,7 +6022,7 @@ static const struct {
         0 } },
     { "This computer", DYE_SAFFRON_N, DYE_SAFFRON_L, 0xFFD48A,
       { "gsettings", "gmon", "gusers", "gclock", "gappear", "gfind",
-        "gmend", 0 } },
+        "gmend", "gmarket", 0 } },
 };
 
 /* A thread's programs: the ones above, and on the web's thread the

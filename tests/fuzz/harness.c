@@ -8,7 +8,7 @@
  * data that was correct.
  *
  * Usage: harness <x509|html|http|ecdsa|inflate|jpeg|cookie|gif|png|svg|webp|
- *                 brotli|woff|exif> <file>
+ *                 brotli|woff|exif|sched|market> <file>
  */
 
 #include <stdio.h>
@@ -28,6 +28,7 @@
 #include "uwoff2.h"
 #include "uexif.h"
 #include "usched.h"
+#include "umarket.h"
 
 #define MAX_INPUT (1 << 20)
 
@@ -361,6 +362,58 @@ static void run_schedwhen(const unsigned char *data, size_t len)
     printf("bad %d\n", bad);
 }
 
+/* Market's catalogue (user/umarket.h): it comes off the network, and
+   is read in full before its signature is checked */
+static void run_market(const unsigned char *data, size_t len)
+{
+    static struct mk_catalogue c;
+    if (mk_parse((const char *)data, (uint32_t)len, &c) != 0)
+        return;
+    (void)mk_find(&c, c.featured);
+    for (int i = 0; i < c.count; i++)
+        (void)mk_find(&c, c.app[i].id);
+}
+
+/* Not a fuzz target: what the catalogue says, a field a line, for
+   scripts/fuzz_parsers.py to hold against its own reading of the
+   format */
+static void run_marketdump(const unsigned char *data, size_t len)
+{
+    static struct mk_catalogue c;
+    if (mk_parse((const char *)data, (uint32_t)len, &c) != 0) {
+        printf("not a catalogue\n");
+        return;
+    }
+    printf("featured %s\nsigned %u %d\n", c.featured, c.signed_len,
+           c.has_sig);
+    if (c.has_sig) {
+        printf("sig ");
+        for (int i = 0; i < 64; i++)
+            printf("%02x", c.sig[i]);
+        printf("\n");
+    }
+    for (int i = 0; i < c.count; i++) {
+        const struct mk_app *a = &c.app[i];
+        printf("app %s\nname %s\nname.pl %s\nversion %u\nlabel %s\n"
+               "section %s\ndye %06x\nglyph %s\nwhat %s\nwhat.pl %s\n"
+               "summary %s\nby %s\nworks %s\nabout %s\n",
+               a->id, a->name, a->name_pl, a->version, a->label,
+               mk_sections[a->section], a->dye, a->glyph, a->what,
+               a->what_pl, a->summary, a->by, a->works, a->about);
+        for (int k = 0; k < a->nnews; k++)
+            printf("new %s\n", a->news[k]);
+        for (int u = 0; u < MK_USES; u++)
+            if (a->uses >> u & 1)
+                printf("uses %s %s\n", mk_uses[u], a->use_note[u]);
+        printf("licence %s\nbuilt %s\nlibraries %s\nsource %s\n"
+               "file %s %u ", a->licence, a->built, a->libraries, a->source,
+               a->file, a->size);
+        for (int k = 0; k < 32; k++)
+            printf("%02x", a->sha[k]);
+        printf("\n");
+    }
+}
+
 /* A PNG into a buffer as large as its header asks, within reason */
 static int png_run(const unsigned char *data, size_t len, unsigned char **px,
                    int *w, int *h, const char **why)
@@ -492,6 +545,10 @@ int main(int argc, char **argv)
         run_sched(input, len);
     else if (!strcmp(argv[1], "schedwhen"))
         run_schedwhen(input, len);
+    else if (!strcmp(argv[1], "market"))
+        run_market(input, len);
+    else if (!strcmp(argv[1], "marketdump"))
+        run_marketdump(input, len);
     else {
         fprintf(stderr, "no such parser: %s\n", argv[1]);
         free(input);

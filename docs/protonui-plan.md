@@ -261,6 +261,15 @@ makes it - because it is ProtonUI v2's own catalogue.
   the queue as a thread, the waveform spun as it plays, the shuttle
   naming the song (NOW_NAMED). Not like the design yet: no radio - it
   says so - and no artists' pictures.
+- **Market: done** (journal: "Market"). user64/gmarket.c on a signed
+  catalogue (user/umarket.h, scripts/mkmarket.py): the sections, the
+  app of the week, the cards and an app's page; Get, Update and Open,
+  each package checked against the catalogue's SHA-256 and its own
+  signature; the administrator's password when the person is not one;
+  a daily check in ~/.schedule. Not like the design yet: an app's page
+  has no picture of the app (the design shows Strand's diff), since a
+  catalogue has no pictures yet, and there are no apps made for
+  ThreadOS to put in the real one.
 - **Files in Weave: done** (journal: "Files, drawn in Weave"). user/gfiles.c
   draws FilesW.dc.html under the Weave style and keeps its classic look
   in the others. Not like the design yet: tags (Trips, Family) and the

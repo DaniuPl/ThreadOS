@@ -260,6 +260,7 @@ static const struct { const char *prog, *label; int dye; } known[] = {
     { "gswatch", "Swatch", UD_SAFFRON }, { "gfind", "Find", UD_INDIGO },
     { "gnotes", "Notes", UD_SAFFRON }, { "gmend", "Mend", UD_WELD },
     { "gskein", "Skein", UD_COCHINEAL }, { "gmedia", "Media", UD_COCHINEAL },
+    { "gmarket", "Market", UD_COCHINEAL },
 };
 #define KNOWN_N ((int)(sizeof(known) / sizeof(known[0])))
 

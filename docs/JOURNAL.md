@@ -12107,3 +12107,74 @@ works and is checked by `make test`.
       the line and that the screen says "next tonight". fuzz_parsers.py
       fuzzes the schedule and the record under the sanitizers and holds
       600 random tasks' lines, numbers and times against datetime.
+
+- [x] **Market: apps made for ThreadOS, signed, from a catalogue**
+      (user/umarket.h, user64/gmarket.c, scripts/mkmarket.py,
+      kernel/desktop.c, user64/gfind.c, user/gmon.c, Makefile,
+      tests/fuzz/harness.c, scripts/fuzz_parsers.py,
+      scripts/tests/t_market.py)
+      WEAVE.md's app store, as Market.dc.html and MarketApp.dc.html
+      draw it: the sections down the left with a field to find an app,
+      the app of the week on the warp with a shuttle through it, "Made
+      for ThreadOS" as cards (a tile in the app's dye, its name, what it
+      is, its licence, Get), the words on why what is there can be
+      trusted; and an app's page - its tile, Get with its size, what it
+      is and who made it, About it, New in its version, and beside them
+      what it may use and what it is made of, with Read the source.
+      What there is comes from market.txt beside the packages (by
+      default the latest release's files on GitHub; /market.url or an
+      argument says another place): a field a line, made by
+      scripts/mkmarket.py from a JSON description, and signed as
+      update.txt is - ECDSA P-256 over its SHA-256, by the key that
+      signs ThreadOS (or the one in update.key). A catalogue whose
+      signature does not hold is not shown at all: it says why, and
+      nothing in it. The catalogue names each package with its size
+      and SHA-256, so Market takes from the server only the bytes it
+      promised, then checks the package's own signature, and that its
+      id and version are the catalogue's - a server cannot hand over an
+      older package, nor another app under a name. The kernel writes it
+      onto the EFI partition as 'tapp install' does: at once, or from
+      the next start when an older version of it is running. A person
+      who is not the administrator is asked for the administrator's
+      password, in the window. Installed apps are Open; one the
+      catalogue has a newer version of is Update, counted under Updates.
+      The first app got adds "daily 03:00 gmarket --check" to
+      ~/.schedule: started so, Market opens no window, reads the
+      catalogue and says in a notification which apps have updates.
+      Market is in the menu and on loom view's "This computer" thread,
+      with the design's colours (a bag in the other styles), and Find
+      finds it. The catalogue's reader is one freestanding header: it
+      comes off the network, so every length is checked.
+      Writing the daily check showed that musl's fopen("ab") stands at
+      0, not at the end, until it writes: the check was glued to a
+      last line that had no end, and then not seen, and written again.
+      The file is now read for its last byte before it is appended to.
+      t_market (new) boots an installed system (an ESP and TFS4 on one
+      disk) whose shell has dropped to an ordinary user, with a server
+      on the host playing the Market and a key of the test's own; OpenSSL
+      verifies the catalogues the test makes, and refuses one changed
+      after signing and one signed by another key. The app of the week,
+      the cards, the sections and a page are read off the screen in
+      their lettering; Get asks for the password, refuses a wrong one,
+      installs with the right one (the kernel says so) and adds the
+      check to the schedule; Open runs the package's program. A package
+      with a byte changed, one not signed and one of another version
+      than the catalogue's are each refused. With a newer catalogue,
+      'gmarket --check' counts one update and notifies; Update writes it
+      for the next start and does not add the check again. In Linen and
+      Polish, Market's colours and words are its own. The changed
+      catalogue is refused on the screen and the other key's by
+      --check. Afterwards mtools reads the newer package off the ESP
+      byte for byte and finds none of the refused ones, and ~/.schedule
+      is the person's line with the check once after it.
+      fuzz_parsers.py runs the reader on damaged catalogues under the
+      sanitizers, and holds what it reads of 300 random ones - fields
+      too long for their room cut through a two-byte letter, apps not
+      whole or named twice, Windows' line ends, signatures damaged or
+      followed by more - against a reading of the format in Python.
+      With a 22nd program the menu's line under its programs was looked
+      for where it is not: t_session counted every program into one
+      column from MENU_Y, which since the menu has two columns is below
+      the menu, where the desktop happened to differ from the pixel
+      under it. It now looks where session_y() puts the entries under
+      the line: the menu's top, then one column of programs.
