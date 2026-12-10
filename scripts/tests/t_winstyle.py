@@ -210,11 +210,13 @@ def main():
             time.sleep(1)
             q.click(slot_x(W, n, 0) + TB_SLOT // 2, H - TB_H // 2)
             time.sleep(1)
-            hgt = (2 * MENU_PAD + len(MENU_ITEMS) * MENU_ROW + MENU_SEP +
-                   len(SESSION_ITEMS) * SESS_ROW)
-            top = H - TB_H - 8 - hgt
-            mx = max(0, min(slot_x(W, n, 0), W - MENU_W))
-            y = session_y("Shut Down...", top=top)
+            # the programs in two columns when one would not fit above
+            # the taskbar
+            room = H - TB_H
+            cols = 1 if menu_per_col(room) == len(MENU_ITEMS) else 2
+            top = max(0, H - TB_H - 8 - menu_height(room))
+            mx = max(0, min(slot_x(W, n, 0), W - cols * MENU_W))
+            y = session_y("Shut Down...", top=top, room=room)
             q.mouse_goto(mx + MENU_W - 12, y)
             time.sleep(0.6)
             said = q.read_ui(mx + 10 + MENU_ICON + 10,

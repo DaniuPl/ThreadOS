@@ -235,6 +235,10 @@
    VOL64_*, the rest as each says (user64/usys64.h's vol_* wrappers).
    Paths on the volume are absolute ("/MEND/days"), at most 255 bytes. */
 #define SYS64_VOLUME 134
+/* How full the system's file system is: a1 = &uint64_t[2], filled with
+   the bytes in use and the bytes in all -> 0, or -1 (Files' status
+   line) */
+#define SYS64_FS_USAGE 135
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

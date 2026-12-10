@@ -78,21 +78,47 @@ MENU_ITEMS = _menu_items()
 MENU_X0 = 6                 # the menu opened from the bar hangs here
 
 
+def menu_per_col(room):
+    """How many programs stand in one column of the menu: all of them
+    while the menu fits in 'room' (from the bar, or the screen's top, to
+    the dock or the taskbar), half of them, rounded up, when it would not
+    and they take two columns (menu_cols() in kernel/desktop.c)"""
+    n = len(MENU_ITEMS)
+    one = 2 * MENU_PAD + n * MENU_ROW + MENU_SEP + len(SESSION_ITEMS) * SESS_ROW
+    return n if one <= room else (n + 1) // 2
+
+
+def menu_height(room):
+    return (2 * MENU_PAD + menu_per_col(room) * MENU_ROW + MENU_SEP +
+            len(SESSION_ITEMS) * SESS_ROW)
+
+
+def _bar_room(want=None, h=None):
+    return work_bottom(want=want, h=SCREEN_H if h is None else h) - BAR_H
+
+
 def menu_top(want=None, h=None):
     """Where the menu opened from the bar really hangs: at MENU_Y when it
     fits there, and higher - never above the bar - when it would reach
     into the dock (menu_at() in kernel/desktop.c). The thirteen programs
     and the system's five do not fit under MENU_Y on a 640x480 screen."""
-    hgt = (2 * MENU_PAD + len(MENU_ITEMS) * MENU_ROW + MENU_SEP +
-           len(SESSION_ITEMS) * SESS_ROW)
+    hgt = menu_height(_bar_room(want, h))
     bottom = work_bottom(want=want, h=SCREEN_H if h is None else h)
     return max(BAR_H, min(MENU_Y, bottom - hgt))
 
 
-def menu_y(name, top=None):
+def menu_x(name, room=None):
+    """How far right of the menu's left edge the entry's column starts:
+    0, or MENU_W for the second column"""
+    per = menu_per_col(_bar_room() if room is None else room)
+    return (MENU_ITEMS.index(name) // per) * MENU_W
+
+
+def menu_y(name, top=None, room=None):
     """The middle of the menu entry with the given name, in the menu
     opened from the mark on the bar - or one standing at 'top'."""
-    idx = MENU_ITEMS.index(name)
+    per = menu_per_col(_bar_room() if room is None else room)
+    idx = MENU_ITEMS.index(name) % per
     t = menu_top() if top is None else top
     return t + MENU_PAD + idx * MENU_ROW + MENU_ROW // 2
 
@@ -110,12 +136,13 @@ def _session_items():
 SESSION_ITEMS = _session_items()
 
 
-def session_y(name, top=None):
+def session_y(name, top=None, room=None):
     """The middle of one of the system entries, below the programs and
     the line between them"""
     idx = SESSION_ITEMS.index(name)
     t = menu_top() if top is None else top
-    return (t + MENU_PAD + len(MENU_ITEMS) * MENU_ROW + MENU_SEP +
+    per = menu_per_col(_bar_room() if room is None else room)
+    return (t + MENU_PAD + per * MENU_ROW + MENU_SEP +
             idx * SESS_ROW + SESS_ROW // 2)
 
 

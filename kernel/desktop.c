@@ -1327,19 +1327,46 @@ static int work_right(void)
     return d.x - DOCK_BOTTOM;
 }
 
+/* The programs stand in one column while the menu fits between the bar
+   and the dock (or above the taskbar), and in two when it would not: a
+   menu taller than the screen hides what is at its foot - Shut Down. */
+static int menu_cols(void)
+{
+    int one = 2 * MENU_PAD + MENU_N * MENU_ROW + MENU_SEP + SESS_N * SESS_ROW;
+    return one <= work_bottom() - work_top() ? 1 : 2;
+}
+
+static int menu_per_col(void)
+{
+    int c = menu_cols();
+    return (MENU_N + c - 1) / c;
+}
+
+static int menu_w(void)
+{
+    return MENU_W * menu_cols();
+}
+
 static int menu_h(void)
 {
-    return 2 * MENU_PAD + MENU_N * MENU_ROW + MENU_SEP + SESS_N * SESS_ROW;
+    return 2 * MENU_PAD + menu_per_col() * MENU_ROW + MENU_SEP +
+           SESS_N * SESS_ROW;
+}
+
+static int menu_item_x(int i)
+{
+    return menu_px + (i / menu_per_col()) * MENU_W;
 }
 
 static int menu_item_y(int i)
 {
-    return menu_py + MENU_PAD + i * MENU_ROW;
+    return menu_py + MENU_PAD + (i % menu_per_col()) * MENU_ROW;
 }
 
 static int session_item_y(int i)
 {
-    return menu_item_y(MENU_N) + MENU_SEP + i * SESS_ROW;
+    return menu_py + MENU_PAD + menu_per_col() * MENU_ROW + MENU_SEP +
+           i * SESS_ROW;
 }
 
 /* --- The right button on a dock tile -----------------------------------
@@ -1371,8 +1398,8 @@ static void tile_action(int t, int i);
 static void menu_at(int x, int y, int from_bar)
 {
     int hgt = menu_h();
-    if (x + MENU_W > video_w())
-        x = video_w() - MENU_W;
+    if (x + menu_w() > video_w())
+        x = video_w() - menu_w();
     if (x < 0)
         x = 0;
     if (y + hgt > work_bottom())
@@ -3730,7 +3757,7 @@ static void handle_input(int mx, int my, int buttons)
         }
         if (menu_open) {
             for (int i = 0; i < MENU_N; i++) {
-                if (in_rect(mx, my, menu_px, menu_item_y(i), MENU_W,
+                if (in_rect(mx, my, menu_item_x(i), menu_item_y(i), MENU_W,
                             MENU_ROW)) {
                     menu_activate(i);
                     prev_pressed = pressed;
@@ -3738,7 +3765,7 @@ static void handle_input(int mx, int my, int buttons)
                 }
             }
             for (int i = 0; i < SESS_N; i++) {
-                if (in_rect(mx, my, menu_px, session_item_y(i), MENU_W,
+                if (in_rect(mx, my, menu_px, session_item_y(i), menu_w(),
                             SESS_ROW)) {
                     menu_activate(MENU_N + i);
                     prev_pressed = pressed;
@@ -3746,7 +3773,7 @@ static void handle_input(int mx, int my, int buttons)
                 }
             }
             menu_open = 0;                /* a click outside the menu - close it */
-            if (in_rect(mx, my, menu_px, menu_py, MENU_W, menu_h())) {
+            if (in_rect(mx, my, menu_px, menu_py, menu_w(), menu_h())) {
                 prev_pressed = pressed;   /* on its edge: nothing else */
                 return;
             }
@@ -7231,13 +7258,13 @@ static void draw_menu(void)
 {
     if (!menu_open)
         return;
-    int x = menu_px, y = menu_py, h = menu_h();
-    gfx_shadow(x, y, MENU_W, h, MENU_R, 14, theme_dark ? 150 : 90, 4);
-    gfx_frost(x, y, MENU_W, h, MENU_R, 10, L.menu_bg, L.menu_a);
-    gfx_rring16(x * 16, y * 16, MENU_W * 16, h * 16, MENU_R * 16, 16,
+    int x = menu_px, y = menu_py, h = menu_h(), mw = menu_w();
+    gfx_shadow(x, y, mw, h, MENU_R, 14, theme_dark ? 150 : 90, 4);
+    gfx_frost(x, y, mw, h, MENU_R, 10, L.menu_bg, L.menu_a);
+    gfx_rring16(x * 16, y * 16, mw * 16, h * 16, MENU_R * 16, 16,
                 L.win_line, 200);
     for (int i = 0; i < MENU_N; i++) {
-        int iy = menu_item_y(i);
+        int iy = menu_item_y(i), ix = menu_item_x(i);
         int from = icon_of_app(menu_items[i]);
         int art = from >= 0 ? icons[from].art : art_of_app(menu_items[i]);
         /* The name a person knows it by, which is the one the dock
@@ -7248,27 +7275,27 @@ static void draw_menu(void)
            it a menu is a list of words that happens to be clickable;
            with it, it answers. */
         int over = menu_sel >= 0 ? menu_sel == i
-                                 : in_rect(mouse_x, mouse_y, x, iy, MENU_W,
+                                 : in_rect(mouse_x, mouse_y, ix, iy, MENU_W,
                                            MENU_ROW);
         if (over)
-            gfx_rrect(x + 5, iy + 1, MENU_W - 10, MENU_ROW - 2, 6, L.accent,
+            gfx_rrect(ix + 5, iy + 1, MENU_W - 10, MENU_ROW - 2, 6, L.accent,
                       255);
-        draw_tile(art, x + 10, iy + (MENU_ROW - MENU_ICON) / 2, MENU_ICON,
+        draw_tile(art, ix + 10, iy + (MENU_ROW - MENU_ICON) / 2, MENU_ICON,
                   label[0], 255);
-        ui_font_text_l(UI_SANS, MENU_PX, x + 10 + MENU_ICON + 10,
+        ui_font_text_l(UI_SANS, MENU_PX, ix + 10 + MENU_ICON + 10,
                        ui_font_baseline_in(MENU_PX, iy, MENU_ROW), label,
                        over ? L.accent_text : L.menu_text);
     }
 
-    int sy = menu_item_y(MENU_N) + MENU_SEP / 2;
-    gfx_fill(x + 12, sy, MENU_W - 24, 1, L.menu_text, 50);
+    int sy = session_item_y(0) - MENU_SEP / 2 - (MENU_SEP & 1);
+    gfx_fill(x + 12, sy, mw - 24, 1, L.menu_text, 50);
     for (int i = 0; i < SESS_N; i++) {
         int iy = session_item_y(i);
         int over = menu_sel >= 0 ? menu_sel == MENU_N + i
-                                 : in_rect(mouse_x, mouse_y, x, iy, MENU_W,
+                                 : in_rect(mouse_x, mouse_y, x, iy, mw,
                                            SESS_ROW);
         if (over)
-            gfx_rrect(x + 5, iy + 1, MENU_W - 10, SESS_ROW - 2, 6, L.accent,
+            gfx_rrect(x + 5, iy + 1, mw - 10, SESS_ROW - 2, 6, L.accent,
                       255);
         uint32_t ink = over ? L.accent_text : L.menu_text;
         session_icon(i, x + 10, iy + (SESS_ROW - MENU_ICON) / 2, MENU_ICON,

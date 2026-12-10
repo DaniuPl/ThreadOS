@@ -104,6 +104,8 @@
 #define SYS64_SHUTTLE  132
 #define SYS64_WIN_THEMEBAR 133
 #define SYS64_VOLUME 134
+/* a1 = &uint64_t[2]: the system's file system, bytes used and in all */
+#define SYS64_FS_USAGE 135
 #define SYS64_UI_LOOK  69
 #define SYS64_NOTIFY   70
 #define SYS64_BG_PREVIEW 71
@@ -1074,6 +1076,12 @@ static inline int vol_list(struct vol_info *out, int max)
 {
     return (int)syscall64_4(SYS64_VOLUME, 0, (int64_t)(uintptr_t)out, max, 0);
 }
+/* How full the system's disk is: out[0] bytes used, out[1] in all */
+static inline int sys_fs_usage(uint64_t out[2])
+{
+    return (int)syscall64(SYS64_FS_USAGE, (int64_t)(uintptr_t)out, 0);
+}
+
 static inline int vol_mount(int disk, uint32_t lba)
 {
     return (int)syscall64_4(SYS64_VOLUME, 1, disk, lba, 0);

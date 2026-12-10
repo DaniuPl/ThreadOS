@@ -260,5 +260,10 @@ makes it - because it is ProtonUI v2's own catalogue.
   the queue as a thread, the waveform spun as it plays, the shuttle
   naming the song (NOW_NAMED). Not like the design yet: no radio - it
   says so - and no artists' pictures.
+- **Files in Weave: done** (journal: "Files, drawn in Weave"). user/gfiles.c
+  draws FilesW.dc.html under the Weave style and keeps its classic look
+  in the others. Not like the design yet: tags (Trips, Family) and the
+  pictures' own thumbnails - a tile is the design's sky and hill, not
+  the photograph - and Share, which has nowhere to share to yet.
 
 **In all: about 13 to 15 working days** for stages 1-7.

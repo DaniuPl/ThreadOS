@@ -11849,3 +11849,45 @@ works and is checked by `make test`.
       quarter to be heard, at 550 Hz (so it was resampled, not played
       fast). Artists, Songs, Playlists and a playlist's songs, From
       Files and Radio each show what they should.
+- [x] **Files, drawn in Weave; the menu in two columns when it would
+      not fit** (user/gfiles.c, kernel/desktop.c, kernel64/syscall64.c,
+      kernel64/syscall64.h, user64/usys64.h, scripts/ptest.py)
+      Files is the first of the existing programs WEAVE.md has redrawn
+      in Weave, as FilesW.dc.html draws it. Under the Weave style it
+      opens as the design's window: the way to the folder as crumbs,
+      each a click back; List, Icons and Columns (the folder tree beside
+      the list); New folder; Find here, which narrows the folder to the
+      names with what is typed in them; the places down the left - the
+      home, the folders in it people keep things in, the Trash, then the
+      disk - the one the folder is in lit; the files as tiles - a
+      picture as the design's sky and hill, a folder, a sound, a video,
+      code, a package, a page each with its own mark - or as rows with
+      their kind, size and the day they changed; the chosen one on the
+      right with its size in pixels read from the picture's own header
+      (PNG, JPEG, GIF, BMP), its bytes, when it changed and where it is,
+      and the button that opens it ("Open in Viewer", "Play in Skein"...)
+      beside Rename; and along the foot how many there are, of what, and
+      how full the disk is. What the classic layout has buttons for -
+      cut, copy, paste, rename, the Trash - is on a menu under the right
+      button and on the keys (Ctrl+X, C, V, Delete, Ctrl+F). The other
+      styles keep the classic look, whose tests are unchanged. Sounds
+      now open in Skein rather than the media player; a folder lists up
+      to 256 names rather than 64. A new call, SYS64_FS_USAGE, tells a
+      program how full the system's file system is.
+      Adding Find, Notes, Mend and Skein to the launch menu had made it
+      taller than an 800x600 screen: Shut Down stood under the taskbar.
+      The programs now stand in two columns when one would not fit
+      between the bar (or the screen's top) and the dock (or the
+      taskbar); t_winstyle, which failed on it, reads Shut Down again.
+      t_filesweave: an ext2 home with four pictures (PNG, and a JPEG from
+      the host's ffmpeg, of sizes it picks, of a day it picks), a note
+      and a WAV, under Weave in Linen on the design's screen size. The
+      crumbs end in November, Pictures is lit, the pictures are tiles; a
+      chosen picture's size comes from its header, its bytes and its day
+      as Python's calendar writes it; in List every row's kind, size and
+      day match the disk image; Find here leaves one; the right button's
+      menu copies a picture and Paste in Documents puts it there - the
+      bytes on the image are the picture's - and New folder makes one
+      the image has; Columns shows the tree; the crumb Home goes home; a
+      double click opens a folder and plays a sound in Skein; and the
+      foot's "used of" is what dumpe2fs reads in the image afterwards.

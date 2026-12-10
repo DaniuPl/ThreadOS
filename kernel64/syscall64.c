@@ -2462,6 +2462,19 @@ static void handle(struct regs *r)
     case SYS64_VOLUME:
         r->rax = (uint64_t)(int64_t)volume_call(a1, a2, a3, a4);
         return;
+    case SYS64_FS_USAGE: {
+        uint64_t used, total;
+        if (!paging64_user_writable(a1, 2 * sizeof(uint64_t))) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        fs_usage(&used, &total);
+        uint64_t *out = (uint64_t *)(uintptr_t)a1;
+        out[0] = used * fs_block_size();
+        out[1] = total * fs_block_size();
+        r->rax = total ? 0 : (uint64_t)-1;
+        return;
+    }
     case SYS64_WIN_THEMEBAR:
         r->rax = (uint64_t)(int64_t)desktop_win_theme_bar(
             (int)a1, task64_current_id(), (int)a2);
