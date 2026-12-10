@@ -8,10 +8,10 @@
  * That is the whole transport, and it has been the same since 2001.
  *
  * What this driver does: reset the adapter, ask for its address, its
- * name and its version, look for the devices around it, and carry
- * framed HCI ACL packets over the two bulk endpoints. L2CAP, security,
- * pairing and HID profiles still have to be built on top of that
- * transport.
+ * name and its version, look for the devices around it, pair with them
+ * (classic and LE, below), and keep LE keyboards and mice connected,
+ * their reports read over GATT on L2CAP's channel 4 and handed to the
+ * same input path as a USB keyboard's (kernel/hidin.c).
  *
  * Looking is two searches at once. A phone whose Bluetooth settings
  * are open answers an INQUIRY - classic Bluetooth, the way phones,
@@ -41,6 +41,11 @@
 #include "include/fs.h"
 #include "include/random.h"
 #include "include/user.h"
+#include "include/pit.h"
+#include "include/hid.h"
+#include "include/hidin.h"
+#include "include/gatt.h"
+#include "include/mouse.h"
 #include "../kernel64/task64.h"
 /* AES alone, for LE pairing's c1 and s1 - not the programs' calls */
 #define THREADOS_UAPI_H
@@ -118,6 +123,43 @@ static uint8_t desc_buf[256] __attribute__((aligned(16)));
 static uint8_t cmdbuf[260] __attribute__((aligned(16)));
 static uint8_t acl_tx[ACL_DATA_MAX + 4] __attribute__((aligned(16)));
 static uint8_t acl_rx[ACL_DATA_MAX + 4] __attribute__((aligned(16)));
+
+/* Keyboards and mice kept connected ("keyboards and mice: links kept
+   up", after LE pairing) */
+#define LINKS            2
+#define LINK_DOWN        0              /* waiting for it to come in reach */
+#define LINK_ENCRYPTING  1
+#define LINK_FINDING     2              /* GATT: where its reports are */
+#define LINK_UP          3
+#define LINK_CLOSING     4
+
+static struct link {
+    int used;
+    volatile int state;
+    uint8_t addr[6], addr_type;
+    char name[NAME_MAX];
+    uint16_t handle;
+    uint32_t since;                     /* ms: when this state began */
+    uint32_t retry_at;                  /* ms: not to be asked for before */
+    uint32_t retry_after;               /* ms: how long, once it is down */
+    int kinds;                          /* HIDIN_KEYS | HIDIN_POINTER */
+    int handing;                        /* a pairing's connection, being
+                                           looked at: the pairing closes it
+                                           if it is not one */
+    volatile int drop;                  /* forgotten: closed and let go */
+    struct gatt_hid g;
+    struct hid_map map[GATT_SERVICES];
+    struct hidin in[GATT_SERVICES];
+} links[LINKS];
+
+static struct link *link_find(const uint8_t *addr);
+static volatile int initiating;         /* our LE Create Connection is out */
+static volatile int cancelling;         /* and has been withdrawn */
+static volatile int stray_cancel;       /* a withdrawal's answer still to come */
+static int accepting;                   /* the links in the accept list */
+static volatile int links_paused;
+static void links_thread(void *arg);
+
 
 /* --- text ----------------------------------------------------------- */
 
@@ -281,6 +323,7 @@ static void remote_name(const uint8_t *p, int len)
 }
 
 static void pair_event(uint8_t code, const uint8_t *p, int plen);
+static int link_event(uint8_t code, const uint8_t *p, int plen);
 
 void bt_event(const uint8_t *pkt, int len)
 {
@@ -376,7 +419,8 @@ void bt_event(const uint8_t *pkt, int len)
         return;
 
     default:
-        pair_event(code, p, plen);
+        if (!link_event(code, p, plen))
+            pair_event(code, p, plen);
         return;
     }
 }
@@ -531,15 +575,53 @@ static int ev_piece(const uint8_t *p, int n, int maxpacket)
     return 0;
 }
 
-/* One look at the event endpoint: -1 error, 0 nothing yet, 1 a piece
-   arrived, 2 a piece arrived and completed an event. */
+static int acl_poll(void);
+
+/* One look at the event endpoint, and at the data one: -1 error, 0
+   nothing yet, 1 a piece (or data) arrived, 2 a piece arrived and
+   completed an event. Data is read on every look, whoever looks: a
+   keyboard's reports must not wait for a search to end. The event
+   first: data for a connection is only understood once the event that
+   opened the connection has been read. */
 static int poll_event(void)
 {
     int n = usbhc_int_in(dev, ep_events, report, ep_maxpacket);
+    int data = acl_poll();
     if (n <= 0)
-        return n < 0 ? -1 : 0;
+        return n < 0 ? -1 : data;
     return ev_piece(report, n, ep_maxpacket) ? 2 : 1;
 }
+
+/* --- one user of the adapter at a time -----------------------------------
+ *
+ * Events and data come up endpoints that only one thread at a time may
+ * read: two readers would each take half of an event, and commands sent
+ * from two threads would have their answers read by the wrong one. A
+ * search or a pairing holds the adapter for as long as it runs; the
+ * links thread (keyboards and mice, below) takes it for one round at a
+ * time and lets go between rounds, so whoever else wants it waits a few
+ * milliseconds at most.
+ */
+static volatile int adapter_held;
+
+static int adapter_take(uint32_t ms)
+{
+    for (uint32_t t = 0;; t++) {
+        if (__sync_bool_compare_and_swap(&adapter_held, 0, 1))
+            return 1;
+        if (t >= ms)
+            return 0;
+        task_sleep(1);
+    }
+}
+
+static void adapter_give(void)
+{
+    __sync_lock_release(&adapter_held);
+}
+
+static void links_pause(void);
+static void links_resume(void);
 
 /* Reads whatever the adapter has to say, for up to 'ms' milliseconds.
    Every event goes through the same parser the test uses. */
@@ -731,6 +813,16 @@ static void on_unplug(int port)
     dev = -1;
     have_addr = have_name = have_version = 0;
     nseen = 0;
+    /* Its connections went with it; the links wait for the next one */
+    initiating = cancelling = stray_cancel = 0;
+    accepting = 0;
+    for (int i = 0; i < LINKS; i++) {
+        if (links[i].used && links[i].state != LINK_DOWN &&
+            (links[i].kinds & HIDIN_POINTER))
+            mouse_inject(0, 0, 0, 0);
+        links[i].state = LINK_DOWN;
+        links[i].retry_at = 0;
+    }
     give_up("the adapter went away (switched off, or unplugged)");
 }
 
@@ -746,6 +838,7 @@ int bt_init(void)
         usbhc_on_plug(on_plug);
         usbhc_on_unplug(on_unplug);
         usbhc_watch();
+        task_create("btlinks", links_thread, (void *)0);
         watching = 1;
     }
 
@@ -800,7 +893,14 @@ int bt_scan(uint32_t seconds)
     if (!present || scanning)
         return -1;
     scanning = 1;
+    if (!adapter_take(2000)) {
+        scanning = 0;
+        return -1;
+    }
+    links_pause();
     int n = scan(seconds);
+    links_resume();
+    adapter_give();
     scanning = 0;
     return n;
 }
@@ -857,7 +957,8 @@ void bt_info_fill(struct bt_info *o)
         put_text(o->dev_addr[i], sizeof(o->dev_addr[i]), bt_found_addr(i));
         put_text(o->dev_name[i], sizeof(o->dev_name[i]), seen[i].name);
         o->dev_rssi[i] = seen[i].rssi;
-        o->dev_paired[i] = bt_paired(o->dev_addr[i]);
+        o->dev_paired[i] = bt_connected(o->dev_addr[i]) ? 2
+                           : bt_paired(o->dev_addr[i]);
     }
     o->pair_state = bt_pair_state();
     o->pair_number = bt_pair_number();
@@ -1174,10 +1275,16 @@ struct bt_key {
     char name[NAME_MAX];
     uint8_t le, addr_type;              /* an LE device's, and its address's type */
     uint8_t ediv[2], rand[8];           /* what names the LTK to the device */
+    /* - the second version of the file ended here - */
+    uint8_t hid;                        /* an LE keyboard or mouse: kept connected */
+    uint8_t spare[11];                  /* room to grow without a third version */
 };
+#define KEY2_SIZE 68                    /* a key in the second version */
+_Static_assert(__builtin_offsetof(struct bt_key, hid) == KEY2_SIZE,
+               "a key of the second version is the head of one of the third");
 
 static struct {
-    char magic[8];                      /* "BTKEYS2" */
+    char magic[8];                      /* "BTKEYS3" */
     struct bt_key k[KEYS_MAX];
 } keys;
 static int keys_loaded;
@@ -1208,18 +1315,27 @@ static void keys_load(void)
     int old_level = task64_level(), old_uid = task64_uid();
     task64_set_uid(0);
     task64_set_level(USER_ADMIN);
-    int n = fs_read(KEYS_FILE, &keys, sizeof(keys));
+    static uint8_t raw[sizeof(keys)];
+    int n = fs_read(KEYS_FILE, raw, sizeof(raw));
     task64_set_level(old_level);
     task64_set_uid(old_uid);
-    if (n != (int)sizeof(keys) || memcmp(keys.magic, "BTKEYS2", 8))
-        memset(&keys, 0, sizeof(keys));
+    memset(&keys, 0, sizeof(keys));
+    if (n == (int)sizeof(keys) && !memcmp(raw, "BTKEYS3", 8)) {
+        memcpy(&keys, raw, sizeof(keys));
+    } else if (n == 8 + KEYS_MAX * KEY2_SIZE && !memcmp(raw, "BTKEYS2", 8)) {
+        /* The keys of a system from before keyboards: kept, none of
+           them yet known to be one */
+        memcpy(keys.magic, "BTKEYS3", 8);
+        for (int i = 0; i < KEYS_MAX; i++)
+            memcpy(&keys.k[i], raw + 8 + i * KEY2_SIZE, KEY2_SIZE);
+    }
 }
 
 static int keys_save(void)
 {
     if (!fs_ready())
         return -1;
-    memcpy(keys.magic, "BTKEYS2", 8);
+    memcpy(keys.magic, "BTKEYS3", 8);
     int old_level = task64_level(), old_uid = task64_uid();
     task64_set_uid(0);
     task64_set_level(USER_ADMIN);
@@ -1379,10 +1495,14 @@ static void pair_thread(void *arg)
     c[11] = (uint8_t)(clock >> 8);
     c[12] = 1;                          /* the other side may lead */
     printk("[bt] pairing with %s\n", pr.name);
+    adapter_take(0xFFFFFFFF);
+    links_pause();
     if (send_command(OP_CREATE_CONN, c, 13) < 0 ||
         !pair_wait(&pr.connected, 10000) || pr.connected < 0) {
         pair_fail(pr.connected < 0 ? "it would not connect"
                                    : "it did not answer");
+        links_resume();
+        adapter_give();
         scanning = 0;
         return;
     }
@@ -1416,6 +1536,8 @@ static void pair_thread(void *arg)
     uint8_t d[3] = { (uint8_t)pr.handle, (uint8_t)(pr.handle >> 8), 0x13 };
     send_command(OP_DISCONNECT, d, 3);
     pair_wait(&pr.gone, 3000);
+    links_resume();
+    adapter_give();
     scanning = 0;
 }
 
@@ -1533,8 +1655,17 @@ int bt_forget(const char *addr_text_in)
             continue;
         addr_text(keys.k[i].addr, t);
         if (!strcmp(t, addr_text_in)) {
+            struct link *l = link_find(keys.k[i].addr);
             memset(&keys.k[i], 0, sizeof(keys.k[i]));
-            return keys_save();
+            int r = keys_save();
+            /* A keyboard forgotten is let go of at once - typing on it
+               must not go on reaching the machine */
+            if (l) {
+                l->drop = 1;
+                for (int w = 0; w < 5000 && l->used && l->drop; w += 10)
+                    task_sleep(10);
+            }
+            return r;
         }
     }
     return -1;
@@ -1609,6 +1740,7 @@ static struct {
     volatile int enc;                   /* 1 on, -1 refused */
 } le;
 
+
 static void smp_e(const uint8_t k[16], const uint8_t in[16], uint8_t out[16])
 {
     uint8_t kb[16], ib[16];
@@ -1655,8 +1787,12 @@ static void smp_s1(const uint8_t k[16], const uint8_t r1[16],
     smp_e(k, r, out);
 }
 
+static int link_connected(const uint8_t *p, int len);
+
 static void le_conn_complete(const uint8_t *p, int len)
 {
+    if (link_connected(p, len))
+        return;
     /* status, handle, role, peer address type, peer address, ... */
     if (pr.state == BT_PAIR_IDLE || len < 11 || memcmp(p + 5, pr.addr, 6))
         return;
@@ -1724,9 +1860,15 @@ static void smp_rx(const uint8_t *m, int n)
     }
 }
 
-/* ACL data in: L2CAP frames, put together from their pieces */
+/* ACL data in: L2CAP frames, put together from their pieces - the
+   pieces of one connection's frame, which the controller does not mix
+   with another's */
+#define L2CAP_CID_ATT       0x0004
 static uint8_t l2_buf[512];
 static int l2_have, l2_want;
+static uint16_t l2_handle;
+
+static void link_att(uint16_t handle, const uint8_t *pdu, int n);
 
 static void acl_in(const uint8_t *pkt, int n)
 {
@@ -1741,10 +1883,13 @@ static void acl_in(const uint8_t *pkt, int n)
             return;
         l2_want = 4 + (d[0] | (d[1] << 8));
         l2_have = 0;
+        l2_handle = handle;
         if (l2_want > (int)sizeof(l2_buf)) {
             l2_want = 0;
             return;
         }
+    } else if (handle != l2_handle) {
+        return;
     }
     if (!l2_want || l2_have + dl > l2_want)
         return;
@@ -1752,24 +1897,30 @@ static void acl_in(const uint8_t *pkt, int n)
     l2_have += dl;
     if (l2_have < l2_want)
         return;
-    uint16_t cid = (uint16_t)(l2_buf[2] | (l2_buf[3] << 8));
-    if (handle == le.handle && cid == L2CAP_CID_SMP)
-        smp_rx(l2_buf + 4, l2_want - 4);
     l2_want = 0;
+    uint16_t cid = (uint16_t)(l2_buf[2] | (l2_buf[3] << 8));
+    if (handle == le.handle && le.conn > 0 && cid == L2CAP_CID_SMP)
+        smp_rx(l2_buf + 4, l2_have - 4);
+    else if (cid == L2CAP_CID_ATT)
+        link_att(handle, l2_buf + 4, l2_have - 4);
+}
+
+/* One look at the data endpoint: 1 = something came */
+static int acl_poll(void)
+{
+    if (!acl_ready || dev < 0)
+        return 0;
+    int n = usbhc_bulk_in_poll(dev, ep_acl_in, acl_rx, sizeof(acl_rx));
+    if (n <= 0)
+        return 0;
+    acl_in(acl_rx, n);
+    return 1;
 }
 
 /* Events and ACL data, one look at each */
 static int le_pump(void)
 {
-    int got = poll_event() > 0;
-    if (acl_ready) {
-        int n = usbhc_bulk_in_poll(dev, ep_acl_in, acl_rx, sizeof(acl_rx));
-        if (n > 0) {
-            acl_in(acl_rx, n);
-            got = 1;
-        }
-    }
-    return got;
+    return poll_event() > 0;
 }
 
 static int le_wait(volatile int *flag, uint32_t ms)
@@ -1797,9 +1948,12 @@ static int le_encrypt(const uint8_t ltk[16], const uint8_t ediv[2],
     return pr.enc_done > 0;
 }
 
+static int le_hand_over(const struct neighbour *n);
+
 static void le_pair_thread(void *arg)
 {
     const struct neighbour *n = (const struct neighbour *)arg;
+    int kept = 0;
     uint8_t c[25];
     memset(c, 0, sizeof(c));
     c[0] = 0x60;                        /* scan interval, 60 ms */
@@ -1811,9 +1965,13 @@ static void le_pair_thread(void *arg)
     c[19] = 0xF4;                       /* supervision timeout 5 s */
     c[20] = 0x01;
     printk("[bt] pairing with %s (LE)\n", pr.name);
+    adapter_take(0xFFFFFFFF);
+    links_pause();
     if (send_command(OP_LE_CREATE_CONN, c, 25) < 0 ||
         !le_wait(&le.conn, 10000) || le.conn < 0) {
         pair_fail(le.conn < 0 ? "it would not connect" : "it did not answer");
+        links_resume();
+        adapter_give();
         scanning = 0;
         return;
     }
@@ -1825,6 +1983,7 @@ static void le_pair_thread(void *arg)
             pr.state = BT_PAIR_PAIRED;
             printk("[bt] paired with %s (the key kept from before), "
                    "encrypted\n", pr.name);
+            kept = le_hand_over(n);
         } else {
             pair_fail("the key kept from before was refused - forget it "
                       "and pair again");
@@ -1917,18 +2076,38 @@ static void le_pair_thread(void *arg)
         pr.state = BT_PAIR_PAIRED;
         printk("[bt] paired with %s, encrypted%s\n", pr.name,
                le.got_irk ? ", its identity kept" : "");
+        kept = le_hand_over(n);
     }
 out:;
-    uint8_t d[3] = { (uint8_t)le.handle, (uint8_t)(le.handle >> 8), 0x13 };
-    pr.handle = le.handle;
-    pr.gone = 0;
-    send_command(OP_DISCONNECT, d, 3);
-    pair_wait(&pr.gone, 3000);
+    if (!kept) {
+        uint8_t d[3] = { (uint8_t)le.handle, (uint8_t)(le.handle >> 8), 0x13 };
+        pr.handle = le.handle;
+        pr.gone = 0;
+        send_command(OP_DISCONNECT, d, 3);
+        pair_wait(&pr.gone, 3000);
+    }
+    /* The connection is the link's now, or closed: either way not the
+       pairing's, whose handle must not claim the next one to get it */
+    le.conn = 0;
+    links_resume();
+    adapter_give();
     scanning = 0;
 }
 
 static int le_pair_start(const struct neighbour *n)
 {
+    /* A keyboard connected right now is as paired as it gets */
+    struct link *l = link_find(n->addr);
+    if (l && l->state == LINK_UP) {
+        memset(&pr, 0, sizeof(pr));
+        memcpy(pr.addr, n->addr, 6);
+        put_text(pr.name, sizeof(pr.name), n->name[0] ? n->name : "the device");
+        pr.known = 1;
+        pr.state = BT_PAIR_PAIRED;
+        printk("[bt] paired with %s (the key kept from before), connected\n",
+               pr.name);
+        return 0;
+    }
     if (!acl_ready) {
         printk("[bt] cannot pair with %s: no data path to the adapter (LE "
                "pairing needs its bulk endpoints on an xHCI)\n", n->name);
@@ -1944,6 +2123,463 @@ static int le_pair_start(const struct neighbour *n)
         scanning = 0;
         pr.state = BT_PAIR_IDLE;
         return -1;
+    }
+    return 0;
+}
+
+/* --- keyboards and mice: links kept up ---------------------------------
+ *
+ * A pairing ends by closing its connection. A keyboard's must stay open
+ * for as long as the keyboard is in reach, and open again by itself when
+ * it comes back - nobody types 'bt pair' every morning. So when a newly
+ * paired LE device turns out to have a HID service, its key is marked,
+ * and from then on it is a LINK:
+ *
+ *   the controller is told to connect to whichever marked device
+ *   advertises first (LE Create Connection over the filter accept list:
+ *   the device decides when, by advertising - which is what a keyboard
+ *   does the moment a key is pressed on it);
+ *   the link is encrypted with the long term key kept from the pairing,
+ *   and nothing is asked;
+ *   GATT finds the reports and switches them on (kernel/gatt.c);
+ *   every notification after that is a report, which goes into
+ *   kernel/hidin.c - where a USB keyboard's reports go too.
+ *
+ * A link that drops is asked for again at once. One whose device
+ * refused our key waits a minute before the next try: the device was
+ * reset, or paired with something else, and only pairing it again
+ * helps.
+ *
+ * The links thread drives this, holding the adapter for one round at a
+ * time. A search or a pairing that takes the adapter first withdraws
+ * the pending connection (a controller initiating one connection
+ * cannot initiate another - the pairing's); the reports of links that
+ * are up keep coming meanwhile, since whoever holds the adapter reads
+ * the data too.
+ */
+#define OP_LE_CREATE_CANCEL 0x200E
+#define OP_LE_ACCEPT_CLEAR  0x2010
+#define OP_LE_ACCEPT_ADD    0x2011
+#define LINK_ANSWER_MS      10000       /* for each step of a link coming up */
+#define LINK_REFUSED_MS     60000
+
+
+static uint32_t now_ms(void)
+{
+    return pit_ticks() * 10;
+}
+
+static struct link *link_find(const uint8_t *addr)
+{
+    for (int i = 0; i < LINKS; i++)
+        if (links[i].used && !memcmp(links[i].addr, addr, 6))
+            return &links[i];
+    return (struct link *)0;
+}
+
+static struct link *link_by_handle(uint16_t handle)
+{
+    for (int i = 0; i < LINKS; i++)
+        if (links[i].used && links[i].state != LINK_DOWN &&
+            links[i].handle == handle)
+            return &links[i];
+    return (struct link *)0;
+}
+
+static void link_state(struct link *l, int state)
+{
+    l->state = state;
+    l->since = now_ms();
+}
+
+static int att_send(uint16_t handle, const uint8_t *pdu, int n)
+{
+    uint8_t pkt[4 + GATT_MTU];
+    if (n > GATT_MTU)
+        return -1;
+    pkt[0] = (uint8_t)n;
+    pkt[1] = 0;
+    pkt[2] = L2CAP_CID_ATT;
+    pkt[3] = 0;
+    memcpy(pkt + 4, pdu, (uint32_t)n);
+    return bt_acl_send(handle, 0x00, 0, pkt, (uint16_t)(4 + n));
+}
+
+static void link_close(struct link *l, uint32_t retry_after)
+{
+    uint8_t d[3] = { (uint8_t)l->handle, (uint8_t)(l->handle >> 8), 0x13 };
+    l->retry_after = retry_after;
+    send_command(OP_DISCONNECT, d, 3);
+    link_state(l, LINK_CLOSING);
+}
+
+static const char *kinds_text(int kinds)
+{
+    return kinds == (HIDIN_KEYS | HIDIN_POINTER) ? "keys and a pointer"
+           : kinds == HIDIN_POINTER ? "a pointer" : "keys";
+}
+
+/* GATT found nothing to read keys or a pointer from */
+static void link_failed(struct link *l)
+{
+    if (l->handing) {
+        link_state(l, LINK_DOWN);
+        return;
+    }
+    printk("[bt] %s: no keys or pointer found on it (%s %x)\n", l->name,
+           l->g.error >= 0x100 ? "GATT" : "ATT error", l->g.error);
+    link_close(l, LINK_REFUSED_MS);
+}
+
+/* What GATT found, made into report maps; up from here */
+static void link_found(struct link *l)
+{
+    l->kinds = 0;
+    for (int i = 0; i < GATT_SERVICES; i++) {
+        memset(&l->in[i], 0, sizeof(l->in[i]));
+        memset(&l->map[i], 0, sizeof(l->map[i]));
+        if (i < l->g.nsvc &&
+            hid_parse(l->g.svc[i].map, l->g.svc[i].map_len, &l->map[i]) == 0)
+            l->kinds |= hidin_kinds(&l->map[i]);
+    }
+    if (!l->kinds || !gatt_hid_inputs(&l->g)) {
+        l->g.error = GATT_NO_HID;
+        link_failed(l);
+        return;
+    }
+    link_state(l, LINK_UP);
+    printk("[bt] %s connected: %s (%d report%s)\n", l->name,
+           kinds_text(l->kinds), gatt_hid_inputs(&l->g),
+           gatt_hid_inputs(&l->g) == 1 ? "" : "s");
+}
+
+static void link_report(struct link *l, uint16_t handle, const uint8_t *v,
+                        int n)
+{
+    int r = gatt_hid_report_of(&l->g, handle);
+    if (r < 0)
+        return;
+    const struct gatt_report *rep = &l->g.rep[r];
+    int s = rep->service;
+    /* A notification carries the report without its id; the map may
+       want it in front, as a USB device sends it */
+    uint8_t buf[1 + 64];
+    int k = 0;
+    if (l->map[s].ids)
+        buf[k++] = rep->id;
+    if (n > (int)sizeof(buf) - k)
+        n = (int)sizeof(buf) - k;
+    memcpy(buf + k, v, (uint32_t)n);
+    hidin_report(&l->map[s], &l->in[s], buf, k + n);
+}
+
+/* An ATT PDU from one of the links: a report, a question of the
+   device's own, or the answer GATT is waiting for */
+static void link_att(uint16_t handle, const uint8_t *pdu, int n)
+{
+    struct link *l = link_by_handle(handle);
+    if (!l || n < 1)
+        return;
+    uint8_t out[8];
+    int k = gatt_answer(pdu, n, out);
+    if (k > 0)
+        att_send(handle, out, k);
+    if (pdu[0] == 0x1B || pdu[0] == 0x1D) {      /* notified, indicated */
+        if (l->state == LINK_UP && n >= 3)
+            link_report(l, (uint16_t)(pdu[1] | (pdu[2] << 8)), pdu + 3, n - 3);
+        return;
+    }
+    if (k > 0 || l->state != LINK_FINDING)
+        return;
+    uint8_t q[GATT_REQ_MAX];
+    int r = gatt_hid_next(&l->g, pdu, n, q);
+    l->since = now_ms();
+    if (r > 0)
+        att_send(handle, q, r);
+    else if (r == 0)
+        link_found(l);
+    else
+        link_failed(l);
+}
+
+static void link_find_reports(struct link *l)
+{
+    uint8_t q[GATT_REQ_MAX];
+    int r = gatt_hid_begin(&l->g, q);
+    link_state(l, LINK_FINDING);
+    att_send(l->handle, q, r);
+}
+
+/* LE Connection Complete, when it answers the links' own request.
+   1 = it was the links' */
+static int link_connected(const uint8_t *p, int len)
+{
+    if (!initiating && !stray_cancel)
+        return 0;
+    if (len < 11)
+        return 1;
+    if (!initiating) {                  /* a withdrawal given up on */
+        if (pr.state != BT_PAIR_IDLE && !memcmp(p + 5, pr.addr, 6))
+            return 0;                   /* that one is the pairing's */
+        stray_cancel = 0;
+        if (p[0] != 0)
+            return 1;
+        /* it came in after all, unasked for: let it go */
+        uint8_t d[3] = { p[1], (uint8_t)(p[2] & 0x0F), 0x13 };
+        send_command(OP_DISCONNECT, d, 3);
+        return 1;
+    }
+    initiating = 0;
+    cancelling = 0;
+    if (p[0] != 0)                      /* withdrawn, or it failed */
+        return 1;
+    uint16_t handle = (uint16_t)((p[1] | (p[2] << 8)) & 0x0FFF);
+    struct link *l = link_find(p + 5);
+    const struct bt_key *k = l ? key_find(l->addr) : (const struct bt_key *)0;
+    if (!l || l->state != LINK_DOWN || !k || !k->le) {
+        uint8_t d[3] = { (uint8_t)handle, (uint8_t)(handle >> 8), 0x13 };
+        send_command(OP_DISCONNECT, d, 3);
+        return 1;
+    }
+    l->handle = handle;
+    link_state(l, LINK_ENCRYPTING);
+    uint8_t c[28];
+    c[0] = (uint8_t)handle;
+    c[1] = (uint8_t)(handle >> 8);
+    memcpy(c + 2, k->rand, 8);
+    memcpy(c + 10, k->ediv, 2);
+    memcpy(c + 12, k->key, 16);
+    send_command(OP_LE_START_ENC, c, 28);
+    return 1;
+}
+
+/* The events that concern a link. 1 = it was one of theirs. */
+static int link_event(uint8_t code, const uint8_t *p, int plen)
+{
+    if (plen < 3 || (code != EV_ENCRYPT_CHANGE && code != EV_DISCONN_COMPLETE))
+        return 0;
+    struct link *l = link_by_handle((uint16_t)((p[1] | (p[2] << 8)) & 0x0FFF));
+    if (!l)
+        return 0;
+    if (code == EV_ENCRYPT_CHANGE) {
+        if (l->state != LINK_ENCRYPTING || plen < 4)
+            return 1;
+        if (p[0] == 0 && p[3]) {
+            link_find_reports(l);
+        } else {
+            printk("[bt] %s refused the key kept for it - pair it again\n",
+                   l->name);
+            link_close(l, LINK_REFUSED_MS);
+        }
+        return 1;
+    }
+    /* Disconnection Complete */
+    if (l->state == LINK_UP)
+        printk("[bt] %s disconnected\n", l->name);
+    if (l->kinds & HIDIN_POINTER)
+        mouse_inject(0, 0, 0, 0);       /* no button left held down */
+    l->retry_at = now_ms() + (l->retry_after ? l->retry_after : 0);
+    l->retry_after = 0;
+    link_state(l, LINK_DOWN);
+    return 1;
+}
+
+/* A pairing just made: is it a keyboard or a mouse? GATT is asked on
+   the pairing's own connection, and if it is one, the connection
+   stays open as a link. 1 = it does, and the pairing is not to close
+   it. */
+static int le_hand_over(const struct neighbour *n)
+{
+    struct link *l = link_find(pr.addr);
+    for (int i = 0; i < LINKS && !l; i++)
+        if (!links[i].used)
+            l = &links[i];
+    if (!l)
+        return 0;
+    int fresh = !l->used;
+    memset(l, 0, sizeof(*l));
+    l->used = 1;
+    memcpy(l->addr, pr.addr, 6);
+    l->addr_type = n->addr_type;
+    put_text(l->name, sizeof(l->name), pr.name);
+    l->handle = le.handle;
+    l->handing = 1;
+    link_find_reports(l);
+    for (uint32_t t = 0; t < 15000 && l->state == LINK_FINDING; t += 10)
+        if (!le_pump())
+            task_sleep(10);
+    l->handing = 0;
+    if (l->state != LINK_UP) {
+        /* not one; or one already known whose GATT failed - then it is
+           still a link, to be connected again */
+        if (fresh)
+            l->used = 0;
+        link_state(l, LINK_DOWN);
+        return 0;
+    }
+    struct bt_key *k = key_find(pr.addr);
+    if (k && !k->hid) {
+        k->hid = 1;
+        keys_save();
+    }
+    accepting &= ~(1 << (l - links));   /* it is connected, not wanted */
+    return 1;
+}
+
+/* Every LE key marked as a keyboard or mouse has a link */
+static void links_sync(void)
+{
+    keys_load();
+    for (int i = 0; i < KEYS_MAX; i++) {
+        const struct bt_key *k = &keys.k[i];
+        if (!k->used || !k->le || !k->hid || link_find(k->addr))
+            continue;
+        for (int j = 0; j < LINKS; j++)
+            if (!links[j].used) {
+                memset(&links[j], 0, sizeof(links[j]));
+                links[j].used = 1;
+                memcpy(links[j].addr, k->addr, 6);
+                links[j].addr_type = k->addr_type;
+                put_text(links[j].name, sizeof(links[j].name),
+                         k->name[0] ? k->name : "a keyboard");
+                break;
+            }
+    }
+}
+
+/* Withdraws our pending connection, and waits to hear it withdrawn */
+static void withdraw(void)
+{
+    if (!initiating || cancelling)
+        return;
+    cancelling = 1;
+    send_command(OP_LE_CREATE_CANCEL, (const uint8_t *)0, 0);
+}
+
+static void links_pause(void)
+{
+    links_paused = 1;
+    withdraw();
+    for (uint32_t t = 0; t < 2000 && initiating; t += 10)
+        if (poll_event() <= 0)
+            task_sleep(10);
+    if (initiating) {
+        /* the controller never said; its answer is not the pairing's */
+        initiating = 0;
+        cancelling = 0;
+        stray_cancel = 1;
+    }
+}
+
+static void links_resume(void)
+{
+    links_paused = 0;
+}
+
+/* One round of the links thread: timeouts, the forgotten, and the
+   connection asked for */
+static void links_tick(void)
+{
+    uint32_t now = now_ms();
+    int want = 0;
+    for (int i = 0; i < LINKS; i++) {
+        struct link *l = &links[i];
+        if (!l->used)
+            continue;
+        if (l->drop) {
+            if (l->state == LINK_DOWN) {
+                l->used = 0;
+                l->drop = 0;
+            } else if (l->state != LINK_CLOSING) {
+                link_close(l, 0);
+            }
+            continue;
+        }
+        if ((l->state == LINK_ENCRYPTING || l->state == LINK_FINDING) &&
+            now - l->since > LINK_ANSWER_MS) {
+            printk("[bt] %s stopped answering while connecting\n", l->name);
+            link_close(l, 5000);
+        } else if (l->state == LINK_CLOSING && now - l->since > 3000) {
+            l->retry_at = now + l->retry_after;
+            link_state(l, LINK_DOWN);
+        }
+        if (l->state == LINK_DOWN && (int32_t)(now - l->retry_at) >= 0)
+            want |= 1 << i;
+    }
+    /* The list the controller connects from must be the links wanted:
+       a different set withdraws the request, and the next round asks
+       again with the new list (the list may not change while it is in
+       use) */
+    if (initiating) {
+        if (want != accepting)
+            withdraw();
+        return;
+    }
+    if (!want || cancelling)
+        return;
+    if (!command(OP_LE_ACCEPT_CLEAR, (const uint8_t *)0, 0, 1000)) {
+        for (int i = 0; i < LINKS; i++)  /* not every round, then */
+            if (want >> i & 1)
+                links[i].retry_at = now + 5000;
+        return;
+    }
+    for (int i = 0; i < LINKS; i++)
+        if (want >> i & 1) {
+            uint8_t a[7];
+            a[0] = links[i].addr_type;
+            memcpy(a + 1, links[i].addr, 6);
+            command(OP_LE_ACCEPT_ADD, a, 7, 1000);
+        }
+    uint8_t c[25];
+    memset(c, 0, sizeof(c));
+    c[0] = 0x60;                        /* scan interval, 60 ms */
+    c[2] = 0x30;                        /* window, 30 ms */
+    c[4] = 0x01;                        /* anyone in the accept list */
+    c[13] = 0x18;                       /* connection interval 30-50 ms */
+    c[15] = 0x28;
+    c[19] = 0xF4;                       /* supervision timeout 5 s */
+    c[20] = 0x01;
+    accepting = want;
+    initiating = 1;
+    if (!command(OP_LE_CREATE_CONN, c, 25, 1000))
+        initiating = 0;
+}
+
+static void links_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (!present || !fs_ready()) {
+            task_sleep(250);
+            continue;
+        }
+        if (!adapter_take(0)) {
+            task_sleep(20);
+            continue;
+        }
+        if (!links_paused) {
+            links_sync();
+            links_tick();
+        }
+        int busy = 0;
+        for (int i = 0; i < 16 && poll_event() > 0; i++)
+            busy = 1;
+        adapter_give();
+        task_sleep(busy ? 2 : 10);
+    }
+}
+
+/* For 'bt' and Settings: what a paired device is connected as, 0 when
+   it is not */
+int bt_connected(const char *addr_text_in)
+{
+    char t[18];
+    for (int i = 0; i < LINKS; i++) {
+        if (!links[i].used || links[i].state != LINK_UP)
+            continue;
+        addr_text(links[i].addr, t);
+        if (!strcmp(t, addr_text_in))
+            return links[i].kinds;
     }
     return 0;
 }

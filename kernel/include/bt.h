@@ -13,8 +13,9 @@
  * layer we already have: commands as control transfers, events on an
  * interrupt endpoint.
  *
- * HCI commands and events plus the ACL bulk framing are here. L2CAP,
- * pairing/security and HID profiles are not. QEMU has no Bluetooth
+ * HCI commands and events plus the ACL bulk framing, pairing (classic
+ * Secure Simple Pairing, LE legacy pairing) and keyboards and mice over
+ * LE (HID over GATT, kernel/gatt.c) are here. QEMU has no Bluetooth
  * device, so t_bt checks recorded packets and, against an adapter it
  * makes up (scripts/btadapter.py), the conversation that finds devices.
  */
@@ -93,5 +94,12 @@ const char *bt_pair_why(void);
 int bt_paired(const char *addr);
 int bt_forget(const char *addr);
 int bt_paired_list(char names[][32], char addrs[][18], int max);
+
+/* A paired LE keyboard or mouse is kept connected while it is in reach,
+   and connected again when it comes back. What it is connected as right
+   now: BT_LINK_KEYS | BT_LINK_POINTER, or 0 when it is not. */
+#define BT_LINK_KEYS    1
+#define BT_LINK_POINTER 2
+int bt_connected(const char *addr);
 
 #endif

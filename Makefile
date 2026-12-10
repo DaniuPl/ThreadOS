@@ -156,7 +156,7 @@ SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pm
             kbdmap pci ata ahci nvme blk fs tfs3 tfs4 tfs3to4 rtl8139 net dhcp tcp video \
             mouse desktop acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
-            e1000 rtl8168 virtio_net netdev smp random hid iwlwifi acpios power \
+            e1000 rtl8168 virtio_net netdev smp random hid hidin gatt iwlwifi acpios power \
             devices uvc ipc wpa wlan vol
 OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/switch64.o \

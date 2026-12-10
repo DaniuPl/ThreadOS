@@ -34,6 +34,7 @@
 #include "include/printk.h"
 #include "include/string.h"
 #include "include/hid.h"
+#include "include/hidin.h"
 
 /* The buffers are static, because the controller reaches for them
    itself - they have to lie in contiguous memory and at an address it
@@ -44,14 +45,11 @@ static uint8_t rdesc[512] __attribute__((aligned(16)));
 /* One interrupt endpoint we read: a boot keyboard's, or an interface
    whose reports the device described */
 #define HID_EPS 4
-#define DOWN_MAX 16
 static struct hep {
     int dev, ep, maxpacket;
     int boot;                       /* the fixed eight bytes */
     struct hid_map map;             /* otherwise: where what is */
-    uint32_t down[DOWN_MAX];        /* what was down, by the last reports */
-    uint8_t down_id[DOWN_MAX];      /* and which report said so */
-    int ndown;
+    struct hidin in;                /* and what its reports said is down */
 } eps[HID_EPS];
 static uint8_t reports[HID_EPS][64] __attribute__((aligned(16)));
 static int neps;
@@ -106,91 +104,6 @@ static int find_hid(const uint8_t *cfg, int total, struct iface *out)
     return n;
 }
 
-/* A HID usage code -> our character. The table covers what matters on
-   a boot keyboard; the rest is ignored. */
-static const char hid_map[0x40] = {
-    0, 0, 0, 0, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l',
-    'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
-    '1', '2', '3', '4', '5', '6', '7', '8', '9', '0',
-    '\n', 27, '\b', '\t', ' ', '-', '=', '[', ']', '\\', 0, ';', '\'',
-    '`', ',', '.', '/', 0,
-};
-
-static const char hid_map_shift[0x40] = {
-    0, 0, 0, 0, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L',
-    'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
-    '!', '@', '#', '$', '%', '^', '&', '*', '(', ')',
-    '\n', 27, '\b', '\t', ' ', '_', '+', '{', '}', '|', 0, ':', '"',
-    '~', '<', '>', '?', 0,
-};
-
-/* Keys with no ASCII equivalent - the same codes as with PS/2 */
-static char special_key(uint8_t usage)
-{
-    switch (usage) {
-    case 0x4A: return KEY_HOME;
-    case 0x4B: return KEY_PGUP;
-    case 0x4D: return KEY_END;
-    case 0x4E: return KEY_PGDN;
-    case 0x4F: return KEY_RIGHT;
-    case 0x50: return KEY_LEFT;
-    case 0x51: return KEY_DOWN;
-    case 0x52: return KEY_UP;
-    case 0x7F: return KEY_MUTE;      /* where a keyboard has them on its */
-    case 0x80: return KEY_VOLUP;     /* own page rather than the media one */
-    case 0x81: return KEY_VOLDOWN;
-    default:   return 0;
-    }
-}
-
-static void handle_key(uint8_t usage, uint8_t mods)
-{
-    int shift = (mods & 0x22) != 0;      /* the left or the right Shift */
-    int ctrl  = (mods & 0x11) != 0;
-    int alt   = (mods & 0x44) != 0;
-
-    /* The right Alt alone is AltGr: a Polish letter, as on PS/2 */
-    if ((mods & 0x40) && !(mods & 0x04) && !ctrl && usage < 0x40) {
-        char pl[2];
-        if (kbdmap_polish(hid_map[usage], shift, pl)) {
-            keyboard_inject(pl[0]);
-            keyboard_inject(pl[1]);
-            return;
-        }
-    }
-
-    /* Alt+F1..F4 switches consoles - just as with PS/2 */
-    if (alt && usage >= 0x3A && usage < 0x3A + 4) {
-        keyboard_inject_switch(usage - 0x3A);
-        return;
-    }
-
-    char c = usage < 0x40 ? (shift ? hid_map_shift[usage] : hid_map[usage])
-                          : special_key(usage);
-    if (!c)
-        return;
-    /* The same Ctrl+letter keys the PS/2 path knows (kernel/kbdmap.c):
-       a program cannot tell which keyboard was pressed, and should not
-       have to */
-    if (ctrl && c == 'c')
-        c = KEY_INTR;
-    else if (ctrl && c == 'd')
-        c = KEY_EOF;
-    else if (ctrl && c == 's')
-        c = KEY_SAVE;
-    else if (ctrl && c == 'o')
-        c = KEY_OPEN;
-    else if (ctrl && c == 'f')
-        c = KEY_FIND;
-    else if (ctrl && c == 'z')
-        c = KEY_UNDO;
-    else if (ctrl && c == ' ')
-        c = KEY_SEARCH;
-    else if (ctrl && alt && c == 'l')
-        c = KEY_LOCK;
-    keyboard_inject(c);
-}
-
 static uint8_t prev[6];
 static uint8_t prev_mods;
 
@@ -214,60 +127,10 @@ static void boot_report(const uint8_t *report)
             if (prev[j] == k)
                 seen = 1;
         if (!seen)
-            handle_key(k, mods);
+            hidin_key(k, mods);
     }
     for (int i = 0; i < 6; i++)
         prev[i] = report[2 + i];
-}
-
-/* A report laid out by the device's own descriptor */
-static void described_report(struct hep *h, const uint8_t *report, int len)
-{
-    uint32_t now[DOWN_MAX];
-    int n = hid_pressed(&h->map, report, len, now, DOWN_MAX);
-    /* Each report id is a report of its own - the media keys' says
-       nothing about the system keys' - so what is down is kept per id */
-    uint8_t id = h->map.ids ? report[0] : 0;
-    uint8_t mods = 0;
-    for (int i = 0; i < n; i++)
-        if (now[i] >> 16 == HID_PAGE_KEYBOARD &&
-            (now[i] & 0xFFFF) >= 0xE0 && (now[i] & 0xFFFF) <= 0xE7)
-            mods |= (uint8_t)(1 << ((now[i] & 0xFFFF) - 0xE0));
-    for (int i = 0; i < n; i++) {
-        int seen = 0;
-        for (int j = 0; j < h->ndown; j++)
-            if (h->down[j] == now[i] && h->down_id[j] == id)
-                seen = 1;
-        if (seen)
-            continue;
-        uint16_t page = (uint16_t)(now[i] >> 16), usage = (uint16_t)now[i];
-        if (page == HID_PAGE_CONSUMER) {
-            /* HID Usage Tables, 15: the consumer page */
-            if (usage == 0xE9)
-                keyboard_inject(KEY_VOLUP);
-            else if (usage == 0xEA)
-                keyboard_inject(KEY_VOLDOWN);
-            else if (usage == 0xE2)
-                keyboard_inject(KEY_MUTE);
-        } else if (page == HID_PAGE_KEYBOARD) {
-            if (usage == 0xE3 || usage == 0xE7)
-                keyboard_inject(KEY_MENU);
-            else if (usage < 0xE0)
-                handle_key((uint8_t)usage, mods);
-        }
-    }
-    /* This id's keys are now exactly these; the other ids' stay */
-    int k = 0;
-    for (int j = 0; j < h->ndown; j++)
-        if (h->down_id[j] != id) {
-            h->down[k] = h->down[j];
-            h->down_id[k++] = h->down_id[j];
-        }
-    for (int i = 0; i < n && k < DOWN_MAX; i++) {
-        h->down[k] = now[i];
-        h->down_id[k++] = id;
-    }
-    h->ndown = k;
 }
 
 static void poll_thread(void *arg)
@@ -293,7 +156,7 @@ static void poll_thread(void *arg)
             if (h->boot && n >= 8)
                 boot_report(reports[i]);
             else if (!h->boot)
-                described_report(h, reports[i], n);
+                hidin_report(&h->map, &h->in, reports[i], n);
         }
         if (!any)
             task_sleep(10);
@@ -329,7 +192,7 @@ static int add_endpoint(int dev, const struct iface *f, int boot)
     h->ep = f->ep;
     h->maxpacket = f->maxpacket;
     h->boot = boot;
-    h->ndown = 0;
+    memset(&h->in, 0, sizeof(h->in));
     return 0;
 }
 

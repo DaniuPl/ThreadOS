@@ -155,6 +155,8 @@ class Redir:
         self.sock = None
         self.lock = threading.Lock()
         self.receiving = set()       # endpoints QEMU asked reports of
+        self.held = {}               # reports from before QEMU asked
+        self.report_lock = threading.Lock()
         self.next_id = 1
         self.alive = True
         self.ids64 = False           # once both hellos have said so
@@ -337,11 +339,15 @@ class Redir:
             self.send(ISO_STREAM_STATUS, struct.pack("<BB", SUCCESS, ep),
                       pid=pid)
         elif kind == START_INTERRUPT:
-            self.receiving.add(body[0])
-            self.send(INTERRUPT_STATUS, struct.pack("<BB", SUCCESS, body[0]),
-                      pid=pid)
+            with self.report_lock:
+                self.receiving.add(body[0])
+                self.send(INTERRUPT_STATUS,
+                          struct.pack("<BB", SUCCESS, body[0]), pid=pid)
+                for data in self.held.pop(body[0], []):
+                    self.send_report(body[0], data)
         elif kind == STOP_INTERRUPT:
-            self.receiving.discard(body[0])
+            with self.report_lock:
+                self.receiving.discard(body[0])
             self.send(INTERRUPT_STATUS, struct.pack("<BB", SUCCESS, body[0]),
                       pid=pid)
         elif kind == RESET:
@@ -399,10 +405,23 @@ class Redir:
     def report(self, ep, data):
         """An interrupt report from IN endpoint ep, as the device would
         send it the moment something changed"""
+        ep |= 0x80
+        with self.report_lock:
+            # A device keeps what it has to say until the host asks for
+            # it, and QEMU throws away a report that comes before it has
+            # started reading the endpoint: an HCI event sent the moment
+            # a command is taken - before the driver's first look at the
+            # event endpoint - was lost that way, now and then
+            if ep not in self.receiving:
+                self.held.setdefault(ep, []).append(bytes(data))
+                return
+            self.send_report(ep, data)
+
+    def send_report(self, ep, data):
         with self.lock:
             pid = self.next_id
             self.next_id += 1
-        self.send(INTERRUPT_PACKET, struct.pack("<BBH", 0x80 | ep, SUCCESS,
+        self.send(INTERRUPT_PACKET, struct.pack("<BBH", ep, SUCCESS,
                                                 len(data)), bytes(data), pid)
 
     def press(self, ep, down, up, gap=0.15):

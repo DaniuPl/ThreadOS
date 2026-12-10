@@ -12178,3 +12178,78 @@ works and is checked by `make test`.
       the menu, where the desktop happened to differ from the pixel
       under it. It now looks where session_y() puts the entries under
       the line: the menu's top, then one column of programs.
+- [x] **Bluetooth keyboards and mice: HID over GATT, and a link kept up**
+      (kernel/gatt.c, kernel/include/gatt.h, kernel/hidin.c,
+      kernel/include/hidin.h, kernel/hid.c, kernel/usbkbd.c,
+      kernel/bt.c, kernel/include/bt.h, kernel64/shell64.c, Makefile,
+      tests/fuzz/gatt_harness.c, scripts/fuzz_parsers.py,
+      scripts/btadapter.py, scripts/usbredir.py,
+      scripts/tests/t_bthid.py)
+      An LE keyboard could be paired, and then nothing came of it: the
+      pairing closed the connection, as it does for a watch. Now a
+      paired device is asked what it is. kernel/gatt.c is a GATT client
+      that does nothing but answer "what does this PDU say" and "what is
+      the next request": the primary services, the HID service's
+      characteristics, its Report Map read with Read and then Read Blobs
+      from where it stopped, the descriptors, each Report's Report
+      Reference, and the CCCDs of the input reports switched on. Every
+      answer is checked against the question (its opcode, its length,
+      handles that only go forward and stay inside the range) because
+      the other side is a radio. The map goes to the kernel's own HID
+      parser, and the reports to what the USB keyboard already had:
+      its key handling moved out of usbkbd.c into hidin.c, which both
+      use, and learned the pointer - relative X, Y and wheel, buttons 1
+      to 3 - through mouse_inject, so a keyboard with a touchpad is one
+      device with three reports.
+      A device that turned out to have keys or a pointer keeps its link:
+      the "btlinks" thread holds up to two, takes the adapter for one
+      round at a time (a search or a pairing has it for as long as it
+      runs; they wait a few milliseconds at most), and when a device is
+      out of reach puts the paired ones in the controller's filter
+      accept list and asks for a connection to anyone in it. When one
+      comes, it encrypts with the key kept - no pairing, nothing asked -
+      finds the reports again, and answers the device's own questions on
+      the way (an MTU exchange gets ATT's 23). The key file is BTKEYS3:
+      it remembers which keys are a keyboard's or a mouse's, so the
+      next start connects to them by itself; BTKEYS2 files are read.
+      'bt' says "connected: keys and a pointer", 'bt forget' closes the
+      link at once and takes the device off the list.
+      Data from the adapter is now read on every look at its events, by
+      whoever looks: a keyboard's reports must not wait for a search to
+      end. Doing that made the test adapter's first event go missing:
+      scripts/usbredir.py sent an HCI event the moment the command was
+      taken, before QEMU had started reading the event endpoint - and
+      QEMU throws such a report away. It used to win that race by luck.
+      A device keeps what it has to say until the host asks, so the
+      test device now does too: reports wait until QEMU starts reading.
+      t_bthid (new) gives scripts/btadapter.py a keyboard with a
+      touchpad: a GATT server (GAP, battery, a HID service, a vendor
+      service with a 128-bit UUID) whose Report Map, reports and
+      Report References are written from HOGP and the HID Usage
+      Tables, not from the kernel. Paired, it is found to have keys and
+      a pointer, notifications are on for its three input reports and
+      not for the LED report or the battery, and the map is read whole
+      (Read Blobs at 22, 44 ... 132). What is typed on it reaches the
+      shell - a file written and read back, with Shift, digits and
+      punctuation as the Usage Tables say. Carried out of reach the link
+      drops, the host waits with its accept list, and nothing typed gets
+      through; brought back it connects and encrypts with the kept key,
+      no SMP, and typing works again. After a restart on the desktop it
+      connects by itself, its touchpad moves the pointer to the pixel,
+      and its button opens the menu (read off the screen). Forgotten, it
+      is let go at once, and typing on it reaches nothing.
+      fuzz_parsers.py runs the GATT client against a GATT server in
+      Python - the test's keyboard, a watch with no HID service, a
+      keyboard whose attributes need encryption asked over an
+      unencrypted link, and 200 random databases (services across the
+      range, maps of every length, reports with and without
+      references) - and checks what it finds against what each
+      database holds; and it feeds the client damaged answers under
+      the sanitizers. t_bt, t_btui and the USB keyboard, mouse and media
+      key groups pass on the moved code. t_intelusb builds bt.c on the
+      host against a model of a laptop's controller, which took a
+      doorbell for a register it looks at between steps: the events'
+      endpoint rung and then the data's, in one look, left it only the
+      second, and the adapter never answered its Reset. A controller
+      takes every write as a ring; the model now counts another
+      endpoint of the slot with a TRB waiting as rung too.

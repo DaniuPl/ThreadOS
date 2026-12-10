@@ -19,7 +19,8 @@ struct bt_info {
     char dev_addr[BT_INFO_DEVICES][18];
     char dev_name[BT_INFO_DEVICES][32];
     int32_t dev_rssi[BT_INFO_DEVICES];
-    int32_t dev_paired[BT_INFO_DEVICES];  /* a link key is kept for it */
+    int32_t dev_paired[BT_INFO_DEVICES];  /* a link key is kept for it;
+                                             2: and it is connected */
     int32_t pair_state;         /* BT_PAIR_*: 0 none, 1 connecting, 2 the
                                    number to confirm, 3 bonding, 4 paired,
                                    5 failed */

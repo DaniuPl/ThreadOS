@@ -1269,6 +1269,14 @@ static void doorbells(void)
             control_ring(s);
         else
             slots[s].active[dci] = 1;
+        /* Here a doorbell is a register, looked at between steps, so
+           two endpoints rung one after the other - an adapter's events
+           and then its data, in one look - leave only the second
+           number. On a controller each write is a ring of its own:
+           another endpoint of the slot with a TRB waiting was rung too */
+        for (int e = 2; e <= 31; e++)
+            if (e != dci && slots[s].enabled[e] && peek(&slots[s], e))
+                slots[s].active[e] = 1;
     }
 }
 
@@ -1306,7 +1314,11 @@ static jmp_buf watch_exit;
 
 struct task *task_create(const char *name, void (*entry)(void *), void *arg)
 {
-    (void)name;
+    /* The socket watcher is the one thread the model runs. Bluetooth's
+       links thread has nothing to do here: it keeps keyboards and mice
+       connected, and only once there is a disk to keep their keys on */
+    if (strcmp(name, "usbhc") != 0)
+        return (struct task *)(uintptr_t)2;
     watch_fn = entry;
     watch_arg = arg;
     return (struct task *)(uintptr_t)1;

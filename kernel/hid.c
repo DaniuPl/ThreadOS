@@ -129,6 +129,7 @@ int hid_parse(const uint8_t *d, int len, struct hid_map *m)
                     struct hid_field *f = &m->f[m->nfields++];
                     f->report_id = g.id;
                     f->array = !variable;
+                    f->relative = (u >> 2) & 1;
                     f->size = (uint8_t)g.size;
                     f->count = (uint8_t)g.count;
                     f->bit = at[g.id];
@@ -250,4 +251,32 @@ int hid_pressed(const struct hid_map *m, const uint8_t *r, int len,
         }
     }
     return n;
+}
+
+int hid_value(const struct hid_map *m, const uint8_t *r, int len,
+              uint32_t usage, int32_t *out, int *relative)
+{
+    int id = 0;
+    if (m->ids) {
+        if (len < 1)
+            return 0;
+        id = r[0];
+        r++;
+        len--;
+    }
+    for (int fi = 0; fi < m->nfields; fi++) {
+        const struct hid_field *f = &m->f[fi];
+        if (f->report_id != id || f->array)
+            continue;
+        if (f->bit + f->size * f->count > len * 8)
+            continue;                     /* a report shorter than said */
+        for (int i = 0; i < f->count; i++)
+            if (usage_of(f, i) == usage) {
+                *out = value_at(f, r, len, i);
+                if (relative)
+                    *relative = f->relative;
+                return 1;
+            }
+    }
+    return 0;
 }

@@ -35,9 +35,10 @@ from ptest import check, summary   # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HW = os.path.join(ROOT, "tests", "hw")
 
-DRIVERS = ("xhci.c", "usbhc.c", "bt.c")
+DRIVERS = ("xhci.c", "usbhc.c", "bt.c", "gatt.c", "hid.c", "hidin.c")
 HEADERS = ("xhci.h", "usbhc.h", "bt.h", "bt_info.h", "uhci.h", "ehci.h",
-           "pci.h", "devices.h", "device_info.h")
+           "pci.h", "devices.h", "device_info.h", "gatt.h", "hid.h",
+           "hidin.h", "mouse.h", "keyboard.h", "kbdmap.h")
 
 
 STUBS = r"""
@@ -78,6 +79,14 @@ void task64_set_level(int l) { (void)l; }
 void task64_set_uid(int u) { (void)u; }
 void random_bytes(void *o, uint32_t n)
 { for (uint32_t i = 0; i < n; i++) ((uint8_t *)o)[i] = (uint8_t)(i * 37 + 11); }
+/* Where a Bluetooth keyboard's keys and pointer would go: no keyboard
+   is connected in this model */
+void mouse_inject(int dx, int dy, int b, int w)
+{ (void)dx; (void)dy; (void)b; (void)w; }
+void keyboard_inject(char c) { (void)c; }
+void keyboard_inject_switch(int vc) { (void)vc; }
+void kbdmap_usb_mods(uint8_t m) { (void)m; }
+int kbdmap_polish(char l, int s, char o[2]) { (void)l; (void)s; (void)o; return 0; }
 """
 
 

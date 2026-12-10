@@ -603,8 +603,8 @@ static void cmd_bt(const char *arg)
         while (*who == ' ')
             who++;
         if (bt_pair_start(who) < 0)
-            printk("bt: cannot pair with '%s' now (busy, not a classic "
-                   "device, or not heard in the last 'bt scan')\n", who);
+            printk("bt: cannot pair with '%s' now (busy, or not heard in "
+                   "the last 'bt scan')\n", who);
         return;
     }
     if (!strcmp(arg, "yes") || !strcmp(arg, "no")) {
@@ -626,8 +626,14 @@ static void cmd_bt(const char *arg)
         printk("version: %s\n", bt_version());
         static char names[8][32], addrs[8][18];
         int np = bt_paired_list(names, addrs, 8);
-        for (int i = 0; i < np; i++)
-            printk("paired:  %s  %s\n", addrs[i], names[i]);
+        for (int i = 0; i < np; i++) {
+            int up = bt_connected(addrs[i]);
+            printk("paired:  %s  %s%s%s\n", addrs[i], names[i],
+                   up ? "  - connected: " : "",
+                   up == (BT_LINK_KEYS | BT_LINK_POINTER) ? "keys and a pointer"
+                   : up == BT_LINK_POINTER ? "a pointer"
+                   : up ? "keys" : "");
+        }
         printk("( 'bt scan' - who is within reach; 'bt pair <address|n>' )\n");
         return;
     }

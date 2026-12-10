@@ -5,7 +5,8 @@ Six fronts: the ring 3 programs (certificates, HTML, HTTP, cookies), the
 packet path in the kernel (net.c + tcp.c), the kernel's TrueType
 reader (ttf.c), because a font is a file and files come from anywhere,
 the kernel's HID report descriptor reader (hid.c), because a descriptor
-comes from whatever is plugged in, the kernel's WPA2 handshake (wpa.c)
+comes from whatever is plugged in, and its GATT client (gatt.c), which
+asks a Bluetooth keyboard where its reports are, the kernel's WPA2 handshake (wpa.c)
 and 802.11 frame reader (wlan.c), because their frames come from the air,
 TFS4 (tfs4.c, the ext2 format), because a disk is somebody else's too, Mbed TLS's certificate and key
 parsers, which curl hands whatever a server sends, and the ARM64
@@ -147,6 +148,176 @@ def build_hid(workdir):
         print(out.stderr[:3000])
         raise SystemExit("the HID harness could not be built")
     return binary
+
+
+def build_gatt(workdir):
+    """The kernel's gatt.c (and hid.c, which takes the maps it finds),
+    linked in kstub/ like hid.c"""
+    kstub = os.path.join(FUZZ, "kstub")
+    binary = os.path.join(workdir, "gharness")
+    cmd = ["gcc", "-I", os.path.join(kstub, "include"),
+           "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+           "-fno-omit-frame-pointer", "-g", "-O1", "-Wall",
+           "-o", binary, os.path.join(FUZZ, "gatt_harness.c"),
+           os.path.join(kstub, "gatt.c"), os.path.join(kstub, "hid.c")]
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    if out.returncode != 0:
+        print(out.stderr[:3000])
+        raise SystemExit("the GATT harness could not be built")
+    return binary
+
+
+class GattDevice:
+    """A device for scripts/btadapter.py's GATT server to answer for"""
+    def __init__(self, db, encrypted=True):
+        self.db, self.encrypted = db, encrypted
+        self.att_log, self.cccd = [], {}
+
+
+def gatt_random_db(rng):
+    """A database of the shapes devices have: GAP first, then HID
+    services among others (16- and 128-bit), each Report with its
+    reference and configuration in either order, or one of them
+    missing; Report Maps from nothing to past HOGP's 512 bytes"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import btadapter as b
+    services = [b.gap("dev", rng.randrange(0x10000))]
+    for _ in range(rng.randrange(1, 3)):
+        chars = [b.char(0x2A4A, b.READ, b"\x11\x01\x00\x02")]
+        if rng.random() < 0.9:
+            chars.append(b.char(0x2A4B, b.READ, bytes(
+                rng.randrange(256) for _ in range(rng.choice(
+                    (0, 5, 21, 22, 23, 44, 100, 300, 511, 512, 513, 700))))))
+        for _ in range(rng.randrange(0, 4)):
+            descs = []
+            if rng.random() < 0.9:
+                descs.append((b.REPORT_REF, bytes([rng.randrange(256),
+                                                   rng.choice((1, 1, 2, 3, 0,
+                                                               9))])))
+            if rng.random() < 0.85:
+                descs.append((b.CCCD, b"\0\0"))
+            rng.shuffle(descs)
+            props = rng.choice((b.READ | b.NOTIFY, b.READ | b.NOTIFY,
+                                b.READ | b.WRITE, b.READ))
+            chars.append(b.char(0x2A4D, props, bytes(8), descs))
+        if rng.random() < 0.5:
+            chars.append(b.char(0x2A4C, b.WRITE_NR, b"\0"))
+        rng.shuffle(chars)
+        services.append((0x1812, chars))
+        if rng.random() < 0.5:
+            services.append(rng.choice((b.battery(), (b.VENDOR_UUID, []),
+                                        (0x180A, [b.char(0x2A29, b.READ,
+                                                         b"maker")]))))
+    return b.gatt_db(services)
+
+
+def gatt_expected(db):
+    """What a HID host should find in a database: from its attributes,
+    by the specification's layout - not by asking it"""
+    svcs, reps = [], []
+    i = 0
+    while i < len(db):
+        a = db[i]
+        if a.uuid == 0x2800 and a.value == b"\x12\x18":
+            members = [x for x in db if a.handle < x.handle <= a.end]
+            decls = [x for x in members if x.uuid == 0x2803]
+            maps = [x for x in members if x.uuid == 0x2A4B and
+                    any(d.value[1:3] == x.handle.to_bytes(2, "little")
+                        for d in decls)]
+            svcs.append((a.handle, a.end,
+                         maps[0].value[:512] if maps else b""))
+            for k, d in enumerate(decls):
+                props = d.value[0]
+                vh = int.from_bytes(d.value[1:3], "little")
+                uuid = int.from_bytes(d.value[3:5], "little")
+                if uuid != 0x2A4D:
+                    continue
+                end = decls[k + 1].handle - 1 if k + 1 < len(decls) else a.end
+                descs = [x for x in members if vh < x.handle <= end]
+                cccd = next((x.handle for x in descs if x.uuid == 0x2902), 0)
+                ref = next((x for x in descs if x.uuid == 0x2908), None)
+                if ref is not None:
+                    rid, t = ref.value[0], ref.value[1]
+                    t = t if 1 <= t <= 3 else 0xFF
+                else:
+                    rid, t = 0, 1 if props & 0x10 else 0
+                on = int(t == 1 and cccd != 0 and props & 0x10 != 0)
+                reps.append("report %d cccd %d ref %d id %d type %d on %d "
+                            "service %d" % (vh, cccd, ref.handle if ref else 0,
+                                            rid, t, on, len(svcs) - 1))
+        i += 1
+    return svcs, reps
+
+
+def gatt_dialog(binary, dev):
+    """The kernel's client asking, the server answering: what the
+    client found, and the answers it was given"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import btadapter as b
+    p = subprocess.Popen([binary, "--dialog"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    answers, line = [], ""
+    while True:
+        line = p.stdout.readline().strip()
+        if not line or line.startswith("done"):
+            break
+        rsp = b.att_serve(dev, bytes.fromhex(line))
+        answers.append(rsp)
+        p.stdin.write(rsp.hex() + "\n")
+        p.stdin.flush()
+    rest = p.stdout.read()
+    p.wait(timeout=30)
+    return line + "\n" + rest, answers, p.returncode
+
+
+def gatt_finds(binary, rng):
+    """The kernel's GATT client against scripts/btadapter.py's server:
+    the keyboard of t_bthid, a watch with no HID service, the keyboard
+    over a link that is not encrypted, and databases made at random -
+    each time the services, Report Maps and reports the client found
+    must be what the database holds. Returns (what went wrong, the
+    answers given, as seeds)"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import btadapter as b
+    wrong, seeds = [], []
+
+    def transcript(answers):
+        return b"".join(len(a).to_bytes(2, "little") + a for a in answers)
+
+    kb = b.Keyboard()
+    out, answers, rc = gatt_dialog(binary, GattDevice(kb.db))
+    svcs, reps = gatt_expected(kb.db)
+    want = "done 0 0\n" + "".join("service %d %d map %s\n" % (s, e, m.hex())
+                                  for s, e, m in svcs) + \
+        "".join(r + "\n" for r in reps)
+    if out != want or rc != 0:
+        wrong.append("the keyboard: got %r, want %r" % (out, want))
+    seeds.append(transcript(answers))
+    out, answers, rc = gatt_dialog(binary, GattDevice(b.Watch().db))
+    if not out.startswith("done -1 256\n") or "service" in out:
+        wrong.append("the watch (no HID service): %r" % out)
+    seeds.append(transcript(answers))
+    out, answers, rc = gatt_dialog(binary, GattDevice(kb.db, False))
+    if not out.startswith("done -1 5\n"):
+        wrong.append("the keyboard, not encrypted: %r" % out)
+    seeds.append(transcript(answers))
+
+    for round_ in range(GATT_ROUNDS):
+        db = gatt_random_db(rng)
+        out, answers, rc = gatt_dialog(binary, GattDevice(db))
+        svcs, reps = gatt_expected(db)
+        head = "done 0 0\n"        # found; switching nothing on is no error
+        want = "".join("service %d %d map %s\n" % (s, e, m.hex())
+                       for s, e, m in svcs) + "".join(r + "\n" for r in reps)
+        if rc != 0 or out != head + want:
+            wrong.append("random database %d: got %r, want %r"
+                         % (round_, out, head + want))
+        if round_ < 20:
+            seeds.append(transcript(answers))
+    return wrong, seeds
+
+
+GATT_ROUNDS = 200
 
 
 def hid_seeds():
@@ -2058,6 +2229,7 @@ def main():
         nbinaries, ndirs = build_net(workdir)
         mbinaries.update(nbinaries)
         hbinary = build_hid(workdir)
+        gbinary = build_gatt(workdir)
         mbinaries["wpa"] = build_wpa(workdir)
         mbinaries["wlan"] = build_wlan(workdir)
         mbinaries["tfs4"] = build_tfs4(workdir)
@@ -2114,6 +2286,11 @@ def main():
               % len(bad))
         for b in bad:
             failures.append(("marketdump", b, "the readings differ"))
+        bad, corpus["gatt"] = gatt_finds(gbinary, rng)
+        print("  GATT: HID reports found against the server's database: "
+              "%d wrong" % len(bad))
+        for b in bad:
+            failures.append(("gattfinds", b, "the findings differ"))
         wrong = fdt_layouts(fbinary, workdir)
         print("  device trees against what they were made with: %d wrong"
               % len(wrong))
@@ -2140,6 +2317,8 @@ def main():
                     cmd = [tbinary, path]
                 elif parser == "hid":
                     cmd = [hbinary, path]
+                elif parser == "gatt":
+                    cmd = [gbinary, path]
                 elif parser in mbinaries:
                     cmd = [mbinaries[parser], path]
                 elif parser == "fdt":
