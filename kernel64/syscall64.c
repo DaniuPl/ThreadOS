@@ -2297,7 +2297,10 @@ static void handle(struct regs *r)
             r->rax = (uint64_t)-2;
             return;
         }
-        if (!a3 || a3 > 64 * 1024 * 1024 || !paging64_user_range(a2, a3)) {
+        /* A file up to the size of the EFI partition it goes to: the
+           initrd has passed 64 MiB, and an update that refused it would
+           leave every machine on the release it has */
+        if (!a3 || a3 > 256 * 1024 * 1024 || !paging64_user_range(a2, a3)) {
             r->rax = (uint64_t)-1;
             return;
         }

@@ -4576,6 +4576,46 @@ static void display_refresh(void);
 
 static void idle_settings(void);
 
+/* The person's own thread (Settings, Appearance): under Weave the one
+   colour for focus - the selvedge, the loom's thread, the knots - in
+   one of the six dyes */
+static const struct { const char *name; uint32_t night, linen; } threads[] = {
+    { "indigo", DYE_INDIGO_N, DYE_INDIGO_L },
+    { "woad", DYE_WOAD_N, DYE_WOAD_L },
+    { "weld", DYE_WELD_N, DYE_WELD_L },
+    { "saffron", DYE_SAFFRON_N, DYE_SAFFRON_L },
+    { "madder", DYE_MADDER_N, DYE_MADDER_L },
+    { "cochineal", DYE_COCHINEAL_N, DYE_COCHINEAL_L },
+};
+
+static int thread_choice(void)
+{
+    const char *t = config_get("thread");
+    for (int i = 0; t && i < (int)(sizeof(threads) / sizeof(threads[0])); i++)
+        if (!strcmp(t, threads[i].name))
+            return i;
+    return 0;
+}
+
+static uint32_t thread_colour(int dark)
+{
+    int i = thread_choice();
+    return dark ? threads[i].night : threads[i].linen;
+}
+
+/* Whether the theme is the dark one: dark or light as set, or - set to
+   follow the sun - light from seven in the morning to seven at night */
+static int theme_is_dark(void)
+{
+    const char *t = config_get("theme");
+    if (t && !strcmp(t, "sun")) {
+        struct rtc_time now;
+        rtc_read(&now);
+        return now.hour < 7 || now.hour >= 19;
+    }
+    return !(t && !strcmp(t, "light"));
+}
+
 static void look_refresh(int force)
 {
     if (!force && --look_wait > 0)
@@ -4586,22 +4626,25 @@ static void look_refresh(int force)
     if (!force)
         display_refresh();       /* the scale, read as often as the theme */
 
-    const char *t = config_get("theme");
-    int dark = !(t && !strcmp(t, "light"));
+    int dark = theme_is_dark();
     int bg = background_choice();
-    int key = (ui_weave << 9) | (dark << 8) | bg;
+    int thread = ui_weave ? thread_choice() : 0;
+    int key = (thread << 10) | (ui_weave << 9) | (dark << 8) | bg;
     if (!force && !wall_changed && key == bg_key)
         return;
-    bg_key = key;
-    /* Light turned dark or back: every window's program hears it - on
-       every desktop, the ones out of sight too - to draw itself again */
-    if (dark != theme_dark)
+    /* Light turned dark or back, or another thread: every window's
+       program hears it - on every desktop, the ones out of sight too -
+       to draw itself again */
+    if (dark != theme_dark || (bg_key >= 0 && (bg_key >> 10) != thread))
         for (int i = 0; i < MAX_WIN; i++)
             if (wins[i].used)
                 win_enqueue(&wins[i], WEV_LOOK, 0, 0, 0);
+    bg_key = key;
     theme_dark = dark;
     L = ui_weave ? (dark ? look_night : look_linen)
                  : (dark ? look_dark : look_light);
+    if (ui_weave)
+        L.accent = thread_colour(dark);
     desk_palette(bg);
 
     if (!video_true_colour())
@@ -10047,10 +10090,13 @@ int desktop_win_draw(int winid, int owner, const struct win_draw *d,
 
 void desktop_ui_look(int which, uint32_t *out)
 {
-    const struct look *lk =
-        which == 1 ? (ui_weave ? &look_night : &look_dark)
-        : which == 2 ? (ui_weave ? &look_linen : &look_light) : &L;
+    struct look shown =
+        which == 1 ? (ui_weave ? look_night : look_dark)
+        : which == 2 ? (ui_weave ? look_linen : look_light) : L;
     int dark = which == 1 ? 1 : which == 2 ? 0 : theme_dark;
+    if (ui_weave)
+        shown.accent = thread_colour(dark);    /* the person's thread */
+    const struct look *lk = &shown;
     int k = 0;
     out[k++] = (uint32_t)dark;
     out[k++] = lk->win_bg;
@@ -10893,7 +10939,7 @@ void desktop_start(void)
         lock_wrong = 0;
         setup_error = 0;
         setup_focus = 0;
-        setup_light = !strcmp(config_get("theme"), "light");
+        setup_light = !theme_is_dark();
         setup_try = 0;
         memset(setup_login, 0, sizeof(setup_login));
         memset(setup_display, 0, sizeof(setup_display));

@@ -11891,3 +11891,40 @@ works and is checked by `make test`.
       the image has; Columns shows the tree; the crumb Home goes home; a
       double click opens a folder and plays a sound in Skein; and the
       foot's "used of" is what dumpe2fs reads in the image afterwards.
+- [x] **Settings, drawn in Weave; the thread colour; the sun; updates
+      past 64 MiB** (user/gsettings.c, kernel/desktop.c, kernel/config.c,
+      kernel64/syscall64.c)
+      Settings is drawn as Settings.dc.html and SettingsPro.dc.html have
+      it when the style is Weave: a larger window, the sections down a
+      wider side - a dye and a letter each, the open one lit with its
+      knot, a saffron knot by Updates when one waits - and Find a
+      setting over them, which narrows the sections to those with what
+      is typed in their name or in one of their rows' names (each
+      section is drawn where nothing shows to learn its rows) and opens
+      the first with Enter. The open section has its name in large type
+      and a line under it, and its settings stand as rows on a card: the
+      name at the left - with its note under it when it has one - and
+      what sets it at the right, a box to tick as a switch. A first pass
+      draws the section nowhere and learns where its rows are, so the
+      card and the lines between rows are drawn under them; the section
+      code itself is the classic layout's, which the other styles keep.
+      Appearance shows the themes as pictures of themselves - Linen,
+      Night, and Follow the sun, a new value of 'theme': light from
+      seven in the morning to seven at night - and the six thread
+      colours. 'thread' is a new setting: under Weave the desktop's
+      accent is that dye, light or dark, so the selvedge, the loom and
+      the knots, and the accent programs are given, follow it.
+      The regression run for this found updates broken: the system call
+      that writes an update's file refused anything over 64 MiB, and the
+      initrd has passed that (73 MB), so 'update' downloaded and checked
+      a release and then could not write it. It takes up to 256 MiB now,
+      the EFI partition's size; t_update passes again.
+      t_settingsweave: on an ext2 disk and the design's screen size,
+      Settings opens on Appearance with its name, the sections and the
+      three themes; Woad turns the selvedge of the window in front to
+      look.h's woad; Linen turns the window Linen and the selvedge the
+      light woad; Find a setting leaves Mouse for "pointer" and Sound for
+      "mute", and Enter opens Mouse, its rows named at the left, the
+      switch for Natural scrolling at the right turning it on; and
+      system.cfg, read from the disk image afterwards, holds theme=light,
+      thread=woad and natural=1.

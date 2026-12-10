@@ -45,7 +45,10 @@ static struct setting settings[] = {
                             "2 violet, 3 green, 4 brown, 5 grey, 6 sea", 0, { 0 } },
     { "wallpaper", "",         "the wallpaper file (empty = the background);\n"
                             "the 'mkwall' program makes one", 0, { 0 } },
-    { "theme",  "dark",     "the desktop's colours: dark or light", 0, { 0 } },
+    { "theme",  "dark",     "the desktop's colours: dark, light, or sun\n"
+                            "(light by day, dark after dark)", 0, { 0 } },
+    { "thread", "indigo",   "the Weave style's thread colour: indigo, woad,\n"
+                            "weld, saffron, madder or cochineal", 0, { 0 } },
     { "layout", "mac",      "the desktop's style: mac (a bar and a dock),\n"
                             "windows (a taskbar with Start) or weave\n"
                             "(ThreadOS's own: cloth and a thread)", 0, { 0 } },

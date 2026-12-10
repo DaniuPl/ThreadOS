@@ -71,7 +71,7 @@
 #define BT_ASK_YES_X 110      /* Yes, after the number */
 #define DEV_MAX 64            /* Devices: as many as are listed */
 #define DEV_LIST_Y 108        /* the first device's row: under two lines
-                                 of figures (PANE_Y0 + 2 * INFO_H + 8) */
+                                 of figures (pane_y0 + 2 * info_h + 8) */
 #define DEV_ROW_H 20
 #define DEV_STATE_W 120       /* its state, at the row's right end */
 #define DEV_AMBER 0xFF9F0A    /* what needs a person: no driver, no firmware */
@@ -80,6 +80,36 @@
 #define LOCK_PW_W 140         /* ...and the password beside it */
 #define PASS_W 300            /* the password panel */
 #define PASS_H 96
+
+/* Under Weave (docs/weave/canvas/Settings.dc.html, SettingsPro.dc.html):
+   a larger window, the sections down a wider side with Find a setting
+   over them, each section's name and its line, and its settings as rows
+   on a card - the name at the left, what sets it at the right */
+#define WV_W 1000
+#define WV_H 660
+#define WV_W1 860
+#define WV_H1 600
+#define WV_SIDE_W 260
+#define WV_FIND_Y 14
+#define WV_FIND_H 34
+#define WV_SEC_Y0 58
+#define WV_SEC_H 32
+#define WV_SEC_GAP 2
+#define WV_GROUP_GAP 12
+#define WV_SEC_PX 13
+#define WV_GLYPH 22
+#define WV_CARD_X 296         /* the card, right of the side */
+#define WV_CARD_PAD 16        /* its rows, inside it */
+#define WV_RIGHT 36           /* the window's edge to the card's */
+#define WV_HEAD_BASE 50       /* the section's name, 24 px */
+#define WV_HEAD_PX 24
+#define WV_SUB_BASE 72        /* the line under it, 13 px */
+#define WV_PANE_Y0 112        /* the first row */
+#define WV_INFO_H 36          /* a line of figures, as a row */
+#define WV_LABEL_PX 13
+#define WV_GROUP_PX 12        /* THEME, THREAD COLOUR */
+#define WV_THEME_H 110        /* a theme's picture */
+#define WV_DYE 34             /* a thread colour */
 
 /* The clipboard's keys, Ctrl+Insert and Shift+Insert, as the kernel
    delivers them (kernel/include/keyboard.h) */
@@ -127,6 +157,24 @@ static const uint32_t section_colour[] = {
 
 static int win = -1;
 static int cw = W0, ch = H0;
+
+/* Where the open section is drawn: the classic layout's constants, or
+   under Weave the design's (a wider sidebar, a heading and its line) */
+static int pane_x = PANE_X, pane_y0 = PANE_Y0, pane_dy, info_h = INFO_H;
+
+/* Weave's: a first pass draws nowhere and only learns where the rows
+   are (wv_dry), so the card can be drawn under them before they are */
+static int wv_dry;
+static int wv_rows[48], wv_nrows;
+static char wv_has_sub[48];      /* a row with a line of note under its name */
+static int wv_row_h[48];
+static int wv_row_now = -1;      /* the row a note may belong to */
+static int wv_note_delta;        /* how far notes move to clear the card */
+static int wv_top_y, wv_bot_y;
+/* Find a setting: what is typed, whether it has the keys, and - while a
+   section is tried against it - whether one of its rows matched */
+static char wv_find[32];
+static int wv_flen, wv_finding, wv_probe, wv_probe_hit;
 
 /* A section's picture, white on its ICON-sized square at x, y - drawn
    with the window's own shapes, as the desktop draws the programs'.
@@ -541,6 +589,17 @@ static int outcome(int32_t rc, const char *name, const char *value)
     return -2;
 }
 
+/* What became of a change, said on the serial port for the tests */
+static void say_set(const char *name, const char *value)
+{
+    print("[settings] set ");
+    print(name);
+    print("=");
+    print(value);
+    print(said == 1 ? ": saved\n" : said == 2 ? ": until the machine stops\n"
+                    : ": not changed\n");
+}
+
 static void apply(const char *name, const char *value)
 {
     int32_t rc = sys_cfg_set(name, value);
@@ -550,9 +609,11 @@ static void apply(const char *name, const char *value)
         asking = 1;
         plen = 0;
         said = 0;
+        print("[settings] asks for the password\n");
         return;
     }
     said = outcome(rc, name, value);
+    say_set(name, value);
     load();
 }
 
@@ -570,6 +631,7 @@ static void try_password(void)
         } else {
             said = outcome(sys_cfg_set(want_name, want_value), want_name,
                            want_value);
+            say_set(want_name, want_value);
             sys_drop();
         }
     }
@@ -616,6 +678,7 @@ static void fields_from_settings(void)
 #define A_MUTE    6
 #define A_BEEP    7
 #define A_TOGGLE  8               /* name flips between 0 and 1 */
+#define A_FIND    25              /* Weave: Find a setting takes the keys */
 #define A_BT_SEARCH 12
 #define A_WIFI_SEARCH 15
 #define A_WIFI_PICK 17            /* a network in the list */
@@ -646,6 +709,13 @@ static int nhot;
 static void hot(int x, int y, int w, int h, int act, int arg,
                 const char *name, const char *value)
 {
+    /* the first pass under Weave: how far down the section reaches */
+    if (wv_dry && x >= pane_x - WV_CARD_PAD) {
+        if (y < wv_top_y)
+            wv_top_y = y;
+        if (y + h > wv_bot_y)
+            wv_bot_y = y + h;
+    }
     if (nhot >= MAXHOT)
         return;
     struct hot *t = &hots[nhot++];
@@ -661,10 +731,74 @@ static void hot(int x, int y, int w, int h, int act, int arg,
 
 /* --- drawing pieces ---------------------------------------------------- */
 
-/* A setting's name, at the top of its row */
+static int weave(void);
+
+static char wv_lower(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+
+/* Under Weave, a row of the card: its top y, 'h' tall - remembered in
+   the first pass (where the lines between rows go, how far the card
+   reaches), and tried against Find a setting while a section is
+   searched */
+static void wv_row(int y, int h, const char *label)
+{
+    if (wv_probe && wv_flen && label) {
+        for (int i = 0; label[i]; i++) {
+            int k = 0;
+            while (k < wv_flen && label[i + k] &&
+                   wv_lower(label[i + k]) == wv_lower(wv_find[k]))
+                k++;
+            if (k == wv_flen)
+                wv_probe_hit = 1;
+        }
+    }
+    if (!wv_dry) {
+        wv_row_now = -1;
+        for (int i = 0; i < wv_nrows; i++)
+            if (wv_rows[i] == y)
+                wv_row_now = i;
+        return;
+    }
+    wv_row_now = wv_nrows < 48 ? wv_nrows : -1;
+    if (wv_nrows < 48) {
+        wv_has_sub[wv_nrows] = 0;
+        wv_row_h[wv_nrows] = h;
+        wv_rows[wv_nrows++] = y;
+    }
+    if (y < wv_top_y)
+        wv_top_y = y;
+    if (y + h > wv_bot_y)
+        wv_bot_y = y + h;
+}
+
+/* Where a control w wide stands: below its name, or under Weave at the
+   card's right end, in the middle of its row */
+static int ctrl_x(int w)
+{
+    return weave() ? cw - WV_RIGHT - WV_CARD_PAD - w : pane_x;
+}
+
+static int ctrl_y(int y)
+{
+    return weave() ? y - CTRL_DY + (ROW_H - CHIP_H) / 2 - 4 : y;
+}
+
+/* A setting's name, at the top of its row - under Weave, at the left of
+   it, the control at the right */
 static void row_name(int y, const char *text)
 {
-    ud_text_l(win, PANE_X, ud_baseline(y, 18, UD_PX), text, l.text, UD_SANS,
+    if (weave()) {
+        wv_row(y - 4, ROW_H, text);
+        /* the name in the middle of the row - or above its note */
+        int sub = wv_row_now >= 0 && wv_has_sub[wv_row_now];
+        ud_text_l(win, pane_x, sub ? y - 4 + 22
+                                   : ud_baseline(y - 4, ROW_H, WV_LABEL_PX),
+                  text, l.text, UD_BOLD, WV_LABEL_PX);
+        return;
+    }
+    ud_text_l(win, pane_x, ud_baseline(y, 18, UD_PX), text, l.text, UD_SANS,
               UD_PX);
 }
 
@@ -721,9 +855,11 @@ static void chips(int y, int n, const char *const *texts,
                   const char *const *values, const char *name)
 {
     const char *now = setting(name);
-    strip(PANE_X, y, n * CHIP_W + (n - 1) * CHIP_GAP);
+    int w = n * CHIP_W + (n - 1) * CHIP_GAP, x = ctrl_x(w);
+    y = ctrl_y(y);
+    strip(x, y, w);
     for (int i = 0; i < n; i++)
-        chip(PANE_X + i * (CHIP_W + CHIP_GAP), y, texts[i],
+        chip(x + i * (CHIP_W + CHIP_GAP), y, texts[i],
              same(now, values[i]), name, values[i]);
 }
 
@@ -753,7 +889,8 @@ static void field_ground(int x, int y, int w, int f)
 
 static void field(int y, int f)
 {
-    int x = PANE_X;
+    int x = ctrl_x(FIELD_W + 8 + SAVE_W);
+    y = ctrl_y(y);
     field_ground(x, y, FIELD_W, f);
     int end = ud_text(win, x + (weave() ? 10 : 8),
                       ud_baseline(y, CHIP_H, UD_PX), fields[f],
@@ -784,36 +921,86 @@ static void tick_box(int x, int by, int on)
 
 static void check_box(int y, const char *text, int on, const char *name)
 {
+    if (weave()) {
+        /* a row: what it does, and a switch at the right */
+        wv_row(y - 4, CHIP_H + 8, text);
+        ud_text_l(win, pane_x, ud_baseline(y - 4, CHIP_H + 8, WV_LABEL_PX),
+                  text, l.text, UD_SANS, WV_LABEL_PX);
+        int sx = ctrl_x(PU_SWITCH_W);
+        pu_draw_switch(win, &l, sx, y + (CHIP_H - PU_SWITCH_H) / 2, on, 0);
+        hot(pane_x, y - 4, cw - WV_RIGHT - WV_CARD_PAD - pane_x, CHIP_H + 8,
+            A_TOGGLE, 0, name, (const char *)0);
+        return;
+    }
     int b = 16, by = y + (CHIP_H - b) / 2;
-    tick_box(PANE_X, by, on);
-    int end = ud_text_l(win, PANE_X + b + 8,
+    tick_box(pane_x, by, on);
+    int end = ud_text_l(win, pane_x + b + 8,
                         ud_baseline(y, CHIP_H, UD_PX), text, l.text, UD_SANS,
                         UD_PX);
-    hot(PANE_X, y, end - PANE_X, CHIP_H, A_TOGGLE, 0, name, (const char *)0);
+    hot(pane_x, y, end - pane_x, CHIP_H, A_TOGGLE, 0, name, (const char *)0);
 }
 
 static void note(int y, const char *text)
 {
-    ud_text_l(win, PANE_X, ud_baseline(y, 16, 11), text, l.dim, UD_SANS, 11);
+    if (weave()) {
+        /* a note inside its row's band is that row's line under its name,
+           as the design has one */
+        int r = wv_row_now;
+        if (r >= 0 && r < wv_nrows && wv_row_h[r] == ROW_H &&
+            y > wv_rows[r] && y < wv_rows[r] + ROW_H - 8) {
+            if (wv_dry)
+                wv_has_sub[r] = 1;
+            else
+                ud_text_l(win, pane_x, wv_rows[r] + 40, text, l.dim, UD_SANS,
+                          12);
+            return;
+        }
+        /* any other note stands under the card, not on its edge */
+        if (!wv_dry && wv_bot_y > wv_top_y && y > wv_top_y) {
+            if (y + wv_note_delta < wv_bot_y + 14)
+                wv_note_delta = wv_bot_y + 14 - y;
+            y += wv_note_delta;
+        }
+        ud_text_l(win, pane_x, ud_baseline(y, 16, 12), text, l.dim, UD_SANS,
+                  12);
+        return;
+    }
+    ud_text_l(win, pane_x, ud_baseline(y, 16, 11), text, l.dim, UD_SANS, 11);
 }
 
 /* A line of figures: what it is, and its value */
 static void info(int i, const char *name, const char *value)
 {
-    int y = PANE_Y0 + i * INFO_H;
-    int base = ud_baseline(y, INFO_H, UD_PX);
-    ud_text_l(win, PANE_X, base, name, l.dim, UD_SANS, UD_PX);
-    ud_text(win, PANE_X + INFO_X, base, value, l.text, UD_SANS, UD_PX);
+    int y = pane_y0 + i * info_h;
+    if (weave()) {
+        wv_row(y, info_h, name);
+        int base = ud_baseline(y, info_h, WV_LABEL_PX);
+        ud_text_l(win, pane_x, base, name, l.text, UD_SANS, WV_LABEL_PX);
+        ud_text_right(win, cw - WV_RIGHT - WV_CARD_PAD, base, value, l.dim,
+                      UD_SANS, WV_LABEL_PX);
+        return;
+    }
+    int base = ud_baseline(y, info_h, UD_PX);
+    ud_text_l(win, pane_x, base, name, l.dim, UD_SANS, UD_PX);
+    ud_text(win, pane_x + INFO_X, base, value, l.text, UD_SANS, UD_PX);
 }
 
 /* ...and one whose value is a word of ours, to be translated, rather
    than a figure or a name the machine gave */
 static void info_l(int i, const char *name, const char *value)
 {
-    int y = PANE_Y0 + i * INFO_H;
-    int base = ud_baseline(y, INFO_H, UD_PX);
-    ud_text_l(win, PANE_X, base, name, l.dim, UD_SANS, UD_PX);
-    ud_text_l(win, PANE_X + INFO_X, base, value, l.text, UD_SANS, UD_PX);
+    int y = pane_y0 + i * info_h;
+    if (weave()) {
+        wv_row(y, info_h, name);
+        int base = ud_baseline(y, info_h, WV_LABEL_PX);
+        ud_text_l(win, pane_x, base, name, l.text, UD_SANS, WV_LABEL_PX);
+        ud_text_right_l(win, cw - WV_RIGHT - WV_CARD_PAD, base, value, l.dim,
+                        UD_SANS, WV_LABEL_PX);
+        return;
+    }
+    int base = ud_baseline(y, info_h, UD_PX);
+    ud_text_l(win, pane_x, base, name, l.dim, UD_SANS, UD_PX);
+    ud_text_l(win, pane_x + INFO_X, base, value, l.text, UD_SANS, UD_PX);
 }
 
 /* --- the sections ------------------------------------------------------ */
@@ -834,7 +1021,7 @@ static void draw_general(void)
     static const char *const motions[3] = { "Still", "Quick", "Slow" };
     static const char *const motion_values[3] = { "0", "1", "3" };
 
-    int y = PANE_Y0;
+    int y = pane_y0;
     row_name(y, "Computer name");
     field(y + CTRL_DY, F_NAME);
 
@@ -845,8 +1032,9 @@ static void draw_general(void)
     y += ROW_H;
     row_name(y, "Colour of the shell prompt");
     const char *now = setting("color");
+    int dots_x = ctrl_x(16 * (DOT + DOT_GAP) - DOT_GAP);
     for (int i = 0; i < 16; i++) {
-        int x = PANE_X + i * (DOT + DOT_GAP), dy = y + CTRL_DY + 3;
+        int x = dots_x + i * (DOT + DOT_GAP), dy = ctrl_y(y + CTRL_DY) + 3;
         if (same(now, numbers[i]))
             ud_round(win, x - 3, dy - 3, DOT + 6, DOT + 6, 7, l.accent);
         ud_round(win, x, dy, DOT, DOT, 5, vga[i]);
@@ -878,7 +1066,7 @@ static void draw_look(void)
     static const char *const docks[3] = { "Small", "Medium", "Large" };
     static const char *const dock_values[3] = { "0", "1", "2" };
 
-    int y = PANE_Y0;
+    int y = pane_y0;
     row_name(y, "Theme");
     chips(y + CTRL_DY, 2, themes, theme_values, "theme");
 
@@ -891,7 +1079,7 @@ static void draw_look(void)
     }
     const char *now = setting("background");
     for (int i = 0; i < BG_N; i++) {
-        int x = PANE_X + i * (SW_W + SW_GAP), sy = y + CTRL_DY;
+        int x = pane_x + i * (SW_W + SW_GAP), sy = y + CTRL_DY;
         blit(x, sy, SW_W, SW_H, sw_px[i]);
         for (int k = 0; k < 3; k++)
             ud_ring(win, x - k, sy - k, SW_W + 2 * k, SW_H + 2 * k, 6 + k,
@@ -921,7 +1109,7 @@ static void draw_desk(void)
     static const char *const side_values[3] = { "left", "bottom", "right" };
     static const char *const styles[3] = { "macOS", "Windows", "Weave" };
     static const char *const style_values[3] = { "mac", "windows", "weave" };
-    int y = PANE_Y0;
+    int y = pane_y0;
     /* The whole desktop's way: a bar at the top and a dock, a taskbar
        along the bottom with Start, or ThreadOS's own - cloth and a
        thread, the loom along the bottom (docs/WEAVE.md) */
@@ -929,12 +1117,13 @@ static void draw_desk(void)
     const char *style = setting("layout");
     if (!style[0])
         style = "mac";
-    strip(PANE_X, y + CTRL_DY, 3 * LOCK_WAY_W + 2 * CHIP_GAP);
+    int sx0 = ctrl_x(3 * LOCK_WAY_W + 2 * CHIP_GAP), sy0 = ctrl_y(y + CTRL_DY);
+    strip(sx0, sy0, 3 * LOCK_WAY_W + 2 * CHIP_GAP);
     for (int i = 0; i < 3; i++) {
-        int x = PANE_X + i * (LOCK_WAY_W + CHIP_GAP);
+        int x = sx0 + i * (LOCK_WAY_W + CHIP_GAP);
         int on = same(style, style_values[i]);
-        choice(x, y + CTRL_DY, LOCK_WAY_W, styles[i], on);
-        hot(x, y + CTRL_DY, LOCK_WAY_W, CHIP_H, A_SET, 0, "layout",
+        choice(x, sy0, LOCK_WAY_W, styles[i], on);
+        hot(x, sy0, LOCK_WAY_W, CHIP_H, A_SET, 0, "layout",
             style_values[i]);
     }
     y += ROW_H;
@@ -954,9 +1143,10 @@ static void draw_desk(void)
     const char *now = setting("dockpos");
     if (!now[0])
         now = "bottom";
-    strip(PANE_X, y + CTRL_DY, 3 * CHIP_W + 2 * CHIP_GAP);
+    int px0 = ctrl_x(3 * CHIP_W + 2 * CHIP_GAP), py0 = ctrl_y(y + CTRL_DY);
+    strip(px0, py0, 3 * CHIP_W + 2 * CHIP_GAP);
     for (int i = 0; i < 3; i++)
-        chip(PANE_X + i * (CHIP_W + CHIP_GAP), y + CTRL_DY, sides[i],
+        chip(px0 + i * (CHIP_W + CHIP_GAP), py0, sides[i],
              same(now, side_values[i]), "dockpos", side_values[i]);
     y += ROW_H;
     check_box(y, "Hide the dock until the pointer reaches it",
@@ -978,7 +1168,7 @@ static void draw_display(void)
                                            "200%" };
     static const char *const scale_values[5] = { "0", "100", "125", "150",
                                                  "200" };
-    int y = PANE_Y0;
+    int y = pane_y0;
     row_name(y, "Scale");
     chips(y + CTRL_DY, 5, scales, scale_values, "scale");
 
@@ -996,14 +1186,15 @@ static struct snd_info snd;
 static void draw_sound(void)
 {
     sys_snd_get(&snd);
-    int y = PANE_Y0;
+    int y = pane_y0;
     if (!snd.present) {
         row_name(y, "No sound card was found in this machine.");
         note(y + 22, "The volume is kept for when there is one.");
         y += ROW_H;
     }
     row_name(y, "Volume");
-    int sy = y + CTRL_DY, knob = 18;
+    int sy = ctrl_y(y + CTRL_DY), knob = 18;
+    int vx = weave() ? ctrl_x(SLIDER_W + 48) : pane_x;
     int fill = (int)snd.volume * (SLIDER_W - knob) / 100;
     if (weave()) {
         /* the thread spun as far as the volume, the knot on it */
@@ -1011,40 +1202,53 @@ static void draw_sound(void)
         pu_ink_of(&l, &p);
         uint32_t c = snd.muted ? l.dim : l.accent;
         int cy = sy + CHIP_H / 2;
-        ud_stitch(win, PANE_X, cy - 1, SLIDER_W, 0, p.stitch);
+        ud_stitch(win, vx, cy - 1, SLIDER_W, 0, p.stitch);
         if (fill > 0)
-            ud_round(win, PANE_X, cy - 2, fill + knob / 2, 4, 2, c);
-        ud_disc(win, PANE_X + fill, cy - knob / 2, knob, c);
-        ud_disc(win, PANE_X + fill + 4, cy - knob / 2 + 4, knob - 8,
+            ud_round(win, vx, cy - 2, fill + knob / 2, 4, 2, c);
+        ud_disc(win, vx + fill, cy - knob / 2, knob, c);
+        ud_disc(win, vx + fill + 4, cy - knob / 2 + 4, knob - 8,
                 0xFFFFFF);
     } else {
-        ud_round(win, PANE_X, sy + CHIP_H / 2 - 3, SLIDER_W, 6, 3, l.row);
+        ud_round(win, pane_x, sy + CHIP_H / 2 - 3, SLIDER_W, 6, 3, l.row);
         if (fill > 0)
-            ud_round(win, PANE_X, sy + CHIP_H / 2 - 3, fill + knob / 2, 6, 3,
+            ud_round(win, pane_x, sy + CHIP_H / 2 - 3, fill + knob / 2, 6, 3,
                      snd.muted ? l.dim : l.accent);
-        ud_disc(win, PANE_X + fill, sy + (CHIP_H - knob) / 2, knob,
+        ud_disc(win, pane_x + fill, sy + (CHIP_H - knob) / 2, knob,
                 l.dark ? 0xEDEDF0 : 0xFFFFFF);
-        ud_op(win, UD_OP_RING, PANE_X + fill, sy + (CHIP_H - knob) / 2, knob,
+        ud_op(win, UD_OP_RING, pane_x + fill, sy + (CHIP_H - knob) / 2, knob,
               knob, knob / 2, l.line, 0, 0, 0, (const char *)0);
     }
-    hot(PANE_X, sy, SLIDER_W, CHIP_H, A_VOLUME, 0, (const char *)0,
+    hot(vx, sy, SLIDER_W, CHIP_H, A_VOLUME, 0, (const char *)0,
         (const char *)0);
     char pc[8];
     put_str(pc, put_num(pc, 0, snd.volume), "%");
-    ud_text(win, PANE_X + SLIDER_W + 12, ud_baseline(sy, CHIP_H, UD_PX), pc,
+    ud_text(win, vx + SLIDER_W + 12, ud_baseline(sy, CHIP_H, UD_PX), pc,
             l.text, UD_SANS, UD_PX);
 
     y += ROW_H;
+    if (weave()) {
+        /* Mute, as a row with its switch */
+        wv_row(y - 4, CHIP_H + 8, "Mute");
+        ud_text_l(win, pane_x, ud_baseline(y - 4, CHIP_H + 8, WV_LABEL_PX),
+                  "Mute", l.text, UD_SANS, WV_LABEL_PX);
+        pu_draw_switch(win, &l, ctrl_x(PU_SWITCH_W),
+                       y + (CHIP_H - PU_SWITCH_H) / 2, (int)snd.muted, 0);
+        hot(pane_x, y - 4, cw - WV_RIGHT - WV_CARD_PAD - pane_x, CHIP_H + 8,
+            A_MUTE, 0, (const char *)0, (const char *)0);
+        y += ROW_H - 16;
+        button(pane_x, y + 8, 110, "Play a tone", A_BEEP, 0);
+        return;
+    }
     int b = 16, by = y + (CHIP_H - b) / 2;
-    tick_box(PANE_X, by, (int)snd.muted);
-    int end = ud_text_l(win, PANE_X + b + 8,
+    tick_box(pane_x, by, (int)snd.muted);
+    int end = ud_text_l(win, pane_x + b + 8,
                         ud_baseline(y, CHIP_H, UD_PX), "Mute", l.text,
                         UD_SANS, UD_PX);
-    hot(PANE_X, y, end - PANE_X, CHIP_H, A_MUTE, 0, (const char *)0,
+    hot(pane_x, y, end - pane_x, CHIP_H, A_MUTE, 0, (const char *)0,
         (const char *)0);
 
     y += ROW_H - 16;
-    button(PANE_X, y, 110, "Play a tone", A_BEEP, 0);
+    button(pane_x, y, 110, "Play a tone", A_BEEP, 0);
 }
 
 static void draw_network(void)
@@ -1063,7 +1267,7 @@ static void draw_network(void)
         put_ip(t, 0, ni.dns);
         info(3, "Name server", t);
     }
-    int y = PANE_Y0 + 4 * INFO_H + 14;
+    int y = pane_y0 + 4 * info_h + 14;
     row_name(y, "Name server to use instead");
     field(y + CTRL_DY, F_DNS);
     note(y + CTRL_DY + CHIP_H + 4, "0.0.0.0 uses the one DHCP gives");
@@ -1071,8 +1275,12 @@ static void draw_network(void)
 
 static void draw_files(void)
 {
-    int y = PANE_Y0;
-    row_name(y, "In the file manager");
+    int y = pane_y0;
+    /* under Weave the box is a row of its own, its switch at the right */
+    if (!weave())
+        row_name(y, "In the file manager");
+    else
+        y -= CTRL_DY - 4;
     check_box(y + CTRL_DY, "Show system files (swap.sys, system.cfg, ...)",
               same(setting("hidden"), "1"), "hidden");
     note(y + CTRL_DY + CHIP_H + 4,
@@ -1145,7 +1353,7 @@ static void draw_region(void)
     static const char *const number_values[] = { "dot", "comma" };
     static const char *const languages[] = { "English", "Polski" };
     static const char *const language_values[] = { "en", "pl" };
-    int y = PANE_Y0;
+    int y = pane_y0;
 
     row_name(y, "Date order");
     chips(y + CTRL_DY, 3, dates, date_values, "datefmt");
@@ -1249,15 +1457,15 @@ static int draw_wifi_driver(void)
         info(1, "Networks", "recorded ('wifi test')");
         info(2, "Address", "-");
     }
-    int y = PANE_Y0 + 3 * INFO_H + 8;
+    int y = pane_y0 + 3 * info_h + 8;
     if (wfi.scanning)
-        ud_text_l(win, PANE_X, ud_baseline(y, CHIP_H, UD_PX),
+        ud_text_l(win, pane_x, ud_baseline(y, CHIP_H, UD_PX),
                   "Searching for networks...", l.dim, UD_SANS, UD_PX);
     else if (wfi.ready)
-        button(PANE_X, y, 150, "Search for networks", A_WIFI_SEARCH, 0);
+        button(pane_x, y, 150, "Search for networks", A_WIFI_SEARCH, 0);
     else if (wfi.present)
         note(y + 4, wfi.error[0] ? wfi.error : "The card is not ready.");
-    y = WIFI_LIST_Y;
+    y = (WIFI_LIST_Y + pane_dy);
     if (wfi.found < 0 && !wfi.scanning) {
         note(y, "Search to see the networks around.");
     } else if (wfi.found == 0 && !wfi.scanning) {
@@ -1271,32 +1479,32 @@ static int draw_wifi_driver(void)
             const struct wifi_net *w = &wfi.net[i];
             int base = ud_baseline(y, WIFI_ROW_H, UD_PX);
             if (i == wifi_pick)
-                ud_ring(win, PANE_X - 6, y, WIFI_PICK_W, WIFI_ROW_H, 4,
+                ud_ring(win, pane_x - 6, y, WIFI_PICK_W, WIFI_ROW_H, 4,
                         l.accent);
-            hot(PANE_X - 6, y, WIFI_PICK_W, WIFI_ROW_H, A_WIFI_PICK, i,
+            hot(pane_x - 6, y, WIFI_PICK_W, WIFI_ROW_H, A_WIFI_PICK, i,
                 (const char *)0, (const char *)0);
             if (w->ssid[0])
-                ud_text(win, PANE_X, base, w->ssid, l.text, UD_SANS, UD_PX);
+                ud_text(win, pane_x, base, w->ssid, l.text, UD_SANS, UD_PX);
             else
-                ud_text_l(win, PANE_X, base, "Hidden network", l.dim,
+                ud_text_l(win, pane_x, base, "Hidden network", l.dim,
                           UD_SANS, UD_PX);
-            ud_text_l(win, PANE_X + 200, base, kind[w->security & 3], l.dim,
+            ud_text_l(win, pane_x + 200, base, kind[w->security & 3], l.dim,
                       UD_SANS, UD_PX);
-            wifi_bars(PANE_X + 250, y + 2, w->rssi);
+            wifi_bars(pane_x + 250, y + 2, w->rssi);
             y += WIFI_ROW_H;
         }
     }
     /* The picked network: its password and Join; a joined one: Leave */
     int jy = ch - NOTE_DY - 14 - WIFI_JOIN_H + 6;
     if (wifi_pick >= 0) {
-        int x = PANE_X;
+        int x = pane_x;
         if (wfi.net[wifi_pick].security != WIFI_SEC_OPEN) {
             secret_field(x, jy, FIELD_W, F_WIFIPW, "Password");
             x += FIELD_W + 10;
         }
         button(x, jy, WIFI_JOIN_W, "Join", A_WIFI_JOIN, 0);
     } else if (wfi.link == WIFI_LINK_UP) {
-        button(PANE_X, jy, WIFI_JOIN_W, "Leave", A_WIFI_LEAVE, 0);
+        button(pane_x, jy, WIFI_JOIN_W, "Leave", A_WIFI_LEAVE, 0);
     }
     char said[160];
     if (wfi.join_error[0])
@@ -1328,8 +1536,8 @@ static void draw_wifi(void)
         break;
     }
     if (!found) {
-        row_name(PANE_Y0, "No Wi-Fi card was found in this machine.");
-        note(PANE_Y0 + 22, "A cable in the network port works (Network).");
+        row_name(pane_y0, "No Wi-Fi card was found in this machine.");
+        note(pane_y0 + 22, "A cable in the network port works (Network).");
         return;
     }
     const char *name = "A wireless network card";
@@ -1344,7 +1552,7 @@ static void draw_wifi(void)
     info(0, "Card", name);
     info(1, "PCI ID", id);
     info(2, "Status", "no driver for this card yet");
-    int y = PANE_Y0 + 3 * INFO_H + 10;
+    int y = pane_y0 + 3 * info_h + 10;
     note(y, "Wi-Fi cannot be turned on until there is one: the card");
     note(y + 14, "needs its maker's firmware and a driver of its own.");
     note(y + 36, "Until then: the network port, or a USB network adapter.");
@@ -1439,13 +1647,13 @@ static void draw_device(const struct device_info *d)
         info(3, "Driver", d->driver);
     else
         info_l(3, "Driver", "none");
-    int base = ud_baseline(PANE_Y0 + 4 * INFO_H, INFO_H, UD_PX);
-    ud_text_l(win, PANE_X, base, "Status", l.dim, UD_SANS, UD_PX);
-    ud_text_l(win, PANE_X + INFO_X, base, dev_state_text(d->state),
+    int base = ud_baseline(pane_y0 + 4 * info_h, info_h, UD_PX);
+    ud_text_l(win, pane_x, base, "Status", l.dim, UD_SANS, UD_PX);
+    ud_text_l(win, pane_x + INFO_X, base, dev_state_text(d->state),
               dev_state_colour(d->state) == l.line ? l.text
                                                    : dev_state_colour(d->state),
               UD_SANS, UD_PX);
-    int y = PANE_Y0 + 5 * INFO_H + 6;
+    int y = pane_y0 + 5 * info_h + 6;
     if (d->why[0]) {
         note(y, d->why);
         y += 18;
@@ -1456,7 +1664,7 @@ static void draw_device(const struct device_info *d)
     } else if (d->state == DEV_FIRMWARE) {
         note(y, "Its driver is there; the maker's firmware is not.");
     }
-    button(PANE_X, ch - NOTE_DY - CHIP_H - 22, SAVE_W, "Back", A_DEVICE, -1);
+    button(pane_x, ch - NOTE_DY - CHIP_H - 22, SAVE_W, "Back", A_DEVICE, -1);
 }
 
 static void draw_devices(void)
@@ -1480,29 +1688,29 @@ static void draw_devices(void)
     info(0, "Devices", num);
     info(1, "Need attention", urgent);
 
-    int rows = (ch - NOTE_DY - 22 - DEV_LIST_Y) / DEV_ROW_H;
+    int rows = (ch - NOTE_DY - 22 - (DEV_LIST_Y + pane_dy)) / DEV_ROW_H;
     if (dev_top > ndevs - rows)
         dev_top = ndevs - rows;
     if (dev_top < 0)
         dev_top = 0;
-    int w = cw - PANE_X - 16;
+    int w = cw - pane_x - 16;
     for (int k = 0; k < rows && dev_top + k < ndevs; k++) {
         const struct device_info *d = &devs[dev_top + k];
-        int y = DEV_LIST_Y + k * DEV_ROW_H;
+        int y = (DEV_LIST_Y + pane_dy) + k * DEV_ROW_H;
         int base = ud_baseline(y, DEV_ROW_H, UD_PX);
-        ud_round(win, PANE_X, y + (DEV_ROW_H - 8) / 2, 8, 8, 4,
+        ud_round(win, pane_x, y + (DEV_ROW_H - 8) / 2, 8, 8, 4,
                  dev_state_colour(d->state));
-        ud_clip(win, PANE_X + 14, y, w - 14 - DEV_STATE_W, DEV_ROW_H);
-        ud_text(win, PANE_X + 14, base, d->name,
+        ud_clip(win, pane_x + 14, y, w - 14 - DEV_STATE_W, DEV_ROW_H);
+        ud_text(win, pane_x + 14, base, d->name,
                 d->state == DEV_PLUMBING ? l.dim : l.text, UD_SANS, UD_PX);
         ud_unclip(win);
-        ud_text_l(win, PANE_X + w - DEV_STATE_W + 4, base,
+        ud_text_l(win, pane_x + w - DEV_STATE_W + 4, base,
                   dev_state_text(d->state), l.dim, UD_SANS, UD_PX);
-        hot(PANE_X, y, w, DEV_ROW_H, A_DEVICE, dev_top + k, (const char *)0,
+        hot(pane_x, y, w, DEV_ROW_H, A_DEVICE, dev_top + k, (const char *)0,
             (const char *)0);
     }
     if (ndevs > rows)
-        note(DEV_LIST_Y + rows * DEV_ROW_H + 2,
+        note((DEV_LIST_Y + pane_dy) + rows * DEV_ROW_H + 2,
              "The wheel shows the rest.");
 }
 
@@ -1513,14 +1721,14 @@ static char bt_pick_addr[18];
 static void draw_bluetooth(void)
 {
     if (sys_bt(BT_INFO, &bti) != 0) {
-        row_name(PANE_Y0, "Bluetooth is there in the 64-bit system only.");
+        row_name(pane_y0, "Bluetooth is there in the 64-bit system only.");
         return;
     }
     if (!bti.present) {
         info(0, "Bluetooth", "no adapter");
         /* The reason is a sentence, longer than the value column */
-        note(PANE_Y0 + INFO_H + 6, bti.why);
-        note(PANE_Y0 + INFO_H + 24,
+        note(pane_y0 + info_h + 6, bti.why);
+        note(pane_y0 + info_h + 24,
              "'hardware' in the terminal lists every USB device.");
         return;
     }
@@ -1528,12 +1736,12 @@ static void draw_bluetooth(void)
     info(1, "Address", bti.address);
     info(2, "Name", bti.name[0] ? bti.name : "(none)");
     info(3, "Version", bti.version);
-    int y = PANE_Y0 + 4 * INFO_H + 8;
+    int y = pane_y0 + 4 * info_h + 8;
     if (bti.scanning) {
-        ud_text_l(win, PANE_X, ud_baseline(y, CHIP_H, UD_PX),
+        ud_text_l(win, pane_x, ud_baseline(y, CHIP_H, UD_PX),
                   "Searching for devices nearby...", l.dim, UD_SANS, UD_PX);
     } else {
-        button(PANE_X, y, 150, "Search for devices", A_BT_SEARCH, 0);
+        button(pane_x, y, 150, "Search for devices", A_BT_SEARCH, 0);
     }
     y += CHIP_H + 10;
     if (!bti.found && !bti.scanning) {
@@ -1553,15 +1761,15 @@ static void draw_bluetooth(void)
         put_str(rssi, put_num(rssi, at, (uint32_t)v), " dBm");
         int base = ud_baseline(y, BT_ROW_H, UD_PX);
         if (i == bt_pick)
-            ud_ring(win, PANE_X - 6, y, BT_PICK_W, BT_ROW_H, 4, l.accent);
-        ud_text(win, PANE_X, base,
+            ud_ring(win, pane_x - 6, y, BT_PICK_W, BT_ROW_H, 4, l.accent);
+        ud_text(win, pane_x, base,
                 bti.dev_name[i][0] ? bti.dev_name[i] : bti.dev_addr[i],
                 l.text, UD_SANS, UD_PX);
-        ud_text(win, PANE_X + 220, base, rssi, l.dim, UD_SANS, UD_PX);
+        ud_text(win, pane_x + 220, base, rssi, l.dim, UD_SANS, UD_PX);
         if (bti.dev_paired[i])
-            ud_text_l(win, PANE_X + BT_PAIRED_X, base, "Paired", l.dim,
+            ud_text_l(win, pane_x + BT_PAIRED_X, base, "Paired", l.dim,
                       UD_SANS, UD_PX);
-        hot(PANE_X - 6, y, BT_PICK_W, BT_ROW_H, A_BT_PICK, i,
+        hot(pane_x - 6, y, BT_PICK_W, BT_ROW_H, A_BT_PICK, i,
             (const char *)0, (const char *)0);
         y += BT_ROW_H;
     }
@@ -1575,10 +1783,10 @@ static void draw_bluetooth(void)
         for (int i = 5, v = (int)bti.pair_number; i >= 0; i--, v /= 10)
             six[i] = (char)('0' + v % 10);
         six[6] = 0;
-        ud_text(win, PANE_X, ud_baseline(jy, CHIP_H, UD_PX + 6), six, l.text,
+        ud_text(win, pane_x, ud_baseline(jy, CHIP_H, UD_PX + 6), six, l.text,
                 UD_BOLD, UD_PX + 6);
-        button(PANE_X + BT_ASK_YES_X, jy, 60, "Yes", A_BT_YES, 0);
-        button(PANE_X + BT_ASK_YES_X + 70, jy, 60, "No", A_BT_NO, 0);
+        button(pane_x + BT_ASK_YES_X, jy, 60, "Yes", A_BT_YES, 0);
+        button(pane_x + BT_ASK_YES_X + 70, jy, 60, "No", A_BT_NO, 0);
         put_str(said, put_str(said, put_str(said, 0, "Does "),
                               bti.pair_name), " show this number?");
     } else if (bti.pair_state == BT_PAIR_CONNECTING ||
@@ -1588,9 +1796,9 @@ static void draw_bluetooth(void)
     } else {
         if (bt_pick >= 0 && !bti.scanning) {
             if (bti.dev_paired[bt_pick])
-                button(PANE_X, jy, 80, "Forget", A_BT_FORGET, 0);
+                button(pane_x, jy, 80, "Forget", A_BT_FORGET, 0);
             else
-                button(PANE_X, jy, 80, "Pair", A_BT_PAIR, 0);
+                button(pane_x, jy, 80, "Pair", A_BT_PAIR, 0);
         }
         if (bti.pair_state == BT_PAIR_PAIRED)
             put_str(said, put_str(said, put_str(said, 0, "Paired with "),
@@ -1661,7 +1869,7 @@ static void draw_lockscreen(void)
                                          "30 min" };
     static const char *const off_values[5] = { "0", "60", "300", "600",
                                                "1800" };
-    int y = PANE_Y0;
+    int y = pane_y0;
     row_name(y, "Turn the screen off when inactive for");
     chips(y + CTRL_DY, 5, offs, off_values, "screenoff");
 
@@ -1681,29 +1889,34 @@ static void draw_lockscreen(void)
         now = same(setting("lockoff"), "1") ? "0" : "never";
     y += CHIP_H + 10;
     row_name(y, "Lock the screen after it turns off");
-    strip(PANE_X, y + CTRL_DY, 5 * CHIP_W + 4 * CHIP_GAP);
+    int ax0 = ctrl_x(5 * CHIP_W + 4 * CHIP_GAP), ay0 = ctrl_y(y + CTRL_DY);
+    strip(ax0, ay0, 5 * CHIP_W + 4 * CHIP_GAP);
     for (int i = 0; i < 5; i++)
-        chip(PANE_X + i * (CHIP_W + CHIP_GAP), y + CTRL_DY, after[i],
+        chip(ax0 + i * (CHIP_W + CHIP_GAP), ay0, after[i],
              same(now, after_values[i]), "lockafter", after_values[i]);
 
     unlock_load();
     static const char *const ways[3] = { "Password", "PIN", "Swipe" };
     y += ROW_H - 2;
     row_name(y, "Unlock with");
-    strip(PANE_X, y + CTRL_DY, 3 * LOCK_WAY_W + 2 * CHIP_GAP);
+    int wx0 = ctrl_x(3 * LOCK_WAY_W + 2 * CHIP_GAP);
+    strip(wx0, ctrl_y(y + CTRL_DY), 3 * LOCK_WAY_W + 2 * CHIP_GAP);
     for (int i = 0; i < 3; i++) {
-        int x = PANE_X + i * (LOCK_WAY_W + CHIP_GAP), cy = y + CTRL_DY;
+        int x = wx0 + i * (LOCK_WAY_W + CHIP_GAP), cy = ctrl_y(y + CTRL_DY);
         choice(x, cy, LOCK_WAY_W, ways[i], unlock_pick == i);
         hot(x, cy, LOCK_WAY_W, CHIP_H, A_UNLOCK_PICK, i, (const char *)0,
             (const char *)0);
     }
 
     y += ROW_H - 2;
-    secret_field(PANE_X, y, LOCK_PIN_W, F_PIN,
+    int fx0 = weave() ? ctrl_x(LOCK_PIN_W + LOCK_PW_W + 16 + SAVE_W) : pane_x;
+    if (weave())
+        wv_row(y - 4, CHIP_H + 8, (const char *)0);
+    secret_field(fx0, y, LOCK_PIN_W, F_PIN,
                  unlock_has_pin ? "New PIN" : "PIN");
-    secret_field(PANE_X + LOCK_PIN_W + 8, y, LOCK_PW_W, F_LOCKPW,
+    secret_field(fx0 + LOCK_PIN_W + 8, y, LOCK_PW_W, F_LOCKPW,
                  "Your password");
-    button(PANE_X + LOCK_PIN_W + LOCK_PW_W + 16, y, SAVE_W, "Save",
+    button(fx0 + LOCK_PIN_W + LOCK_PW_W + 16, y, SAVE_W, "Save",
            A_UNLOCK_SAVE, 0);
 
     y += CHIP_H + 6;
@@ -1729,7 +1942,7 @@ static void draw_mouse(void)
                                            "Fastest" };
     static const char *const speed_values[5] = { "50", "100", "150", "200",
                                                  "300" };
-    int y = PANE_Y0;
+    int y = pane_y0;
     row_name(y, "Pointer speed");
     chips(y + CTRL_DY, 5, speeds, speed_values, "pointer");
 
@@ -1752,80 +1965,289 @@ static void draw_updates(void)
                 version[i] = 0;
     }
     info(0, "Installed version", version);
-    button(PANE_X, PANE_Y0 + INFO_H + 6, 152, "Check for updates",
+    button(pane_x, pane_y0 + info_h + 6, 152, "Check for updates",
            A_UPDATE_CHECK, 0);
-    note(PANE_Y0 + INFO_H + 38, update_message);
+    note(pane_y0 + info_h + 38, update_message);
     if (update_available && update_allowed) {
-        button(PANE_X, PANE_Y0 + INFO_H + 70, 130, "Install update",
+        button(pane_x, pane_y0 + info_h + 70, 130, "Install update",
                A_UPDATE_INSTALL, 0);
-        note(PANE_Y0 + INFO_H + 102,
+        note(pane_y0 + info_h + 102,
              "You will be asked for the admin password.");
-        button(PANE_X, PANE_Y0 + INFO_H + 140, 190,
+        button(pane_x, pane_y0 + info_h + 140, 190,
                "Restore previous system", A_UPDATE_ROLLBACK, 0);
-        note(PANE_Y0 + INFO_H + 172,
+        note(pane_y0 + info_h + 172,
              "The previous system is kept after an update.");
     } else if (update_allowed) {
-        button(PANE_X, PANE_Y0 + INFO_H + 70, 190,
+        button(pane_x, pane_y0 + info_h + 70, 190,
                "Restore previous system", A_UPDATE_ROLLBACK, 0);
-        note(PANE_Y0 + INFO_H + 102,
+        note(pane_y0 + info_h + 102,
              "Available after an update.");
     } else if (update_available) {
-        note(PANE_Y0 + INFO_H + 70,
+        note(pane_y0 + info_h + 70,
              "Boot the installed system to enable installation.");
     } else if (!update_allowed) {
-        note(PANE_Y0 + INFO_H + 70,
+        note(pane_y0 + info_h + 70,
              "Install only after booting the installed system.");
     }
 }
 
 /* --- the window -------------------------------------------------------- */
 
-static void draw(void)
+
+/* --- Weave ----------------------------------------------------------- */
+
+/* Each section's dye and letter, and its line under its name, as the
+   design has them */
+static const uint32_t wv_dye_of[SEC_N] = {
+    0x1FA3A3, 0x3B5BDB, 0x1FA3A3, 0xB23D8C, 0x4B505E, 0xC77F0A, 0x4B505E,
+    0x2F9A5C, 0xC9302C, 0x4B505E, 0x3B5BDB, 0x2F9A5C, 0x4B505E, 0x6A4FD6,
+    0x1FA3A3
+};
+static const char *const wv_glyph[SEC_N] = {
+    "W", "B", "N", "S", "G", "A", "D", "D", "L", "M", "F", "R", "i", "V", "U"
+};
+static const char *const wv_sub[SEC_N] = {
+    "Wireless networks: find one and join it.",
+    "Phones, keyboards and headphones nearby.",
+    "How this computer reaches the others.",
+    "How loud, and whether at all.",
+    "The computer's name, how windows move, the shell's prompt.",
+    "Light, colour and grain.",
+    "How the screen around your programs works.",
+    "Scale and resolution.",
+    "When the screen goes dark, and what opens it again.",
+    "The pointer and the wheel.",
+    "What the file manager shows.",
+    "The language, and how dates, times and numbers are written.",
+    "This computer, and this system.",
+    "What is inside and attached, and what drives it.",
+    "Every update is signed; ThreadOS checks the signature before it "
+    "installs anything."
+};
+
+static void draw_section_of(int i);
+
+/* Whether section i has what Find a setting asks for: in its name, or
+   in the name of one of its rows - learnt by drawing it where nothing
+   shows */
+static int wv_matches(int i)
 {
-    ud_look(&l);
-    load();
-    fields_from_settings();
-    nhot = 0;
-    ulocale_window_title(win, "Settings", "Ustawienia");
-
-    /* One background for both halves, a line between them: the window
-       stays the theme's window colour, which is how other programs and
-       the desktop's tests tell a window's body from its title bar */
-    ud_fill(win, 0, 0, cw, ch, l.bg);
-    ud_fill(win, SIDE_W, 12, 1, ch - 24, l.line);
-    ud_text_l(win, 16, HEAD_BASE, "Settings", l.text, UD_BOLD, 16);
-    for (int i = 0; i < SEC_N; i++) {
-        int y = SIDE_Y0 + i * SIDE_H;
-        if (i == section && weave()) {
-            /* the accent faint behind it, its knot at the row's end, as
-               the design's sidebar has it */
-            ud_round(win, 6, y + 1, SIDE_W - 12, SIDE_H - 2, 6,
-                     pu_mix(l.accent, l.bg, PU_SEL_A));
-            ud_disc(win, SIDE_W - 20, y + SIDE_H / 2 - 3, 6, l.accent);
-        } else if (i == section)
-            ud_round(win, 6, y + 1, SIDE_W - 12, SIDE_H - 2, 6, l.accent);
-        /* The square with its picture, the way a Mac marks each one */
-        int iy = y + (SIDE_H - ICON) / 2;
-        ud_round(win, 12, iy, ICON, ICON, 4, section_colour[i]);
-        section_icon(i, 12, iy, section_colour[i]);
-        ud_text_l(win, SIDE_TEXT_X, ud_baseline(y, SIDE_H, UD_PX),
-                  sections[i], i == section && !weave() ? l.on_accent
-                                                        : l.text,
-                  i == section && weave() ? UD_BOLD : UD_SANS, UD_PX);
-        if (group_ends(i) && i < SEC_N - 1)
-            ud_fill(win, 14, y + SIDE_H, SIDE_W - 28, 1, l.line);
-        hot(0, y, SIDE_W, SIDE_H, A_SECTION, i, (const char *)0,
-            (const char *)0);
+    if (!wv_flen)
+        return 1;
+    wv_probe = 1;
+    wv_probe_hit = 0;
+    wv_row(0, 0, sections[i]);
+    if (!wv_probe_hit) {
+        int keep = nhot;
+        ud_clip(win, cw + 50, ch + 50, 1, 1);
+        draw_section_of(i);
+        ud_unclip(win);
+        nhot = keep;
     }
+    wv_probe = 0;
+    return wv_probe_hit;
+}
 
-    ud_text_l(win, PANE_X, HEAD_BASE, sections[section], l.text, UD_BOLD, 16);
-    switch (section) {
+static void wv_draw_side(void)
+{
+    uint32_t side = l.dark ? 0x17191F : pu_mix(l.text, l.bg, 8);
+    uint32_t dash = l.dark ? 0x3A3F4C : 0xCFC8BA;
+    ud_fill(win, 0, 0, WV_SIDE_W, ch, side);
+    ud_fill(win, WV_SIDE_W, 0, 1, ch, l.dark ? 0x262A33 : l.line);
+
+    /* Find a setting */
+    int fx = 10, fy = WV_FIND_Y, fw = WV_SIDE_W - 20;
+    ud_round(win, fx, fy, fw, WV_FIND_H, 8, l.dark ? 0x121419 : l.field);
+    for (int k = 0; k < fw - 12; k += 6)
+        ud_fill(win, fx + 6 + k, fy + WV_FIND_H - 2, 3, 2,
+                wv_finding ? l.accent : dash);
+    ud_ring(win, fx + 10, fy + 10, 11, 11, 6, l.dim);
+    ud_line(win, fx + 19, fy + 19, fx + 23, fy + 23, 32, l.dim);
+    int tb = ud_baseline(fy, WV_FIND_H, WV_SEC_PX);
+    if (wv_flen || wv_finding) {
+        int end = ud_text(win, fx + 32, tb, wv_find, l.text, UD_SANS,
+                          WV_SEC_PX);
+        if (wv_finding)
+            ud_fill(win, end + 1, fy + 9, 1, WV_FIND_H - 18, l.text);
+    } else {
+        ud_text_l(win, fx + 32, tb, "Find a setting", l.dim, UD_SANS,
+                  WV_SEC_PX);
+    }
+    hot(fx, fy, fw, WV_FIND_H, A_FIND, 0, (const char *)0, (const char *)0);
+
+    /* the sections, a dye and a letter each */
+    int y = WV_SEC_Y0, shown = 0;
+    for (int i = 0; i < SEC_N; i++) {
+        if (!wv_matches(i))
+            continue;
+        shown++;
+        int on = i == section;
+        if (on)
+            ud_round(win, 10, y, WV_SIDE_W - 20, WV_SEC_H, 8,
+                     pu_mix(l.accent, side, 46));
+        int gy = y + (WV_SEC_H - WV_GLYPH) / 2;
+        ud_round(win, 20, gy, WV_GLYPH, WV_GLYPH, 6, wv_dye_of[i]);
+        ud_text_mid(win, 20, gy, WV_GLYPH, WV_GLYPH, wv_glyph[i], 0xFFFFFF,
+                    UD_BOLD, 11);
+        uint32_t fg = on ? (l.dark ? 0xFFFFFF : l.text)
+                         : (l.dark ? 0xC9CDD8 : l.text);
+        ud_text_l(win, 20 + WV_GLYPH + 10, ud_baseline(y, WV_SEC_H, WV_SEC_PX),
+                  sections[i], fg, on ? UD_BOLD : UD_SANS, WV_SEC_PX);
+        /* a knot: here, or something waits (an update) */
+        uint32_t knot = on ? l.accent
+                      : (i == SEC_UPDATES && update_available) ? 0xF5A524 : 0;
+        if (knot)
+            ud_disc(win, WV_SIDE_W - 30, y + WV_SEC_H / 2 - 3, 6, knot);
+        hot(10, y, WV_SIDE_W - 20, WV_SEC_H, A_SECTION, i, (const char *)0,
+            (const char *)0);
+        y += WV_SEC_H + WV_SEC_GAP;
+        if (!wv_flen && group_ends(i))
+            y += WV_GROUP_GAP;
+    }
+    if (!shown)
+        ud_text_l(win, 20, WV_SEC_Y0 + 20, "No setting is called that",
+                  l.dim, UD_SANS, 12);
+}
+
+/* The card the rows stand on, from where the first pass found them,
+   with a stitched line between one row and the next */
+static void wv_card(void)
+{
+    if (wv_bot_y <= wv_top_y)
+        return;
+    int x = WV_CARD_X, w = cw - WV_RIGHT - WV_CARD_X;
+    int y = wv_top_y - 6, h = wv_bot_y - wv_top_y + 12;
+    uint32_t card = l.dark ? 0x1F2229 : PU_L_CARD;
+    uint32_t line = l.dark ? 0x2E323D : PU_L_CARD_LINE;
+    ud_round(win, x, y, w, h, 12, line);
+    ud_round(win, x + 1, y + 1, w - 2, h - 2, 11, card);
+    for (int i = 1; i < wv_nrows; i++) {
+        int ry = wv_rows[i];
+        if (ry <= wv_rows[i - 1] + 4)
+            continue;
+        for (int k = 0; k < w - 2 * WV_CARD_PAD; k += 6)
+            ud_fill(win, x + WV_CARD_PAD + k, ry, 3, 1, line);
+    }
+}
+
+/* A group's name, small capitals with the letters set apart */
+static void wv_group(int x, int y, const char *text)
+{
+    char one[2] = { 0, 0 };
+    for (const char *p = text; *p; p++) {
+        one[0] = *p;
+        ud_text(win, x, y, one, l.dim, UD_BOLD, WV_GROUP_PX);
+        x += ud_width(one, UD_BOLD, WV_GROUP_PX) + 1;
+    }
+}
+
+/* Appearance, as Settings.dc.html draws it: the themes as pictures of
+   themselves, the six threads to choose from, and the rest as rows */
+static void draw_look_weave(void)
+{
+    int x0 = WV_CARD_X, w = cw - WV_RIGHT - WV_CARD_X, y = pane_y0 - 12;
+    if (!wv_dry && !wv_probe) {
+        wv_group(x0, y + 12, "THEME");
+        static const char *const names[3] = { "Linen", "Night",
+                                              "Follow the sun" };
+        static const char *const values[3] = { "light", "dark", "sun" };
+        const char *now = setting("theme");
+        int cwid = (w - 2 * 16) / 3, ty = y + 24;
+        for (int k = 0; k < 3; k++) {
+            int cx = x0 + k * (cwid + 16);
+            int on = same(now, values[k]) || (k == 1 && !now[0]);
+            uint32_t card = l.dark ? 0x1F2229 : PU_L_CARD;
+            uint32_t line = l.dark ? 0x2E323D : PU_L_CARD_LINE;
+            int ch2 = 10 + WV_THEME_H + 10 + 18 + 8;
+            ud_round(win, cx, ty, cwid, ch2, 12, on ? l.accent : line);
+            ud_round(win, cx + (on ? 2 : 1), ty + (on ? 2 : 1),
+                     cwid - (on ? 4 : 2), ch2 - (on ? 4 : 2), on ? 10 : 11, card);
+            int px = cx + 10, py = ty + 10, pw = cwid - 20, ph = WV_THEME_H;
+            if (k == 2) {
+                ud_round(win, px, py, pw / 2 + 8, ph, 8, 0xE6E1D6);
+                ud_fill(win, px + pw / 2, py, pw - pw / 2, ph, 0x0D0F15);
+                ud_round(win, px + pw / 2, py, pw - pw / 2, ph, 8, 0x0D0F15);
+                ud_fill(win, px + pw / 2, py, 8, ph, 0x0D0F15);
+            } else {
+                int light = k == 0;
+                uint32_t ground = light ? 0xE6E1D6 : 0x0D0F15;
+                uint32_t wbg = light ? 0xFAF8F4 : 0x1A1C23;
+                uint32_t wline = light ? 0xD3CCBE : 0x2E323D;
+                uint32_t sel = light ? (on ? l.accent : 0x3F5EE8)
+                                     : (on ? l.accent : 0x5B7CFA);
+                ud_round(win, px, py, pw, ph, 8, ground);
+                int wx = px + 16, wy = py + 14, ww = pw - 56, wh = ph - 40;
+                ud_round(win, wx, wy, ww, wh, 6, wline);
+                ud_round(win, wx + 1, wy + 1, ww - 2, wh - 2, 5, wbg);
+                ud_fill(win, wx + 3, wy + 1, ww - 6, 3, sel);
+                ud_round(win, px + 30, py + ph - 18, pw - 60, 12, 4, wline);
+                ud_round(win, px + 31, py + ph - 17, pw - 62, 10, 3,
+                         light ? 0xFAF8F4 : 0x181A20);
+            }
+            int lb = ty + 10 + WV_THEME_H + 10 + 13, lx = px;
+            if (on) {
+                ud_disc(win, lx, lb - 8, 8, l.accent);
+                lx += 16;
+            }
+            int end = ud_text_l(win, lx, lb, names[k], l.text,
+                                on ? UD_BOLD : UD_SANS, WV_LABEL_PX);
+            if (k == 2 && end + 40 < cx + cwid)
+                ud_text_l(win, end, lb, " \xC2\xB7 Linen by day", l.dim, UD_SANS,
+                          12);
+            hot(cx, ty, cwid, ch2, A_SET, 0, "theme", values[k]);
+        }
+        y = ty + 10 + WV_THEME_H + 10 + 18 + 8 + 26;
+
+        wv_group(x0, y + 12, "THREAD COLOUR");
+        static const char *const dyes[6] = { "Indigo", "Woad", "Weld",
+            "Saffron", "Madder", "Cochineal" };
+        static const char *const dye_values[6] = { "indigo", "woad", "weld",
+            "saffron", "madder", "cochineal" };
+        static const int dye_ink[6] = { UD_INDIGO, UD_WOAD, UD_WELD,
+            UD_SAFFRON, UD_MADDER, UD_COCHINEAL };
+        const char *thread = setting("thread");
+        if (!thread[0])
+            thread = "indigo";
+        int dx = x0, dy = y + 24;
+        for (int k = 0; k < 6; k++) {
+            int lw = ud_width_l(dyes[k], UD_SANS, 12);
+            int cellw = lw > WV_DYE ? lw : WV_DYE;
+            int cx = dx + (cellw - WV_DYE) / 2;
+            int on = same(thread, dye_values[k]);
+            if (on) {
+                ud_disc(win, cx, dy, WV_DYE, l.dark ? 0xFFFFFF : l.text);
+                ud_disc(win, cx + 3, dy + 3, WV_DYE - 6, l.bg);
+            }
+            ud_disc(win, cx + 6, dy + 6, WV_DYE - 12, l.dye[dye_ink[k]]);
+            ud_text_mid_l(win, dx, dy + WV_DYE + 4, cellw, 16, dyes[k],
+                          on ? (l.dark ? 0xFFFFFF : l.text) : l.dim, UD_SANS,
+                          12);
+            hot(dx, dy, cellw, WV_DYE + 20, A_SET, 0, "thread", dye_values[k]);
+            dx += cellw + 16;
+        }
+        ud_text_l(win, dx + 12, dy + 13, "The one colour for focus: the",
+                  l.dim, UD_SANS, WV_LABEL_PX);
+        ud_text_l(win, dx + 12, dy + 32, "selvedge, the loom, the knot by",
+                  l.dim, UD_SANS, WV_LABEL_PX);
+        ud_text_l(win, dx + 12, dy + 51, "what you chose.", l.dim, UD_SANS,
+                  WV_LABEL_PX);
+    }
+    /* the rows: on the card */
+    int ry = pane_y0 + 330;
+    row_name(ry, "Wallpaper file");
+    field(ry + CTRL_DY, F_WALL);
+    note(ry + ROW_H + 8, "Read from the system root; Paint's Wall button makes one.");
+}
+
+static void draw_section_of(int i)
+{
+    switch (i) {
     case SEC_WIFI:    draw_wifi(); break;
     case SEC_BT:      draw_bluetooth(); break;
     case SEC_NET:     draw_network(); break;
     case SEC_SOUND:   draw_sound(); break;
     case SEC_GENERAL: draw_general(); break;
-    case SEC_LOOK:    draw_look(); break;
+    case SEC_LOOK:    if (weave()) draw_look_weave(); else draw_look(); break;
     case SEC_DESK:    draw_desk(); break;
     case SEC_DISPLAY: draw_display(); break;
     case SEC_LOCK:    draw_lockscreen(); break;
@@ -1836,27 +2258,91 @@ static void draw(void)
     case SEC_UPDATES: draw_updates(); break;
     default:          draw_about(); break;
     }
+}
+
+static void draw(void)
+{
+    ud_look(&l);
+    load();
+    fields_from_settings();
+    nhot = 0;
+    ulocale_window_title(win, "Settings", "Ustawienia");
+
+    int wv = weave();
+    pane_x = wv ? WV_CARD_X + WV_CARD_PAD : PANE_X;
+    pane_y0 = wv ? WV_PANE_Y0 : PANE_Y0;
+    pane_dy = pane_y0 - PANE_Y0;
+    info_h = wv ? WV_INFO_H : INFO_H;
+
+    /* One background for both halves, a line between them: the window
+       stays the theme's window colour, which is how other programs and
+       the desktop's tests tell a window's body from its title bar */
+    ud_fill(win, 0, 0, cw, ch, l.bg);
+    if (wv) {
+        wv_draw_side();
+        ud_text_l(win, WV_CARD_X, WV_HEAD_BASE, sections[section], l.text,
+                  UD_BOLD, WV_HEAD_PX);
+        ud_text_l(win, WV_CARD_X, WV_SUB_BASE, wv_sub[section], l.dim,
+                  UD_SANS, WV_LABEL_PX);
+        /* where the rows are, from a first pass that draws nowhere; the
+           card under them; then the rows */
+        int keep = nhot;
+        wv_dry = 1;
+        wv_nrows = 0;
+        wv_top_y = 1 << 30;
+        wv_bot_y = -1;
+        ud_clip(win, cw + 50, ch + 50, 1, 1);
+        draw_section_of(section);
+        ud_unclip(win);
+        wv_dry = 0;
+        nhot = keep;
+        wv_note_delta = 0;
+        wv_card();
+        draw_section_of(section);
+    } else {
+        ud_fill(win, SIDE_W, 12, 1, ch - 24, l.line);
+        ud_text_l(win, 16, HEAD_BASE, "Settings", l.text, UD_BOLD, 16);
+        for (int i = 0; i < SEC_N; i++) {
+            int y = SIDE_Y0 + i * SIDE_H;
+            if (i == section)
+                ud_round(win, 6, y + 1, SIDE_W - 12, SIDE_H - 2, 6, l.accent);
+            /* The square with its picture, the way a Mac marks each one */
+            int iy = y + (SIDE_H - ICON) / 2;
+            ud_round(win, 12, iy, ICON, ICON, 4, section_colour[i]);
+            section_icon(i, 12, iy, section_colour[i]);
+            ud_text_l(win, SIDE_TEXT_X, ud_baseline(y, SIDE_H, UD_PX),
+                      sections[i], i == section ? l.on_accent : l.text,
+                      UD_SANS, UD_PX);
+            if (group_ends(i) && i < SEC_N - 1)
+                ud_fill(win, 14, y + SIDE_H, SIDE_W - 28, 1, l.line);
+            hot(0, y, SIDE_W, SIDE_H, A_SECTION, i, (const char *)0,
+                (const char *)0);
+        }
+        ud_text_l(win, pane_x, HEAD_BASE, sections[section], l.text, UD_BOLD,
+                  16);
+        draw_section_of(section);
+    }
 
     /* What became of the last change - always in the same place, so it
        is not looked for */
     int nb = ch - NOTE_DY;
     if (said == 1)
-        ud_text_l(win, PANE_X, nb, "Saved", l.good, UD_BOLD, UD_PX);
+        ud_text_l(win, pane_x, nb, "Saved", l.good, UD_BOLD, UD_PX);
     else if (said == 2)
-        ud_text_l(win, PANE_X, nb,
+        ud_text_l(win, pane_x, nb,
                   "Changed until the machine stops (no disk)", l.dim, UD_BOLD,
                   UD_PX);
     else if (said == -1)
-        ud_text_l(win, PANE_X, nb, "NOT changed (wrong password)", l.danger,
+        ud_text_l(win, pane_x, nb, "NOT changed (wrong password)", l.danger,
                   UD_BOLD, UD_PX);
     else if (said == -2)
-        ud_text_l(win, PANE_X, nb, "NOT changed (not a value it takes)",
+        ud_text_l(win, pane_x, nb, "NOT changed (not a value it takes)",
                   l.danger, UD_BOLD, UD_PX);
 
     if (asking) {
         /* The password: dots, not what was typed - the person needs to
            see that the keys arrive, and nothing more */
-        int px = PANE_X + (cw - PANE_X - PASS_W) / 2 - 10;
+        int px = pane_x + (cw - pane_x - PASS_W) / 2 - 10;
         int py = (ch - PASS_H) / 2;
         ud_fill_a(win, 0, 0, cw, ch, 0x000000, l.dark ? 110 : 70);
         ud_round(win, px, py, PASS_W, PASS_H, 10, l.field);
@@ -1888,12 +2374,20 @@ static void click(int x, int y)
             continue;
         if (t->act != A_FOCUS)
             focus = -1;
+        if (t->act != A_FIND)
+            wv_finding = 0;
         switch (t->act) {
         case A_SECTION:
             if (section != t->arg)
                 said = 0;
             section = t->arg;
             dev_open = -1;
+            print("[settings] at ");
+            print(sections[section]);
+            print("\n");
+            break;
+        case A_FIND:
+            wv_finding = 1;
             break;
         case A_SET:
             apply(t->name, t->value);
@@ -1991,10 +2485,50 @@ static void click(int x, int y)
         return;
     }
     focus = -1;
+    wv_finding = 0;
 }
 
 static void key(char c)
 {
+    if (wv_finding) {
+        /* Find a setting: the sections narrow as it is typed; Enter
+           opens the first that is left, Escape lets it go */
+        if (c == '\n' || c == '\r') {
+            wv_finding = 0;
+            for (int i = 0; i < SEC_N; i++)
+                if (wv_matches(i)) {
+                    section = i;
+                    dev_open = -1;
+                    said = 0;
+                    print("[settings] at ");
+                    print(sections[i]);
+                    print("\n");
+                    break;
+                }
+        } else if (c == KEY_PASTE) {
+            wv_finding = 0;
+            wv_flen = 0;
+            wv_find[0] = 0;
+        } else if (c == '\b') {
+            if (wv_flen)
+                wv_find[--wv_flen] = 0;
+        } else if (c >= 0x20 && c < 0x7F && wv_flen < (int)sizeof(wv_find) - 1) {
+            wv_find[wv_flen++] = c;
+            wv_find[wv_flen] = 0;
+        }
+        if (wv_flen) {
+            print("[settings] find ");
+            print(wv_find);
+            print(":");
+            for (int i = 0; i < SEC_N; i++)
+                if (wv_matches(i)) {
+                    print(" ");
+                    print(sections[i]);
+                }
+            print("\n");
+        }
+        return;
+    }
     if (asking) {
         /* Everything typed now is the password */
         if (c == '\n' || c == '\r') {
@@ -2070,8 +2604,30 @@ void _start(int argc, char **argv)
             }
     }
     update_allowed = sys_update_allowed() == 1;
-    win = (int)win_create(W0, H0, ulocale_language_polish() ? "Ustawienia"
-                                                           : "Settings");
+    const char *title = ulocale_language_polish() ? "Ustawienia" : "Settings";
+    /* Under Weave the design's window: the wider side, the heading and
+       the card need the room */
+    ud_look(&l);
+    if (pu_weave(&l)) {
+        static const int sz[2][2] = { { WV_W, WV_H }, { WV_W1, WV_H1 } };
+        for (int i = 0; i < 2 && win < 0; i++) {
+            win = (int)win_create(sz[i][0], sz[i][1], title);
+            cw = sz[i][0];
+            ch = sz[i][1];
+        }
+        if (win >= 0) {
+            print("[settings] weave ");
+            print_dec((uint32_t)cw);
+            print(" ");
+            print_dec((uint32_t)ch);
+            print("\n");
+        }
+    }
+    if (win < 0) {
+        win = (int)win_create(W0, H0, title);
+        cw = W0;
+        ch = H0;
+    }
     if (win < 0)
         sys_exit(1);
     load();

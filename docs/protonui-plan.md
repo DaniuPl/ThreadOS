@@ -265,5 +265,11 @@ makes it - because it is ProtonUI v2's own catalogue.
   in the others. Not like the design yet: tags (Trips, Family) and the
   pictures' own thumbnails - a tile is the design's sky and hill, not
   the photograph - and Share, which has nowhere to share to yet.
+- **Settings in Weave: done** (journal: "Settings, drawn in Weave").
+  user/gsettings.c: the design's side, Find a setting, rows on cards,
+  Appearance with the themes, Follow the sun and the thread colour. Not
+  like the design yet: Grain as a setting, and the sections the system
+  has no settings for (Privacy, Notifications, Keyboard, Accounts are
+  elsewhere).
 
 **In all: about 13 to 15 working days** for stages 1-7.
