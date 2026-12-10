@@ -271,5 +271,11 @@ makes it - because it is ProtonUI v2's own catalogue.
   like the design yet: Grain as a setting, and the sections the system
   has no settings for (Privacy, Notifications, Keyboard, Accounts are
   elsewhere).
+- **Term in Weave: done** (journal: "Term, drawn in Weave"). user/gterm.c:
+  sessions as tabs, JetBrains Mono on a grid, the commands that took a
+  while on the right, on the shuttle and in Threads. Not like the design
+  yet: the window keeps its own title bar - the design puts the tabs
+  where the title is, with the window's buttons at their end - and the
+  selvedge is the person's thread, not the session's dye.
 
 **In all: about 13 to 15 working days** for stages 1-7.

@@ -58,28 +58,14 @@
 /* A line holds COLS_MAX columns; a column is a character, and a
    character beyond ASCII (a Polish letter) is two bytes of UTF-8 */
 #define LINE_BYTES (2 * COLS_MAX)
-static char lines[SCROLL][LINE_BYTES + 1];
-static int  line_len[SCROLL];
-static int  first;            /* where the oldest line sits */
-static int  count;            /* how many lines the ring holds */
-static int  view;             /* how many lines up from the bottom we look */
 
-static char input[LINE_MAX];
-static int  ilen, icur;
-static char hist[HIST_N][LINE_MAX];
-static int  hist_n;            /* how many commands are remembered */
-static int  hist_pos;          /* where we are walking through them */
 
-static char prompt[48];
 static int  term_win = -1;     /* the window, so the prompt can rename it */
-static int  plen;
 
 /* Asking for the password: the next line typed is not a command but a
    password, and the command it is for waits here. Nothing else about
    the terminal changes - the same buffer, the same editing; only what
    is drawn and what is done with it. */
-static int  asking;
-static char pending[LINE_MAX];
 
 /* A program that is running RIGHT NOW.
  *
@@ -93,14 +79,10 @@ static char pending[LINE_MAX];
  * written so far on every pass. 'shown' is how much of that output has
  * already been put on the screen, so that reading again brings only
  * what is new. */
-static int32_t running;
-static int32_t helper;         /* the other half of a pipe, 0 = none */
-static uint32_t shown;
 /* The way IN to the running program: the write end of the pipe that is
    its stdin. What is typed while it runs goes there, which is the
    whole difference between running a program and talking to one. -1
    when there is nobody to talk to. */
-static int in_fd = -1;
 
 /* Selecting with the mouse.
  *
@@ -112,11 +94,88 @@ static int in_fd = -1;
  * Letting the button go copies what is between them, the way it works
  * in a terminal that has had a mouse for forty years: selecting IS
  * copying, and there is nothing else to press. */
-static int sel_on;             /* is there a selection at all */
-static int sel_drag;           /* is the button still down */
-static int sel_line0, sel_col0;   /* where it started */
-static int sel_line1, sel_col1;   /* where it is now */
+/* A session: everything above, once for each tab. Under Weave a window
+   holds several (docs/weave/canvas/TermW.dc.html), each with its own
+   lines, history, directory and running program; the code reads the
+   one in front through S, by the names it always had. */
+#define SESS_MAX 6
+struct session {
+    char s_lines[SCROLL][LINE_BYTES + 1];
+    int s_line_len[SCROLL];
+    char s_line_cmd[SCROLL];        /* the line is a command as it was typed */
+    int s_first, s_count, s_view;
+    char s_input[LINE_MAX];
+    int s_ilen, s_icur;
+    char s_hist[HIST_N][LINE_MAX];
+    int s_hist_n, s_hist_pos;
+    char s_prompt[48];
+    int s_plen;
+    int s_asking;
+    char s_pending[LINE_MAX];
+    int32_t s_running, s_helper;
+    uint32_t s_shown;
+    int s_in_fd;
+    int s_sel_on, s_sel_drag, s_sel_line0, s_sel_col0, s_sel_line1, s_sel_col1;
+    char cwd[128];                /* where it stands */
+    char outfile[12];             /* what its program writes, in there */
+    char what[LINE_MAX];          /* the command running */
+    uint32_t started;             /* when it started, in ticks */
+    int long_one;                 /* -1, or its place among the long ones */
+};
+static struct session sess[SESS_MAX];
+static int nsess, cur_s;
+static struct session *S = &sess[0];
+#define lines     (S->s_lines)
+#define line_len  (S->s_line_len)
+#define line_cmd  (S->s_line_cmd)
+#define first     (S->s_first)
+#define count     (S->s_count)
+#define view      (S->s_view)
+#define input     (S->s_input)
+#define ilen      (S->s_ilen)
+#define icur      (S->s_icur)
+#define hist      (S->s_hist)
+#define hist_n    (S->s_hist_n)
+#define hist_pos  (S->s_hist_pos)
+#define prompt    (S->s_prompt)
+#define plen      (S->s_plen)
+#define asking    (S->s_asking)
+#define pending   (S->s_pending)
+#define running   (S->s_running)
+#define helper    (S->s_helper)
+#define shown     (S->s_shown)
+#define in_fd     (S->s_in_fd)
+#define sel_on    (S->s_sel_on)
+#define sel_drag  (S->s_sel_drag)
+#define sel_line0 (S->s_sel_line0)
+#define sel_col0  (S->s_sel_col0)
+#define sel_line1 (S->s_sel_line1)
+#define sel_col1  (S->s_sel_col1)
+
 static int  cw = W0, ch = H0;  /* the content area, as it is now */
+
+/* Under Weave (docs/weave/canvas/TermW.dc.html): a larger window, the
+   sessions as tabs along its top, the letters in JetBrains Mono at
+   13.5/1.6, and on the right the commands that took a while */
+#define WV_W 1100
+#define WV_H 640
+#define WV_W1 860
+#define WV_H1 560
+#define WV_TAB_H 40           /* the strip of tabs */
+#define WV_TAB_IN 33          /* a tab, standing on the strip's foot */
+#define WV_TAB_PX 12
+#define WV_ASIDE_W 260
+#define WV_PAD_X 20
+#define WV_PAD_Y 16
+#define WV_ROW_H 21
+#define WV_TERM_PX 13
+#define WV_TERM_BASE 15
+#define WV_RUN_H 52           /* a command on the right */
+#define WV_LONG_S 10          /* what "a while" is */
+static int wv;                /* the style is Weave */
+static int pad_x = PAD, pad_y = PAD, row_h = ROW_H, cell = CELL;
+static int term_px = TERM_PX, term_base = TERM_BASE;
+static int term_win_w;        /* the window, for the shuttle and notes */
 static int  cols = 48, rows = 23;
 
 /* --- small helpers ------------------------------------------------- */
@@ -205,6 +264,7 @@ static void new_line(void)
     int k = (first + count) % SCROLL;
     lines[k][0] = 0;
     line_len[k] = 0;
+    line_cmd[k] = 0;
     count++;
 }
 
@@ -294,8 +354,8 @@ static void term_cwd(char *buf, int len)
    the tail of a longer one behind it. */
 static int out_file(void)
 {
-    sys_unlink(OUTFILE);
-    return (int)sys_open(OUTFILE, O_CREATE | O_WRITE);
+    sys_unlink(S->outfile);
+    return (int)sys_open(S->outfile, O_CREATE | O_WRITE);
 }
 
 /* Starts the program and comes straight back with its pid. Whether
@@ -305,7 +365,7 @@ static int out_file(void)
 static int32_t start_one(char *cmd)
 {
     int fd = -1;
-    int32_t pid = uterm_start_one(cmd, OUTFILE, (const char *)0, &fd);
+    int32_t pid = uterm_start_one(cmd, S->outfile, (const char *)0, &fd);
     if (pid < 0)
         return -2;
     in_fd = fd;
@@ -371,6 +431,7 @@ static void refresh_prompt(void)
     char dir[32];
     dir[0] = 0;
     term_cwd(dir, (int)sizeof(dir));
+    term_cwd(S->cwd, (int)sizeof(S->cwd));
     if (!dir[0]) {
         dir[0] = '/';
         dir[1] = 0;
@@ -417,7 +478,7 @@ static void show_new_output(void)
 {
     char buf[256];
     for (;;) {
-        int32_t n = uterm_read_new(OUTFILE, &shown, buf, sizeof(buf));
+        int32_t n = uterm_read_new(S->outfile, &shown, buf, sizeof(buf));
         if (n <= 0)
             break;
         for (int32_t i = 0; i < n; i++)
@@ -441,6 +502,7 @@ static void remember(const char *cmd)
 static void run_pending(void);
 static void run_program(char *line);
 static void watch_running(void);
+static void close_session(int k);
 
 static void run_line(void)
 {
@@ -472,6 +534,8 @@ static void run_line(void)
        happened - so that what is above the cursor is a record of the
        session and not just a pile of output */
     put_str(prompt);
+    if (count)
+        line_cmd[at(count - 1)] = 1;
     put_str(cmd);
     put_char('\n');
 
@@ -518,6 +582,10 @@ static void run_line(void)
         return;
     }
     if (t_eq(line, "exit")) {
+        if (nsess > 1) {
+            close_session(cur_s);
+            return;
+        }
         sys_exit(0);
     }
     if (t_eq(line, "help")) {
@@ -631,6 +699,126 @@ static void run_program(char *line)
        we read what is new on every pass, and the end of it is noticed
        in the same place - see watch_running(). */
     running = pid;
+    S->started = (uint32_t)sys_getticks();
+    S->long_one = -1;
+    if (bar)
+        *bar = '|';
+    t_copy(S->what, line, LINE_MAX);
+}
+
+/* --- commands that took a while (Weave) ---------------------------- */
+
+/* A command running longer than WV_LONG_S seconds goes onto the list on
+   the right and onto the shuttle, and a note tells Threads when it ends
+   - even if Term is out of sight */
+#define RUNS_MAX 6
+#define RUN_GOING   0
+#define RUN_DONE    1
+#define RUN_STOPPED 2
+static struct run {
+    char cmd[40];
+    int state, code;
+    uint32_t started, ended;     /* ticks */
+} runs[RUNS_MAX];
+static int nruns;
+
+static void say(const char *a, const char *b)
+{
+    print("[term] ");
+    print(a);
+    print(b);
+    print("\n");
+}
+
+/* "1 min 12 s", "41 s" */
+static void put_span(char *out, int cap, uint32_t secs)
+{
+    char d[12];
+    int n = 0;
+    if (secs >= 60) {
+        uint32_t m = secs / 60;
+        int k = 0;
+        do d[k++] = (char)('0' + m % 10); while ((m /= 10) && k < 10);
+        while (k && n < cap - 1) out[n++] = d[--k];
+        for (const char *t = " min "; *t && n < cap - 1; t++) out[n++] = *t;
+        secs %= 60;
+    }
+    int k = 0;
+    do d[k++] = (char)('0' + secs % 10); while ((secs /= 10) && k < 10);
+    while (k && n < cap - 1) out[n++] = d[--k];
+    for (const char *t = " s"; *t && n < cap - 1; t++) out[n++] = *t;
+    out[n] = 0;
+}
+
+static uint32_t secs_since(uint32_t ticks)
+{
+    return ((uint32_t)sys_getticks() - ticks) / 100;
+}
+
+/* Called for a running session: once it has run long enough, it is one
+   of the long ones */
+static void long_check(void)
+{
+    if (!wv || !running || S->long_one >= 0 ||
+        secs_since(S->started) < WV_LONG_S)
+        return;
+    /* the newest first; the oldest finished one makes room */
+    if (nruns == RUNS_MAX)
+        nruns--;
+    for (int i = nruns; i > 0; i--)
+        runs[i] = runs[i - 1];
+    for (int k = 0; k < SESS_MAX; k++)
+        if (sess[k].long_one >= 0)
+            sess[k].long_one++;
+    nruns++;
+    t_copy(runs[0].cmd, S->what, (int)sizeof(runs[0].cmd));
+    runs[0].state = RUN_GOING;
+    runs[0].started = S->started;
+    runs[0].code = 0;
+    S->long_one = 0;
+    shuttle_set(term_win_w, SHUTTLE_CALL, (int)secs_since(S->started), 0,
+                runs[0].cmd, "running in Term");
+    say("long: ", runs[0].cmd);
+}
+
+/* ...and when it ends: how, after how long, on the list, and to Threads */
+static void long_end(int code)
+{
+    if (S->long_one < 0 || S->long_one >= nruns)
+        return;
+    struct run *r = &runs[S->long_one];
+    S->long_one = -1;
+    r->ended = (uint32_t)sys_getticks();
+    r->code = code;
+    r->state = code ? RUN_STOPPED : RUN_DONE;
+    char span[24], body[80];
+    put_span(span, (int)sizeof(span), (r->ended - r->started) / 100);
+    int n = 0;
+    for (const char *t = r->cmd; *t && n < 60; t++)
+        body[n++] = *t;
+    /* a code below zero is a program stopped by a signal - Ctrl+C - and
+       has no exit code of its own to show */
+    const char *how = code < 0 ? " stopped" : code ? " stopped \xC2\xB7 exit "
+                                                   : " done \xC2\xB7 ";
+    for (const char *t = how; *t; t++)
+        body[n++] = *t;
+    if (code < 0) {
+        body[n] = 0;
+    } else if (code) {
+        char d[12];
+        int k = 0, v = code;
+        do d[k++] = (char)('0' + v % 10); while ((v /= 10) && k < 10);
+        while (k)
+            body[n++] = d[--k];
+        body[n] = 0;
+    } else {
+        for (const char *t = span; *t && n < 78; t++)
+            body[n++] = *t;
+        body[n] = 0;
+    }
+    shuttle_set(term_win_w, SHUTTLE_END, 0, 0, "", "");
+    note_send(term_win_w, NOTE_NORMAL, "Term", body, "", "");
+    say("ended: ", body);
 }
 
 /* Is the program still running, and what has it written? Called on
@@ -649,6 +837,7 @@ static void watch_running(void)
 
     show_new_output();             /* the last of it */
     running = 0;
+    long_end(code == 127 ? 127 : code);
     if (in_fd >= 0) {
         sys_close(in_fd);          /* nobody left to talk to */
         in_fd = -1;
@@ -1005,12 +1194,12 @@ static int view_first(int text_rows)
 static void where(int x, int y, int *line, int *col)
 {
     int text_rows = rows - 1;
-    int r = (y - PAD) / ROW_H;
+    int r = (y - pad_y) / row_h;
     if (r < 0)
         r = 0;
     if (r > text_rows - 1)
         r = text_rows - 1;
-    int c = (x - PAD + CELL / 2) / CELL;   /* rounded to the nearest gap */
+    int c = (x - pad_x + cell / 2) / cell;   /* rounded to the nearest gap */
     if (c < 0)
         c = 0;
     if (c > cols)
@@ -1066,19 +1255,326 @@ static void sel_copy(void)
 
 static void measure(void)
 {
-    cols = (cw - 2 * PAD) / CELL;
+    struct ud_look l;
+    ud_look(&l);
+    wv = l.style == UD_STYLE_WEAVE;
+    if (wv) {
+        pad_x = WV_PAD_X;
+        pad_y = WV_TAB_H + WV_PAD_Y;
+        row_h = WV_ROW_H;
+        term_px = WV_TERM_PX;
+        term_base = WV_TERM_BASE;
+        cell = ud_width("M", UD_MONO, WV_TERM_PX);
+        if (cell < 6)
+            cell = 8;
+    } else {
+        pad_x = pad_y = PAD;
+        row_h = ROW_H;
+        cell = CELL;
+        term_px = TERM_PX;
+        term_base = TERM_BASE;
+    }
+    int text_w = cw - 2 * pad_x - (wv && cw >= 640 ? WV_ASIDE_W : 0);
+    cols = text_w / cell;
     if (cols < 8)
         cols = 8;
     if (cols > COLS_MAX)
         cols = COLS_MAX;
-    rows = (ch - 2 * PAD) / ROW_H;
+    rows = (ch - pad_y - (wv ? WV_PAD_Y : PAD)) / row_h;
     if (rows < 2)
         rows = 2;
     if (rows > ROWS_MAX)
         rows = ROWS_MAX;
 }
 
+static uint32_t mixc(uint32_t a, uint32_t b, int alpha)
+{
+    uint32_t r = (((a >> 16) & 255) * (uint32_t)alpha + ((b >> 16) & 255) * (uint32_t)(255 - alpha)) / 255;
+    uint32_t g = (((a >> 8) & 255) * (uint32_t)alpha + ((b >> 8) & 255) * (uint32_t)(255 - alpha)) / 255;
+    uint32_t bl = ((a & 255) * (uint32_t)alpha + (b & 255) * (uint32_t)(255 - alpha)) / 255;
+    return r << 16 | g << 8 | bl;
+}
+
+/* --- sessions -------------------------------------------------------- */
+
+static void session_init(int k)
+{
+    struct session *x = &sess[k];
+    char *b = (char *)x;
+    for (unsigned i = 0; i < sizeof(*x); i++)
+        b[i] = 0;
+    x->s_in_fd = -1;
+    x->long_one = -1;
+    t_copy(x->outfile, "termout", (int)sizeof(x->outfile));
+    if (k) {
+        x->outfile[7] = (char)('0' + k);
+        x->outfile[8] = 0;
+    }
+}
+
+/* The session in front: its directory is the program's */
+static void session_select(int k)
+{
+    cur_s = k;
+    S = &sess[k];
+    if (S->cwd[0])
+        sys_chdir(S->cwd);
+}
+
+static void session_add(void)
+{
+    if (nsess >= SESS_MAX)
+        return;
+    char here[128];
+    here[0] = 0;
+    sys_getcwd(here, sizeof(here));
+    session_init(nsess);
+    t_copy(sess[nsess].cwd, here, (int)sizeof(sess[nsess].cwd));
+    session_select(nsess++);
+    refresh_prompt();
+    say("tab ", S->cwd);
+}
+
+static void close_session(int k)
+{
+    if (nsess <= 1 || k < 0 || k >= nsess)
+        return;
+    say("closed ", sess[k].cwd);
+    /* byte by byte: there is no memcpy without a C library */
+    for (int i = k; i < nsess - 1; i++) {
+        char *d = (char *)&sess[i];
+        const char *f = (const char *)&sess[i + 1];
+        for (unsigned b = 0; b < sizeof(sess[i]); b++)
+            d[b] = f[b];
+    }
+    nsess--;
+    session_select(cur_s >= nsess ? nsess - 1 : cur_s);
+    refresh_prompt();
+}
+
+/* --- Weave ----------------------------------------------------------- */
+
+static uint32_t tab_dye(const struct ud_look *l, int k)
+{
+    static const int order[6] = { UD_INDIGO, UD_SAFFRON, UD_WELD, UD_WOAD,
+                                  UD_COCHINEAL, UD_MADDER };
+    return k == 0 ? l->accent : l->dye[order[k % 6]];
+}
+
+/* A session's name: where it stands, the home as ~ */
+static void tab_name(const struct session *x, char *out, int cap)
+{
+    const char *d = x->cwd[0] ? x->cwd : "/";
+    int n = 0;
+    if (t_starts(d, "/home/")) {
+        const char *rest = d + 6;
+        while (*rest && *rest != '/')
+            rest++;
+        out[n++] = '~';
+        d = rest;
+    }
+    for (; *d && n < cap - 1; d++)
+        out[n++] = *d;
+    out[n] = 0;
+}
+
+static struct { int x, w; } tabs_at[SESS_MAX + 1];
+
+static void draw_tabs(int w, const struct ud_look *l, uint32_t ground,
+                      uint32_t strip, uint32_t dim)
+{
+    ud_fill(w, 0, 0, cw, WV_TAB_H, strip);
+    int x = 10, ty = WV_TAB_H - WV_TAB_IN;
+    for (int k = 0; k < nsess; k++) {
+        char name[40];
+        tab_name(&sess[k], name, (int)sizeof(name));
+        int on = k == cur_s;
+        int tw = 14 + 8 + 8 + ud_width(name, UD_MONO, WV_TAB_PX) + 14;
+        if (on) {
+            ud_round(w, x, ty, tw, WV_TAB_IN + 8, 8, ground);
+            ud_fill(w, x + 4, ty, tw - 8, 2, tab_dye(l, k));
+        }
+        ud_disc(w, x + 14, ty + WV_TAB_IN / 2 - 4, 8, tab_dye(l, k));
+        ud_text(w, x + 14 + 8 + 8, ud_baseline(ty, WV_TAB_IN, WV_TAB_PX), name,
+                on ? l->text : dim, UD_MONO, WV_TAB_PX);
+        if (sess[k].s_running && !on)
+            ud_disc(w, x + tw - 10, ty + 6, 5, l->dye[UD_SAFFRON]);
+        tabs_at[k].x = x;
+        tabs_at[k].w = tw;
+        x += tw + 2;
+    }
+    /* + : a new session */
+    tabs_at[nsess].x = x + 2;
+    tabs_at[nsess].w = 30;
+    ud_text_mid(w, x + 2, ty, 30, WV_TAB_IN, "+", dim, UD_BOLD, 18);
+}
+
+/* On the right: the commands that took a while, and what that means */
+static void draw_runs(int w, const struct ud_look *l, uint32_t dim)
+{
+    int x0 = cw - WV_ASIDE_W;
+    uint32_t side = l->dark ? 0x121419 : 0xF6F3EC;
+    uint32_t card = l->dark ? 0x1A1C23 : 0xFCFBF8;
+    uint32_t line = l->dark ? 0x2E323D : 0xE3DDD1;
+    ud_fill(w, x0, WV_TAB_H, WV_ASIDE_W, ch - WV_TAB_H, side);
+    ud_fill(w, x0, WV_TAB_H, 1, ch - WV_TAB_H, l->dark ? 0x22252E : line);
+    int x = x0 + 14, y = WV_TAB_H + 14;
+    const char *head = "COMMANDS THAT TOOK A WHILE";
+    char one[2] = { 0, 0 };
+    int hx = x;
+    for (const char *p = head; *p; p++) {
+        one[0] = *p;
+        ud_text(w, hx, y + 11, one, dim, UD_BOLD, 11);
+        hx += ud_width(one, UD_BOLD, 11) + 1;
+    }
+    y += 24;
+    for (int i = 0; i < nruns && y + WV_RUN_H < ch - 70; i++) {
+        const struct run *r = &runs[i];
+        ud_round(w, x, y, WV_ASIDE_W - 28, WV_RUN_H, 10, line);
+        ud_round(w, x + 1, y + 1, WV_ASIDE_W - 30, WV_RUN_H - 2, 9, card);
+        ud_text(w, x + 12, y + 20, r->cmd, l->text, UD_MONO, 12);
+        uint32_t c = r->state == RUN_GOING ? l->dye[UD_SAFFRON]
+                   : r->state == RUN_DONE ? l->dye[UD_WELD] : l->dye[UD_MADDER];
+        char what[48], span[24];
+        int n = 0;
+        const char *word = r->state == RUN_GOING ? "running \xC2\xB7 "
+                         : r->state == RUN_DONE ? "done \xC2\xB7 "
+                         : r->code < 0 ? "stopped" : "stopped \xC2\xB7 exit ";
+        for (const char *t = word; *t; t++)
+            what[n++] = *t;
+        if (r->state == RUN_STOPPED && r->code < 0) {
+            what[n] = 0;
+        } else if (r->state == RUN_STOPPED) {
+            char d[12];
+            int k = 0, v = r->code;
+            do d[k++] = (char)('0' + v % 10); while ((v /= 10) && k < 10);
+            while (k)
+                what[n++] = d[--k];
+            what[n] = 0;
+        } else {
+            uint32_t secs = r->state == RUN_GOING ? secs_since(r->started)
+                                                  : (r->ended - r->started) / 100;
+            put_span(span, (int)sizeof(span), secs);
+            for (const char *t = span; *t && n < 46; t++)
+                what[n++] = *t;
+            what[n] = 0;
+        }
+        ud_disc(w, x + 12, y + 33, 7, c);
+        ud_text(w, x + 12 + 13, y + 40, what, c, UD_SANS, 11);
+        y += WV_RUN_H + 10;
+    }
+    if (!nruns) {
+        ud_text(w, x, y + 12, "None yet", dim, UD_SANS, 12);
+        y += 28;
+    }
+    static const char *const why[4] = {
+        "A command running longer than ten", "seconds goes to the shuttle, and",
+        "tells Threads when it ends - even", "if Term is out of sight."
+    };
+    for (int k = 0; k < 4; k++)
+        ud_text(w, x, y + 14 + k * 17, why[k], dim, UD_SANS, 11);
+}
+
+static void draw_classic(int w);
+
 static void draw(int w)
+{
+    if (!wv) {
+        draw_classic(w);
+        return;
+    }
+    struct ud_look l;
+    ud_look(&l);
+    uint32_t ground = l.dark ? 0x0F1116 : l.field;
+    uint32_t strip = l.dark ? 0x1B1D24 : 0xEDE8DE;
+    uint32_t ink = l.dark ? 0xC9CDD8 : l.text;
+    uint32_t bright = l.dark ? 0xECEDF2 : l.text;
+    uint32_t dim = l.dark ? 0x8A90A0 : l.dim;
+    uint32_t dye = tab_dye(&l, cur_s);
+    char buf[LINE_BYTES + 1];
+    int text_rows = rows - 1;
+
+    ud_hold(w, 1);
+    ud_fill(w, 0, 0, cw, ch, ground);
+    draw_tabs(w, &l, ground, strip, dim);
+
+    int last = count - view;
+    if (last < 0)
+        last = 0;
+    int from = last - text_rows;
+    if (from < 0)
+        from = 0;
+    int la = 0, ca = 0, lb = 0, cb = 0;
+    if (sel_on)
+        sel_range(&la, &ca, &lb, &cb);
+    int y = pad_y;
+    for (int i = from; i < last; i++) {
+        if (sel_on && i >= la && i <= lb) {
+            int len = u_cols(lines[at(i)], line_len[at(i)]);
+            int f = (i == la) ? ca : 0;
+            int t = (i == lb) ? cb : len;
+            if (f > len) f = len;
+            if (t > len) t = len;
+            if (t > f)
+                ud_round(w, pad_x + f * cell, y, (t - f) * cell, row_h, 3,
+                         mixc(l.accent, ground, 90));
+        }
+        u_copy(buf, lines[at(i)], cols);
+        /* what was typed bright, what came back plainer */
+        int cmdline = line_cmd[at(i)];
+        ud_cells(w, pad_x, y + term_base, cell, buf, cmdline ? bright : ink,
+                 UD_MONO, term_px);
+        y += row_h;
+    }
+
+    int iy = pad_y + text_rows * row_h;
+    const char *lead = asking ? (ulocale_language_polish() ? "hasło: "
+                                                           : "password: ")
+                              : prompt;
+    int leadn = asking ? u_cols(lead, t_len(lead)) : plen;
+    ud_cells(w, pad_x, iy + term_base, cell, lead, bright, UD_MONO, term_px);
+    int room = cols - leadn;
+    if (room < 4)
+        room = 4;
+    int icol = u_cols(input, icur);
+    int off = icol >= room ? icol - room + 1 : 0;
+    u_copy(buf, input + u_byte(input, ilen, off), room);
+    if (asking) {
+        int n = 0;
+        for (int i = 0; buf[i]; i++)
+            if (!u_cont(buf[i]))
+                buf[n++] = '*';
+        buf[n] = 0;
+    }
+    ud_cells(w, pad_x + leadn * cell, iy + term_base, cell, buf, bright,
+             UD_MONO, term_px);
+    /* the cursor: a block in the session's dye */
+    if (!running) {
+        int cx = pad_x + (leadn + icol - off) * cell;
+        ud_fill(w, cx, iy + 2, cell + 1, row_h - 4, dye);
+        if (icur < ilen) {
+            char ch1[5] = { 0 };
+            int k = 0, b = icur;
+            ch1[k++] = input[b++];
+            while (b < ilen && u_cont(input[b]) && k < 4)
+                ch1[k++] = input[b++];
+            ud_cells(w, cx, iy + term_base, cell, ch1, ground, UD_MONO,
+                     term_px);
+        }
+    }
+    if (view && cols > 24) {
+        const char *say1 = "^ scrolled back";
+        int n = u_cols(say1, t_len(say1));
+        int mx = pad_x + (cols - n) * cell;
+        ud_round(w, mx - 6, pad_y, n * cell + 12, row_h, 6, strip);
+        ud_cells(w, mx, pad_y + term_base, cell, say1, dye, UD_MONO, term_px);
+    }
+    if (cw >= 640)
+        draw_runs(w, &l, dim);
+    ud_hold(w, 0);
+}
+
+static void draw_classic(int w)
 {
     char buf[LINE_BYTES + 1];
     int text_rows = rows - 1;
@@ -1186,12 +1682,32 @@ static void draw(int w)
 
 void _start(void)
 {
-    int w = (int)win_create(W0, H0, "Terminal");
+    session_init(0);
+    nsess = 1;
+    struct ud_look l0;
+    ud_look(&l0);
+    int w = -1;
+    if (l0.style == UD_STYLE_WEAVE) {
+        static const int sz[2][2] = { { WV_W, WV_H }, { WV_W1, WV_H1 } };
+        for (int i = 0; i < 2 && w < 0; i++) {
+            w = (int)win_create(sz[i][0], sz[i][1], "Terminal");
+            cw = sz[i][0];
+            ch = sz[i][1];
+        }
+    }
+    if (w < 0) {
+        w = (int)win_create(W0, H0, "Terminal");
+        cw = W0;
+        ch = H0;
+    }
     term_win = w;
+    term_win_w = w;
     if (w < 0)
         sys_exit(1);
 
     measure();
+    if (wv)
+        say("weave", "");
     refresh_prompt();
     put_str_locale("ThreadOS terminal - type 'help' to see what it can do.\n",
                    "Terminal ThreadOS — wpisz 'help', aby zobaczyć polecenia.\n");
@@ -1201,7 +1717,27 @@ void _start(void)
         while (win_poll(w, &ev) == 1) {
             if (ev.type == WEV_CLOSE)
                 sys_exit(0);
-            if (ev.type == WEV_PRESS) {
+            if (wv && ev.type == WEV_CLICK && ev.y < WV_TAB_H) {
+                /* a tab chooses its session; + makes one */
+                for (int k = 0; k <= nsess; k++)
+                    if (ev.x >= tabs_at[k].x &&
+                        ev.x < tabs_at[k].x + tabs_at[k].w) {
+                        if (k == nsess)
+                            session_add();
+                        else if (k != cur_s) {
+                            session_select(k);
+                            refresh_prompt();
+                            say("chose ", S->cwd);
+                        }
+                        break;
+                    }
+            } else if (wv && (ev.type == WEV_PRESS || ev.type == WEV_DRAG ||
+                              ev.type == WEV_RELEASE) && ev.y < WV_TAB_H &&
+                       !sel_drag) {
+                /* the tabs are not text to select */
+            } else if (ev.type == WEV_LOOK) {
+                measure();
+            } else if (ev.type == WEV_PRESS) {
                 where(ev.x, ev.y, &sel_line0, &sel_col0);
                 sel_line1 = sel_line0;
                 sel_col1 = sel_col0;
@@ -1229,8 +1765,18 @@ void _start(void)
             }
         }
 
-        if (running)
+        /* every session's program, the ones behind too */
+        int front = cur_s;
+        for (int k = 0; k < nsess; k++) {
+            if (!sess[k].s_running)
+                continue;
+            if (k != front)
+                session_select(k);
             watch_running();
+            long_check();
+        }
+        if (cur_s != front)
+            session_select(front);
 
         draw(w);
         sys_sleep(50);

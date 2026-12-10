@@ -11928,3 +11928,30 @@ works and is checked by `make test`.
       switch for Natural scrolling at the right turning it on; and
       system.cfg, read from the disk image afterwards, holds theme=light,
       thread=woad and natural=1.
+- [x] **Term, drawn in Weave: sessions as tabs, commands that took a
+      while** (user/gterm.c)
+      Term is drawn as TermW.dc.html has it when the style is Weave: a
+      larger window, the sessions as tabs along its top - each with its
+      dye, the directory it stands in (~ for the home) and a saffron dot
+      while a program runs in one out of sight - and + to open another,
+      standing where the one in front stands. Each session keeps its own
+      lines, input, history, directory and program, so what the
+      terminal held in globals became a struct session (the old names
+      stay as macros onto the one in front); a session's 'exit' closes
+      its tab when there are others. The letters are JetBrains Mono on a
+      grid, the commands typed brighter than what came back, the cursor
+      a block in the tab's dye. On the right, "Commands that took a
+      while": a command running longer than ten seconds goes onto that
+      list and onto the shuttle, and when it ends - in any session, in
+      front or not - a note tells Threads it is done and how long it
+      took, or that it stopped and with what. The other styles keep the
+      classic terminal, drawn by the code that drew it before.
+      t_termweave: on an ext2 disk and the design's screen size, Term
+      opens in Weave; 'cd' and 'cat' show the file's words under the
+      command, read off the grid in JetBrains Mono; the tab says ~/work;
+      + opens a second session in the same place, where 'cd /tmp' and
+      'pwd' say /tmp, the first session's lines are gone and the tab
+      says /tmp; the first tab brings the first session back with its
+      lines; 'spin' is on the list as running after ten seconds, and
+      Ctrl+C makes the list say stopped and the note on the shuttle say
+      "spin stopped". The classic terminal's groups pass unchanged.
