@@ -277,5 +277,14 @@ makes it - because it is ProtonUI v2's own catalogue.
   yet: the window keeps its own title bar - the design puts the tabs
   where the title is, with the window's buttons at their end - and the
   selvedge is the person's thread, not the session's dye.
+- **Monitor in Weave: done** (journal: "Monitor, drawn in Weave").
+  user/gmon.c on the kernel's new counters (SYS_PROCSTAT, SYS_MACHSTAT):
+  the cards with their minute, the programs by CPU with End it, and
+  Cores, Disks and Network as lines. Not like the design yet: the
+  programs have a dye-and-letter tile, not their icons; Memory has no
+  "in files" figure (the kernel keeps no page cache to count); the Disk
+  card cannot say which program is reading or writing (blocks are not
+  counted per program), and the Network card names the card, not the
+  Wi-Fi network.
 
 **In all: about 13 to 15 working days** for stages 1-7.

@@ -94,6 +94,9 @@ static volatile uint32_t ping_reply_tick;
 static volatile uint8_t ping_ttl;
 
 static uint32_t rx_dropped;
+/* Bytes of the frames that came in and went out: the machine's
+   traffic, which Monitor draws a line of */
+static uint64_t rx_bytes, tx_bytes;
 
 /* --- byte order conversions -------------------------------------------- */
 
@@ -291,7 +294,8 @@ static void arp_send(uint16_t op, uint32_t target_ip, const uint8_t *target_mac)
     memcpy(a + 18, op == ARP_REQUEST ? bcast_mac : target_mac, 6);
     put32(a + 24, target_ip);
 
-    netdev_send(frame, sizeof(frame));
+    if (netdev_send(frame, sizeof(frame)) >= 0)
+        tx_bytes += sizeof(frame);
 }
 
 /* Assembles and sends an IPv4 packet with a ready payload.
@@ -330,6 +334,8 @@ static int ip_send_from(uint32_t src_ip, uint32_t dst_ip,
 
     memcpy(ip + 20, payload, payload_len);
     int ret = netdev_send(tx_frame, (uint16_t)(ETH_HDR_LEN + 20 + payload_len));
+    if (ret >= 0)
+        tx_bytes += ETH_HDR_LEN + 20 + payload_len;
 
     irq_restore(flags);
     return ret;
@@ -740,8 +746,15 @@ static void handle_ip(const uint8_t *ip, uint16_t len, const uint8_t *src_mac)
                   (uint16_t)(total - ihl));
 }
 
+void net_bytes(uint64_t *rx, uint64_t *tx)
+{
+    *rx = rx_bytes;
+    *tx = tx_bytes;
+}
+
 void net_rx(const uint8_t *frame, uint16_t len)
 {
+    rx_bytes += len;
     if (len < ETH_HDR_LEN) {
         rx_dropped++;
         return;

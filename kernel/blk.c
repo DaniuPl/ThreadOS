@@ -44,6 +44,10 @@ static struct dev devs[BLK_MAX];
 static int ndevs;
 static int cur = -1;
 
+/* Sectors read and written since start, whichever disk was in use:
+   how busy the disk is, which Monitor draws a line of */
+static uint64_t sectors_read, sectors_written;
+
 /* Points the chosen driver at the chosen unit. Called before every
    read and write rather than only when the choice changes: two
    drivers keep a selection of their own, and something else may have
@@ -214,6 +218,26 @@ const char *blk_name(void)
     return blk_name_of(cur);
 }
 
+/* The kind in a word, for a line under a figure */
+const char *blk_short_name(void)
+{
+    if (cur < 0 || cur >= ndevs)
+        return "no disk";
+    switch (devs[cur].kind) {
+    case BLK_NVME: return "NVMe";
+    case BLK_AHCI: return "SATA";
+    case BLK_ATA:  return "ATA";
+    case BLK_USB:  return "USB";
+    default:       return "no disk";
+    }
+}
+
+void blk_bytes(uint64_t *read, uint64_t *written)
+{
+    *read = sectors_read * ATA_SECTOR_SIZE;
+    *written = sectors_written * ATA_SECTOR_SIZE;
+}
+
 uint32_t blk_sectors(void)
 {
     return blk_sectors_of(cur);
@@ -306,6 +330,7 @@ static int read_near(uint32_t lba, uint32_t count, void *buf)
     if (cur < 0 || devs[cur].gone || !in_device(lba, count))
         return -1;
     point();
+    sectors_read += count;
     if (devs[cur].kind == BLK_NVME)
         return nvme_read(lba, count, buf);
     if (devs[cur].kind == BLK_AHCI)
@@ -326,6 +351,7 @@ static int write_near(uint32_t lba, uint32_t count, const void *buf)
     point();
     devs[cur].written += count;
     devs[cur].writes++;
+    sectors_written += count;
     if (devs[cur].kind == BLK_NVME)
         return nvme_write(lba, count, buf);
     if (devs[cur].kind == BLK_AHCI)

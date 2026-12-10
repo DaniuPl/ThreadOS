@@ -42,6 +42,8 @@
 #include "elf64.h"
 #include "pipe64.h"
 #include "../kernel/include/net.h"
+#include "../kernel/include/netdev.h"
+#include "../kernel/include/blk.h"
 #include "../kernel/include/tcp.h"
 #include "../kernel/include/desktop.h"
 #include "../kernel/include/shm.h"
@@ -1122,6 +1124,8 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(int64_t)net_udp_send(
             info.sock, net_owner(), info.ip, info.port,
             (const void *)(uintptr_t)a2, (uint16_t)a3);
+        if ((int64_t)r->rax >= 0)
+            task64_net_bytes((int64_t)a3);   /* a datagram goes whole */
         return;
     }
     case SYS64_UDP_RECV: {
@@ -1154,6 +1158,7 @@ static void handle(struct regs *r)
             info.ip = from_ip;
             info.port = from_port;
             memcpy((void *)(uintptr_t)a1, &info, sizeof(info));
+            task64_net_bytes(n);
         }
         r->rax = (uint64_t)(int64_t)n;
         return;
@@ -1180,6 +1185,7 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(int64_t)tcp_send(
             (int)a1, net_owner(), (const void *)(uintptr_t)a2,
             (uint16_t)a3, 5000);
+        task64_net_bytes((int64_t)r->rax);
         return;
     case SYS64_TCP_RECV:
         /* A stream may always answer with less than was asked for, so
@@ -1195,6 +1201,7 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(int64_t)tcp_recv(
             (int)a1, net_owner(), (void *)(uintptr_t)a2,
             (uint16_t)a3, 5000);
+        task64_net_bytes((int64_t)r->rax);
         return;
     case SYS64_TCP_CLOSE:
         tcp_close((int)a1, net_owner());
@@ -1229,6 +1236,7 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(int64_t)tcp_recv(
             (int)a1, net_owner(), (void *)(uintptr_t)a2, (uint16_t)a3,
             (uint32_t)a4);
+        task64_net_bytes((int64_t)r->rax);
         return;
     case SYS64_TCP_ADDR: {
         struct tcp_addr_info ai;
@@ -2476,6 +2484,47 @@ static void handle(struct regs *r)
         out[0] = used * fs_block_size();
         out[1] = total * fs_block_size();
         r->rax = total ? 0 : (uint64_t)-1;
+        return;
+    }
+    case SYS64_PROCSTAT: {
+        /* What every program has used is no secret, as 'ps' is not:
+           the figures describe the machine's load, not what is in
+           anyone's memory */
+        struct procstat64 st;
+        if (!paging64_user_writable(a2, sizeof(st)) ||
+            task64_stat((int)a1, &st) < 0) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        *(struct procstat64 *)(uintptr_t)a2 = st;
+        r->rax = 0;
+        return;
+    }
+    case SYS64_MACHSTAT: {
+        struct machstat64 m;
+        if (!paging64_user_writable(a1, sizeof(m))) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        memset(&m, 0, sizeof(m));
+        int n = smp_started() + 1;   /* the boot core, and those woken */
+        m.cores = (uint32_t)(n < 1 ? 1 : n > MACHSTAT_CORES ? MACHSTAT_CORES
+                                                          : n);
+        m.hz = 100;
+        for (int c = 0; c < MACHSTAT_CORES; c++)
+            task64_core_ticks(c, &m.ticks[c], &m.busy[c]);
+        blk_bytes(&m.disk_read, &m.disk_written);
+        net_bytes(&m.net_rx, &m.net_tx);
+        m.ram_kib = pmm_ram_kib();
+        m.used_kib = pmm_used_frames() * 4;
+        const char *d = blk_present() ? blk_short_name() : "no disk";
+        for (int i = 0; d[i] && i < (int)sizeof(m.disk) - 1; i++)
+            m.disk[i] = d[i];
+        const char *nn = netdev_present() ? netdev_name() : "no network";
+        for (int i = 0; nn[i] && i < (int)sizeof(m.net) - 1; i++)
+            m.net[i] = nn[i];
+        *(struct machstat64 *)(uintptr_t)a1 = m;
+        r->rax = 0;
         return;
     }
     case SYS64_WIN_THEMEBAR:

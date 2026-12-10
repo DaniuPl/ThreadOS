@@ -209,6 +209,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/hostile64.elf \
                $(BUILD)/user64/fork64.elf $(BUILD)/user64/spawn64.elf \
                $(BUILD)/user64/sigtest64.elf $(BUILD)/user64/spin64.elf \
+               $(BUILD)/user64/hog.elf \
                $(BUILD)/user64/ush64.elf $(BUILD)/user64/fileio64.elf \
                $(BUILD)/user64/uecho64.elf $(BUILD)/user64/ucat64.elf \
                $(BUILD)/user64/heap64.elf $(BUILD)/user64/fpu64test.elf \
@@ -2260,6 +2261,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    spawn64=$(BUILD)/user64/spawn64.elf \
 	    sigtest64=$(BUILD)/user64/sigtest64.elf \
 	    spin64=$(BUILD)/user64/spin64.elf \
+	    hog=$(BUILD)/user64/hog.elf \
 	    ush64=$(BUILD)/user64/ush64.elf \
 	    fileio64=$(BUILD)/user64/fileio64.elf \
 	    uecho64=$(BUILD)/user64/uecho64.elf \

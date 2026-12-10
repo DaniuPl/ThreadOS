@@ -138,6 +138,10 @@ struct task64 {
        is to be protected like any other. */
     int nolock;
     int idle_for_core;
+    /* Timer ticks it was found running on (how much of the processor
+       it has had), and bytes through its sockets: what Monitor shows */
+    uint64_t cpu_ticks;
+    uint64_t net_bytes;
     char name[NAME_MAX];
     /* Threads of one program form a group named after its first task.
        tgid == id is that first task: the one its parent waits for. */
@@ -240,7 +244,11 @@ static int table_new(struct task64 *t)
 struct core {
     struct task64 *running;
     struct task64 *idle;
-    char pad[CACHELINE - 2 * sizeof(struct task64 *)];
+    /* Timer ticks this core has taken, and in how many of them it had
+       something other than its idle thread to run: written by this
+       core alone, so they share its line */
+    uint64_t ticks, busy;
+    char pad[CACHELINE - 2 * sizeof(struct task64 *) - 2 * sizeof(uint64_t)];
 } __attribute__((aligned(CACHELINE)));
 static struct core cores[SMP_CORES];
 
@@ -908,6 +916,42 @@ static void switch_to(int new_state)
 void schedule(void)
 {
     switch_to(-1);
+}
+
+/* Only the core itself writes its counters and charges its running
+   thread, from its own timer interrupt - no lock. Charging the thread
+   found at the tick is sampling, not a stopwatch: over a second's
+   hundred ticks it comes to what each had. */
+void scheduler_tick(void)
+{
+    if (!scheduler_up)
+        return;
+    int me = smp_core();
+    if (me < 0 || me >= SMP_CORES)
+        return;
+    struct core *c = &cores[me];
+    c->ticks++;
+    struct task64 *t = c->running;
+    if (t && t->idle_for_core < 0) {
+        c->busy++;
+        t->cpu_ticks++;
+    }
+}
+
+void task64_core_ticks(int core, uint64_t *ticks, uint64_t *busy)
+{
+    if (core < 0 || core >= SMP_CORES) {
+        *ticks = *busy = 0;
+        return;
+    }
+    *ticks = cores[core].ticks;
+    *busy = cores[core].busy;
+}
+
+void task64_net_bytes(int64_t n)
+{
+    if (n > 0)
+        current->net_bytes += (uint64_t)n;
 }
 
 /* --- A secondary core joins the scheduler -----------------------------
@@ -2172,6 +2216,52 @@ int task64_ps(int index, struct psinfo64 *out)
         t = t->next;
     } while (t != current);
     spin_unlock_irq(&lock, flags);
+    return found ? 0 : -1;
+}
+
+/* A row of Monitor's list: task_ps's and what it has used. The pages
+   are counted on the first thread of a program only - its threads
+   share them, and counting them on every thread would count them as
+   often. */
+int task64_stat(int index, struct procstat64 *out)
+{
+    if (index < 0 || !out)
+        return -1;
+
+    uint64_t space = 0;
+    int found = 0;
+    irqflags_t flags = spin_lock_irq(&lock);
+    struct task64 *t = current;
+    int i = 0;
+    do {
+        if (i == index) {
+            out->pid = t->id;
+            out->tgid = t->tgid;
+            out->parent = t->parent;
+            out->state = (int)t->state;
+            out->ring3 = t->space ? 1 : 0;
+            out->core_idle = t->idle_for_core >= 0;
+            for (int k = 0; k < PS_NAME_MAX64 - 1; k++) {
+                out->name[k] = t->name[k];
+                if (!t->name[k])
+                    break;
+            }
+            out->name[PS_NAME_MAX64 - 1] = '\0';
+            out->cpu_ticks = t->cpu_ticks;
+            out->net_bytes = t->net_bytes;
+            if (t->tgid == t->id)
+                space = t->space;
+            found = 1;
+            break;
+        }
+        i++;
+        t = t->next;
+    } while (t != current);
+    spin_unlock_irq(&lock, flags);
+    /* The walk happens outside the list's lock, which keeps interrupts
+       off; the big lock the caller holds keeps the space from being
+       freed under it, as every space is freed under it */
+    out->mem_bytes = space ? paging64_space_bytes(space) : 0;
     return found ? 0 : -1;
 }
 

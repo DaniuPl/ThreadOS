@@ -33,6 +33,10 @@ int blk_use(int i);                  /* 0 = done, -1 = there is no such one */
 /* Name of the driver behind the disk in use, and behind any of them */
 const char *blk_name(void);
 const char *blk_name_of(int i);
+/* The disk in use's kind in a word: "NVMe", "SATA", "ATA", "USB" */
+const char *blk_short_name(void);
+/* Bytes read from and written to the disks since start */
+void blk_bytes(uint64_t *read, uint64_t *written);
 
 /* Whether a disk is on the old IDE bus: that driver speaks to fixed
    ports, never to a device it found, so this is how the Device Manager

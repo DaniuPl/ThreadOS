@@ -737,6 +737,37 @@ void paging64_free_space(uint64_t space)
     pmm_free_frame((uint32_t)space);
 }
 
+/* How much memory a program holds: the pages present in its space -
+   its own, the ones it shares with a parent until either writes, and
+   those of files it has mapped, as a resident size counts them. The
+   ones swapped out to disk are not in memory and are not counted. */
+uint64_t paging64_space_bytes(uint64_t space)
+{
+    if (!space || space == (uint64_t)(uintptr_t)pml4)
+        return 0;
+    uint64_t *top = (uint64_t *)(uintptr_t)space;
+    uint64_t pages = 0;
+    for (int k = 0; k < USER_PDS; k++) {
+        uint64_t base;
+        uint64_t *pd = user_pd(top, k, &base);
+        if (!pd)
+            continue;
+        for (int i = 0; i < 512; i++) {
+            if (!(pd[i] & PTE_PRESENT))
+                continue;
+            if (pd[i] & PTE_HUGE) {
+                pages += 512;
+                continue;
+            }
+            uint64_t *pt = table_at(pd[i]);
+            for (int j = 0; j < 512; j++)
+                if ((pt[j] & PTE_PRESENT) && (pt[j] & PG_USER))
+                    pages++;
+        }
+    }
+    return pages * 4096;
+}
+
 /* --- Swapping pages to disk -------------------------------------------
  *
  * The entry of a page evicted to disk: without the present bit, with a

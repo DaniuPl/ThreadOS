@@ -11955,3 +11955,33 @@ works and is checked by `make test`.
       lines; 'spin' is on the list as running after ten seconds, and
       Ctrl+C makes the list say stopped and the note on the shuttle say
       "spin stopped". The classic terminal's groups pass unchanged.
+- [x] **Monitor, drawn in Weave; the kernel's figures behind it**
+      (user/gmon.c, kernel64/task64.c, kernel64/syscall64.c)
+      Monitor is drawn as MonitorW.dc.html has it when the style is
+      Weave: Programs, Cores, Disks and Network as a segmented control;
+      four cards - the cores busy, the memory used, the disk's and the
+      network's bytes a second - each with a line of the last minute;
+      and under them the running programs with their CPU, memory,
+      network and threads, the busiest first, with End it. The classic
+      gauge stays in the other styles. The figures did not exist, so the
+      kernel now keeps them: the timer tick (scheduler_tick, on the PIT
+      for core 0 and the APIC timer for the others) counts each core's
+      ticks and busy ticks and the running thread's own; the socket
+      calls add what they move to the thread that moved it; blk.c counts
+      the sectors read and written and net.c the bytes received and
+      sent. SYS_PROCSTAT hands a program one task's row (its name,
+      process, state, ticks, network bytes and, for the leader, the
+      bytes its space has in pages, counted by walking it), and
+      SYS_MACHSTAT the cores' counters, the disk's and the card's, the
+      memory and what the disk and card are. Monitor samples once a
+      second and makes rates of the differences; a program's CPU is its
+      threads' ticks over all the cores' ticks in that second.
+      user64/hog is a program for the test: it touches the MiB it is
+      given and spins.
+      t_monweave: with two cores and hog holding 48 MiB, Monitor opens
+      in Weave at the design's size; hog heads the list with 30..55 %
+      (one core of two), 48 MiB and one thread; the Cores card says at
+      least what hog takes; the Disk card names the AHCI disk (SATA) and
+      the Network card QEMU's RTL8139; End it on hog's row makes the
+      kernel say hog was killed and the row go; and Cores lists Core 0
+      and Core 1 and nothing more.

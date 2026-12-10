@@ -45,6 +45,9 @@ uint16_t net_udp_port(int sock);
 /* How many datagrams wait in a socket's queue; -1 = not ours */
 int net_udp_pending(int sock, int owner);
 
+/* Bytes of the frames received and sent since start */
+void net_bytes(uint64_t *rx, uint64_t *tx);
+
 int net_udp_send(int sock, int owner, uint32_t ip, uint16_t port,
                  const void *data, uint16_t len);
 

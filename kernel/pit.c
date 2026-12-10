@@ -51,7 +51,9 @@ static void pit_irq(struct regs *r)
     if (ticks % frequency == 0)
         draw_uptime(ticks / frequency);
 
-    /* Preemption: on every tick give the CPU to the next thread */
+    /* Preemption: on every tick give the CPU to the next thread - the
+       one leaving it is charged for the tick first */
+    scheduler_tick();
     schedule();
 }
 

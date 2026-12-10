@@ -128,6 +128,9 @@ uint32_t paging64_cow_splits(void);
 uint64_t paging64_current_space(void);
 void paging64_switch(uint64_t space);
 void paging64_free_space(uint64_t space);
+/* The bytes of the pages present in a program's space (its resident
+   size); the caller holds the big lock, which spaces are freed under */
+uint64_t paging64_space_bytes(uint64_t space);
 
 /* Adds to the mapping an area lying outside memory (device
    registers). 0 = done. */

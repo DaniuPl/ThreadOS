@@ -27,6 +27,11 @@ void task_core_enter(int nr);
 /* Picks the next thread and switches context. Call with IF=0. */
 void schedule(void);
 
+/* A timer tick on this core: the thread it found running is charged
+   for it, and the core counts it as busy unless that was its idle
+   thread. Called from the timer interrupt, before schedule(). */
+void scheduler_tick(void);
+
 void task_sleep(uint32_t ms);       /* put the current thread to sleep */
 int  task_kill(int pid);            /* kill a process (0/-1) */
 int  task_killed(void);             /* is the current task due to die */

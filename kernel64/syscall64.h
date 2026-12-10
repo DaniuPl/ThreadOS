@@ -239,6 +239,23 @@
    the bytes in use and the bytes in all -> 0, or -1 (Files' status
    line) */
 #define SYS64_FS_USAGE 135
+/* Monitor's figures. PROCSTAT: a1 = index in the task list, a2 =
+   &struct procstat64 (kernel64/task64.h) -> 0, or -1 past the end.
+   MACHSTAT: a1 = &struct machstat64 below -> 0. */
+#define SYS64_PROCSTAT 136
+#define SYS64_MACHSTAT 137
+#define MACHSTAT_CORES 8
+struct machstat64 {
+    uint32_t cores;              /* how many are running */
+    uint32_t hz;                 /* timer ticks a second, on each */
+    uint64_t ticks[MACHSTAT_CORES];  /* each core's ticks since start */
+    uint64_t busy[MACHSTAT_CORES];   /* ... and those it had work in */
+    uint64_t disk_read, disk_written;  /* bytes, since start */
+    uint64_t net_rx, net_tx;           /* bytes of frames */
+    uint32_t ram_kib, used_kib;
+    char disk[16];               /* the disk in use's kind: "NVMe" */
+    char net[24];                /* the network card's */
+};
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

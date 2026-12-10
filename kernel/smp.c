@@ -240,8 +240,10 @@ void smp_timer_tick(void)
     /* The acknowledgement goes BEFORE switching tasks: schedule may not
        come back here for a long while, and the local APIC has nothing
        to wait for. The timer handler on the boot core does the same. */
-    if (task_scheduler_ready())
+    if (task_scheduler_ready()) {
+        scheduler_tick();
         schedule();
+    }
 }
 
 /* A wake-up for all the other cores.

@@ -106,6 +106,10 @@
 #define SYS64_VOLUME 134
 /* a1 = &uint64_t[2]: the system's file system, bytes used and in all */
 #define SYS64_FS_USAGE 135
+/* Monitor's figures: a task's row with what it has used, and the
+   machine's (struct procstat, struct machstat below) */
+#define SYS64_PROCSTAT 136
+#define SYS64_MACHSTAT 137
 #define SYS64_UI_LOOK  69
 #define SYS64_NOTIFY   70
 #define SYS64_BG_PREVIEW 71
@@ -1080,6 +1084,48 @@ static inline int vol_list(struct vol_info *out, int max)
 static inline int sys_fs_usage(uint64_t out[2])
 {
     return (int)syscall64(SYS64_FS_USAGE, (int64_t)(uintptr_t)out, 0);
+}
+
+/* A task and what it has used - the layout of struct procstat64 in
+   kernel64/task64.h. cpu_ticks: timer ticks it was found running on,
+   'hz' of struct machstat a second on each core; mem_bytes: its
+   program's pages, on the program's first thread only (0 on the
+   others); net_bytes: through its sockets. */
+struct procstat {
+    int pid;
+    int tgid;                    /* the program it is a thread of */
+    int parent;
+    int state;
+    int ring3;
+    int core_idle;               /* a core's idle thread */
+    char name[PS_NAME_MAX];
+    uint64_t cpu_ticks;
+    uint64_t mem_bytes;
+    uint64_t net_bytes;
+};
+
+static inline int sys_procstat(int index, struct procstat *out)
+{
+    return (int)syscall64(SYS64_PROCSTAT, index, (int64_t)(uintptr_t)out);
+}
+
+/* The machine's - kernel64/syscall64.h's struct machstat64 */
+#define MACHSTAT_CORES 8
+struct machstat {
+    uint32_t cores;
+    uint32_t hz;
+    uint64_t ticks[MACHSTAT_CORES];
+    uint64_t busy[MACHSTAT_CORES];
+    uint64_t disk_read, disk_written;
+    uint64_t net_rx, net_tx;
+    uint32_t ram_kib, used_kib;
+    char disk[16];
+    char net[24];
+};
+
+static inline int sys_machstat(struct machstat *out)
+{
+    return (int)syscall64(SYS64_MACHSTAT, (int64_t)(uintptr_t)out, 0);
 }
 
 static inline int vol_mount(int disk, uint32_t lba)

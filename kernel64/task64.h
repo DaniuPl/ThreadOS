@@ -298,4 +298,27 @@ struct psinfo64 {
 };
 int task64_ps(int index, struct psinfo64 *out);
 
+/* What Monitor shows of a task: SYS64_PROCSTAT's row, as struct
+   procstat in user64/usys64.h has it. cpu_ticks are timer ticks (100
+   a second on each core) it was found running on; mem_bytes the pages
+   of its address space, on a program's first thread only; net_bytes
+   what went through its sockets. */
+struct procstat64 {
+    int pid;
+    int tgid;
+    int parent;
+    int state;
+    int ring3;
+    int core_idle;               /* a core's idle thread */
+    char name[PS_NAME_MAX64];
+    uint64_t cpu_ticks;
+    uint64_t mem_bytes;
+    uint64_t net_bytes;
+};
+int task64_stat(int index, struct procstat64 *out);
+/* A core's timer ticks, and those it had work in */
+void task64_core_ticks(int core, uint64_t *ticks, uint64_t *busy);
+/* Bytes through a socket, charged to the calling thread */
+void task64_net_bytes(int64_t n);
+
 #endif
