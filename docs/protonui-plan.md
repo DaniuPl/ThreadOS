@@ -286,5 +286,12 @@ makes it - because it is ProtonUI v2's own catalogue.
   card cannot say which program is reading or writing (blocks are not
   counted per program), and the Network card names the card, not the
   Wi-Fi network.
+- **Calendar in Weave: done** (journal: "Calendar, drawn in Weave").
+  user/gcal.c on ~/.calendar.ics (iCalendar): the week by the hour, Day
+  and Month, the small month, calendars shown or hidden, events made,
+  moved, retitled and deleted. Not like the design yet: no repeating
+  events (RRULE is kept but only the first is drawn), times in another
+  zone (TZID, UTC) are taken as the clock's own, and there is no
+  dragging of a block - it is moved with the keys.
 
 **In all: about 13 to 15 working days** for stages 1-7.

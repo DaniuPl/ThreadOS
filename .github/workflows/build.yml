@@ -89,8 +89,9 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           # FreeType and fontTools are what the TrueType test compares
           # the kernel's glyphs with; h2 is the HTTP/2 server t_soup
-          # stands up for libsoup
-          python3 -m pip install --user freetype-py fonttools h2
+          # stands up for libsoup; icalendar reads the file t_calweave's
+          # calendar wrote
+          python3 -m pip install --user freetype-py fonttools h2 icalendar
 
       - name: Build everything the tests boot
         run: |

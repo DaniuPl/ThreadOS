@@ -11985,3 +11985,38 @@ works and is checked by `make test`.
       the Network card QEMU's RTL8139; End it on hog's row makes the
       kernel say hog was killed and the row go; and Cores lists Core 0
       and Core 1 and nothing more.
+- [x] **Calendar, drawn in Weave, on an iCalendar file** (user/gcal.c)
+      Calendar is drawn as Calendar.dc.html has it when the style is
+      Weave: New event, the month small at the side with the week
+      shown on it, the calendars to show or hide; the week by the hour
+      with each event a block in its calendar's dye, the all-day ones
+      in the days' heads, and now as a line in the accent across today;
+      Day and Month as well, and Today. The events had nowhere to live,
+      so they live in ~/.calendar.ics, an iCalendar file (RFC 5545):
+      what another calendar exports can be read and what this one
+      writes can be read elsewhere. Lines are unfolded and folded again
+      at 75 octets, texts unescaped and escaped, an end given by DTEND
+      or DURATION, a day by VALUE=DATE; CATEGORIES is the calendar, and
+      the lines of an event that are not drawn - a place, an alarm, a
+      description - are kept and written back as they were, as are the
+      calendar's own (X-WR-CALNAME, time zones). A file holding more
+      than the program keeps is shown and not written. A click on an
+      empty hour makes an event there; an event clicked opens beside
+      it, its title typed in place, its calendar chosen, Delete and
+      Done; Up and Down move it by half an hour (with Shift, its end),
+      Left and Right by a day. The classic calendar stays in the other
+      styles.
+      t_calweave: a file written as another program would write one
+      (CRLF, a folded title with an escaped comma, DURATION, a DATE, an
+      alarm) on an ext2 disk; at the fixed clock (13 June 2030, 12:34)
+      Calendar shows "10 - 16 June", each event's title read inside the
+      block its day and hours put it in, the DURATION's end, the folded
+      title whole, the all-day one on Sunday, and now across Thursday;
+      Work hidden takes its events away and back; a click at 15:10
+      on Wednesday and "Dentist" make an event at 15:00; Gym is moved
+      to 9:30; Tea with Ania is deleted; Month, Right, Home and Day show
+      what they should. The file read off the disk image afterwards is
+      parsed by the icalendar library: the events left, their times,
+      the new one's UID and DTSTAMP, the kept LOCATION and alarm,
+      X-WR-CALNAME, and lines of CRLF no longer than 75 octets. CI
+      installs icalendar for it.

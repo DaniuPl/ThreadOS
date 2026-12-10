@@ -688,6 +688,15 @@ static const struct translation translations[] = {
     { "'hardware' in the terminal lists every USB device.", "Polecenie 'hardware' w terminalu wypisuje urządzenia USB." },
     { "Searching for devices nearby...", "Szukanie urządzeń w pobliżu..." },
     { "No devices found yet.", "Nie znaleziono jeszcze urządzeń." },
+    { "New event", "Nowe wydarzenie" },
+    { "Today", "Dziś" },
+    { "Day", "Dzień" },
+    { "Week", "Tydzień" },
+    { "Month", "Miesiąc" },
+    { "Calendars", "Kalendarze" },
+    { "Title", "Tytuł" },
+    { "all day", "cały dzień" },
+    { "more", "więcej" },
 };
 
 static volatile int polish;
