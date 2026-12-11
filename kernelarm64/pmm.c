@@ -36,6 +36,7 @@ static uint16_t refs[MAX_FRAMES];
 static uint64_t base;                    /* the first page's address */
 static uint32_t frames, used, hint;
 static uint32_t holes;                   /* pages that are not RAM */
+static uint64_t span;                    /* pages from base to the top */
 static uint32_t ram_kib;
 static struct spinlock lock = SPINLOCK_FREE;
 
@@ -61,6 +62,7 @@ void pmm_init_range(uint64_t ram_base, uint64_t ram_size, uint64_t first_free)
 {
     ram_kib = (uint32_t)(ram_size / 1024);
     base = ram_base;
+    span = ram_size / PAGE_SIZE;
     uint64_t top = ram_base + ram_size;
     if (top > 0x100000000ULL)
         top = 0x100000000ULL;
@@ -93,9 +95,11 @@ void pmm_hole(uint64_t start, uint64_t size)
         holes++;
         kib += PAGE_SIZE / 1024;
     }
-    /* Above the pages counted here (4 GiB), by its size */
-    if (end > frames)
-        kib += (end - (first > frames ? first : frames)) * (PAGE_SIZE / 1024);
+    /* Above the pages counted here (4 GiB) but below the top, by its
+       size; a region outside the memory entirely takes nothing from it */
+    uint64_t lo = first > frames ? first : frames, hi = end < span ? end : span;
+    if (hi > lo)
+        kib += (hi - lo) * (PAGE_SIZE / 1024);
     ram_kib = kib < ram_kib ? ram_kib - (uint32_t)kib : 0;
 }
 

@@ -1,4 +1,4 @@
-/* The PL011 UART at 0x09000000
+/* Where printk goes: a log in memory, a PL011 UART, a screen
  *
  * On x86 the serial port is reached through I/O ports; ARM has no such
  * thing, and a device is a range of addresses like any other memory.
@@ -7,9 +7,13 @@
  * to do this - the baud rate is a fiction on a virtual wire - and real
  * boards leave the console UART set up by their firmware.
  *
- * The address is virt's, written here rather than read from the device
- * tree, because this is what has to work before anything else does -
- * including reading the device tree.
+ * But which UART, and where, only the device tree says, and the kernel
+ * prints before it has read the tree. A phone has no PL011 at all: at
+ * virt's address 0x09000000 there is whatever the SoC put there, and a
+ * loop waiting on its "flag register" may never end. So everything
+ * said goes first into a log in memory, and a UART (uart_attach) or a
+ * screen (console_attach) is given the log so far when the tree names
+ * one, then each character as it comes.
  */
 
 #include <stdarg.h>
@@ -17,29 +21,61 @@
 #include "uart.h"
 #include "../kernel/include/spinlock.h"
 
-#define UART_BASE 0x09000000UL
 #define UART_DR   0x00
 #define UART_FR   0x18
 #define FR_TXFF   (1u << 5)
 
+static uint64_t uart_base;
+static void (*screen)(char);
+
+/* The first 64 KiB said - more than a boot says before the tree is
+   read, by far - kept for whatever is attached later */
+#define LOG_SIZE (64 * 1024)
+static char said[LOG_SIZE];
+static uint32_t log_len;
+
 static inline uint32_t reg_read(unsigned off)
 {
-    return *(volatile uint32_t *)(UART_BASE + off);
+    return *(volatile uint32_t *)(uintptr_t)(uart_base + off);
 }
 
 static inline void reg_write(unsigned off, uint32_t v)
 {
-    *(volatile uint32_t *)(UART_BASE + off) = v;
+    *(volatile uint32_t *)(uintptr_t)(uart_base + off) = v;
+}
+
+static void wire_putc(char c)
+{
+    /* A terminal reading this wants a carriage return as well */
+    if (c == '\n')
+        wire_putc('\r');
+    while (reg_read(UART_FR) & FR_TXFF)
+        ;
+    reg_write(UART_DR, (uint8_t)c);
 }
 
 void uart_putc(char c)
 {
-    /* A terminal reading this wants a carriage return as well */
-    if (c == '\n')
-        uart_putc('\r');
-    while (reg_read(UART_FR) & FR_TXFF)
-        ;
-    reg_write(UART_DR, (uint8_t)c);
+    if (log_len < LOG_SIZE)
+        said[log_len++] = c;
+    if (uart_base)
+        wire_putc(c);
+    if (screen)
+        screen(c);
+}
+
+void uart_attach(uint64_t base)
+{
+    uart_base = base;
+    for (uint32_t i = 0; i < log_len; i++)
+        wire_putc(said[i]);
+}
+
+void console_attach(void (*putc)(char))
+{
+    for (uint32_t i = 0; i < log_len; i++)
+        putc(said[i]);
+    screen = putc;
 }
 
 void uart_puts(const char *s)
@@ -135,8 +171,8 @@ void printk(const char *fmt, ...)
         spin_unlock_irq(&print_lock, flags);
 }
 
-/* printk goes to the serial port alone on this kernel: there is no
-   console on the screen for the loading screen to turn off */
+/* The screen printk may write on is the bootloader's, which no loading
+   screen is ever drawn over: there is nothing here to turn off */
 void printk_screen_output(int enabled)
 {
     (void)enabled;

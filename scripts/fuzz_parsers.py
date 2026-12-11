@@ -1559,7 +1559,8 @@ def build_fdt(workdir):
 
 def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
              bootargs=None, psci="hvc", initrd=None, mem_ranges=None,
-             memreserve=(), resmem=None, resmem_cells=None):
+             memreserve=(), resmem=None, resmem_cells=None,
+             uart_status=None, screens=(), chosen_cells=None):
     """A flattened device tree laid out the way QEMU's virt machine lays
     out its own: a UART, an interrupt controller (with a child node of
     its own), a memory node, the cores under /cpus next to a cpu-map
@@ -1568,8 +1569,11 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     adds more: mem_ranges=[(base, size), ...] in one node in place of
     mem_mib's, the header's /memreserve/ pairs, and /reserved-memory
     with resmem=[(name, [(base, size), ...], {"no-map": b"", ...})] -
-    in cells of its own if resmem_cells=(address, size). Written from
-    the specification (v17), not by the code under test."""
+    in cells of its own if resmem_cells=(address, size). Its UART may
+    carry a status (uart_status); screens=[(parent, base, size, props)]
+    are simple-framebuffer nodes at the root ("/") or under /chosen,
+    which takes cells of its own with chosen_cells=(address, size).
+    Written from the specification (v17), not by the code under test."""
     strings, names = bytearray(), {}
     st = bytearray()
 
@@ -1600,6 +1604,20 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
                          size & 0xFFFFFFFF)
         return cells(base >> 32, base & 0xFFFFFFFF, size)
 
+    def screen(base, size, props, ac, sc):
+        # "_cells" writes its reg in other cells than its parent's
+        ac, sc = props.get("_cells", (ac, sc))
+        begin("framebuffer@%x" % base)
+        prop("compatible", b"simple-framebuffer\0")
+        prop("reg", (cells(base >> 32, base & 0xFFFFFFFF) if ac == 2
+                     else cells(base)) +
+             (cells(size >> 32, size & 0xFFFFFFFF) if sc == 2
+              else cells(size)))
+        for k, v in props.items():
+            if k != "_cells":
+                prop(k, cells(v) if isinstance(v, int) else v)
+        end()
+
     def memory(base, size):
         begin("memory@%x" % base)
         prop("reg", reg(base, size))
@@ -1613,7 +1631,12 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     begin("pl011@9000000")
     prop("reg", reg(0x09000000, 0x1000))
     prop("compatible", b"arm,pl011\0arm,primecell\0")
+    if uart_status is not None:
+        prop("status", uart_status)
     end()
+    for parent, base, size, props in screens:
+        if parent == "/":
+            screen(base, size, props, 2, size_cells)
     begin("intc@8000000")
     if gic == 2:
         # The name it is known by is not the first in the list
@@ -1689,6 +1712,18 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
         prop("linux,initrd-start", word(start))
         prop("linux,initrd-end", word(stop))
     prop("stdout-path", b"/pl011@9000000\0")
+    # Where /chosen gives no cells of its own, its children take the
+    # root's: Linux looks up the tree for them (of_n_addr_cells), and
+    # phones' trees are made for Linux, not the specification's two
+    # and one
+    ac, sc = chosen_cells or (2, size_cells)
+    if chosen_cells:
+        prop("#address-cells", cells(ac))
+        prop("#size-cells", cells(sc))
+        prop("ranges", b"")
+    for parent, base, size, props in screens:
+        if parent == "/chosen":
+            screen(base, size, props, ac, sc)
     end()
     end()
     st.extend(struct.pack(">I", 9))
@@ -1706,22 +1741,31 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
 _GIC2 = " gic=v2 dist=0x8000000 cpu=0x8010000"
 # virt's 256 MiB, nothing kept back
 _R256 = " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"
+# Every tree but the cut-short one and the screens' has virt's serial
+# port, and none a screen left lit
+_UART = " uart=0x9000000 fb=-"
+_NO_UART = " uart=- fb=-"
+
+
+def _fb(w, h, stride, fmt):
+    return {"width": w, "height": h, "stride": stride,
+            "format": fmt.encode() + b"\0"}
 FDT_TREES = [
     ("256 MiB and two cores", make_fdt(256, 2),
      "r=0 mem=256 MiB base=0x40000000 cpus=2" + _GIC2 +
      " args=- psci=hvc ids=0,1 initrd=-"
-     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-" + _UART),
     ("a gigabyte, four cores, smc and a command line",
      make_fdt(1024, 4, bootargs="selftest=brk quiet", psci="smc"),
      "r=0 mem=1024 MiB base=0x40000000 cpus=4" + _GIC2 +
      " args=selftest=brk quiet psci=smc ids=0,1,2,3 initrd=-"
-     " ranges=0x40000000+0x40000000 top=0x80000000 resv=-"),
+     " ranges=0x40000000+0x40000000 top=0x80000000 resv=-" + _UART),
     # More cores than are kept: all counted, the first eight's MPIDRs
     # kept, and nothing written past them
     ("nine cores", make_fdt(256, 9),
      "r=0 mem=256 MiB base=0x40000000 cpus=9" + _GIC2 +
      " args=- psci=hvc ids=0,1,2,3,4,5,6,7 initrd=-"
-     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-" + _UART),
     # One-cell sizes, and memory in two places, the second above 4 GiB
     ("two memory ranges, one-cell sizes, no PSCI",
      make_fdt(512, 1, size_cells=1, more_memory=(0x100000000, 2048 << 20),
@@ -1729,16 +1773,16 @@ FDT_TREES = [
      "r=0 mem=2560 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=- ids=0 initrd=-"
      " ranges=0x40000000+0x20000000,0x100000000+0x80000000 "
-     "top=0x180000000 resv=-"),
+     "top=0x180000000 resv=-" + _UART),
     # The redistributors are its second range, where a v2 has its CPU
     # interface
     ("a GICv3", make_fdt(256, 1, gic=3),
      "r=0 mem=256 MiB base=0x40000000 cpus=1 gic=v3 dist=0x8000000 "
      "cpu=0x80a0000 args=- psci=hvc ids=0 initrd=-"
-     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-" + _UART),
     ("a tree cut short", make_fdt(256, 2)[:-40],
      "r=-1 mem=0 MiB base=0x0 cpus=0 gic=v0 dist=0x0 cpu=0x0 args=- "
-     "psci=- ids= initrd=- ranges=- top=0x0 resv=-"),
+     "psci=- ids= initrd=- ranges=- top=0x0 resv=-" + _NO_UART),
     # Where the ramdisk is: one cell each, as QEMU writes it, and two,
     # as U-Boot and a phone's bootloader do - above 4 GiB, where the
     # high word must not be lost
@@ -1746,14 +1790,14 @@ FDT_TREES = [
      initrd=(0x48000000, 0x481E8F35, 1)),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=0x48000000-0x481e8f35"
-     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-" + _UART),
     ("a ramdisk in two-cell numbers, above 4 GiB", make_fdt(
      512, 1, more_memory=(0x880000000, 4096 << 20),
      initrd=(0x8A0001234, 0x8A0400000, 2)),
      "r=0 mem=4608 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=0x8a0001234-0x8a0400000"
      " ranges=0x40000000+0x20000000,0x880000000+0x100000000 "
-     "top=0x980000000 resv=-"),
+     "top=0x980000000 resv=-" + _UART),
     # A phone's memory, the way a Qualcomm bootloader leaves it: RAM in
     # ranges with holes, the header's /memreserve/, and /reserved-memory
     # - kept back and mapped, kept back and never mapped (no-map, after
@@ -1780,13 +1824,13 @@ FDT_TREES = [
      " args=- psci=hvc ids=0 initrd=- ranges=0x80000000+0x3a00000,"
      "0x8b000000+0x5000000,0xa0000000+0x60000000 top=0x100000000 "
      "resv=0x9ff00000+0x100000,0x80000000+0x600000!,0xe1000000+0x2300000,"
-     "0x8b000000+0x1e00000!,0x8d000000+0x100000!,0x91000000+0x1000"),
+     "0x8b000000+0x1e00000!,0x8d000000+0x100000!,0x91000000+0x1000" + _UART),
     ("reserved memory in one-cell numbers", make_fdt(
         256, 1, resmem_cells=(1, 1),
         resmem=[("fb@48000000", [(0x48000000, 0x400000)], {"no-map": b""})]),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=-" + _R256.replace("resv=-",
-     "resv=0x48000000+0x400000!")),
+     "resv=0x48000000+0x400000!") + _UART),
     # A region whose size runs past the end of the address space keeps
     # everything from its start up, not nothing
     ("a region past the end of the address space", make_fdt(
@@ -1795,7 +1839,7 @@ FDT_TREES = [
                  {"no-map": b""})]),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=-" + _R256.replace("resv=-",
-     "resv=0xffffffffffff0000+0x10000,0x4f000000+0xffffffffb1000000!")),
+     "resv=0xffffffffffff0000+0x10000,0x4f000000+0xffffffffb1000000!") + _UART),
     # More than the kernel keeps: the rest counted, never dropped quietly
     ("seventy regions kept back", make_fdt(
         256, 1, resmem=[("r@%x" % (0x48000000 + i * 0x10000),
@@ -1804,7 +1848,42 @@ FDT_TREES = [
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=-" + _R256.replace("resv=-", "resv=" +
      ",".join("0x%x+0x1000" % (0x48000000 + i * 0x10000)
-              for i in range(64))) + " lost=6"),
+              for i in range(64))) + " lost=6" + _UART),
+    # A phone's: its serial port disabled, its screen under /chosen in
+    # /chosen's own cells (two and two), 1080x2400 at 0x9c000000
+    ("a phone's screen under /chosen", make_fdt(
+        256, 1, uart_status=b"disabled\0", chosen_cells=(2, 2),
+        screens=[("/chosen", 0x9c000000, 1080 * 2400 * 4,
+                  _fb(1080, 2400, 4320, "a8r8g8b8"))]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256 +
+     " uart=- fb=1080x2400@0x9c000000+0x9e3400,4320,1"),
+    # Screens that do not add up, before one that does: disabled, a
+    # format it cannot draw, rows past the memory, rows narrower than
+    # the pixels, memory past the end of the address space; the one
+    # under /chosen in the root's cells (two and two)
+    ("screens that do not add up", make_fdt(
+        256, 1, uart_status=b"okay\0", screens=[
+            ("/", 0x50000000, 0x1000, dict(_fb(32, 32, 128, "a8r8g8b8"),
+                                           status=b"disabled\0")),
+            ("/", 0x50100000, 0x1000, _fb(32, 32, 128, "x2r10g10b10")),
+            ("/", 0x50200000, 0x1000, _fb(32, 33, 128, "a8r8g8b8")),
+            ("/", 0x50300000, 0x1000, _fb(32, 32, 127, "a8r8g8b8")),
+            ("/", 0xFFFFFFFFFFFFF000, 0x2000, _fb(32, 32, 128, "a8r8g8b8")),
+            ("/chosen", 0x50400000, 0x96000, _fb(640, 480, 1280, "r5g6b5")),
+        ]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256 +
+     " uart=0x9000000 fb=640x480@0x50400000+0x96000,1280,4"),
+    # /chosen in cells of two and one, its screen's reg written in two
+    # and two: read as /chosen says, the screen is no size at all - and
+    # is not to be taken when /chosen ends, read in the root's cells
+    ("a screen not in /chosen's cells", make_fdt(
+        256, 1, chosen_cells=(2, 1),
+        screens=[("/chosen", 0x50400000, 0x96000,
+                  dict(_fb(640, 480, 1280, "r5g6b5"), _cells=(2, 2)))]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256 + _UART),
 ]
 
 

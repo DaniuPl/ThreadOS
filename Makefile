@@ -2629,7 +2629,7 @@ CFLAGSARM := --target=aarch64-none-elf -std=gnu11 -ffreestanding \
 SHAREDARM := gfx ttf uitext fonts mark aurora initrd locale bootsplash ipc \
              net tcp dhcp random
 OBJSARM   := $(BUILD)/arm64/boot.o $(BUILD)/arm64/kmain.o \
-             $(BUILD)/arm64/uart.o $(BUILD)/arm64/fdt.o \
+             $(BUILD)/arm64/uart.o $(BUILD)/arm64/fdt.o $(BUILD)/arm64/fbcon.o \
              $(BUILD)/arm64/string.o $(BUILD)/arm64/vectors.o \
              $(BUILD)/arm64/exceptions.o $(BUILD)/arm64/mmu.o \
              $(BUILD)/arm64/gic.o $(BUILD)/arm64/timer.o \

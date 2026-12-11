@@ -12676,3 +12676,66 @@ works and is checked by `make test`.
       a modem in two ranges, a disabled and a size-only region), one in
       one-cell numbers, and seventy regions, of which 64 are kept and
       6 are counted as lost.
+
+- [x] **The log on the screen a bootloader left lit**
+      The fifth step towards a phone. A phone has no serial port to
+      read, and the ARM64 kernel wrote its log to QEMU virt's PL011 at
+      0x09000000 whatever the machine. On a phone that address is some
+      other device or nothing, and a write there can hang it before it
+      says a word. So kernelarm64/uart.c now keeps everything printk
+      says in a 64 KiB log in memory, and writes it to a serial port
+      only once one is attached. kmain attaches the PL011 only where the
+      device tree names an okay arm,pl011 (fdt.c, as fi.uart), or
+      virt's when there is no tree at all or it does not parse, which
+      is the only time a log would otherwise be lost. What it has
+      instead is the panel still showing the framebuffer the
+      bootloader's logo was drawn in. fdt.c reads a simple-framebuffer
+      node at the root or under /chosen (in /chosen's own cells, where
+      phones put it), with its width, height, stride and format
+      (a8r8g8b8, x8r8g8b8, a8b8g8r8, x8b8g8r8, r8g8b8, r5g6b5), and
+      takes it only when its rows fit in its reg. Where a bootloader
+      describes none, fb=0xADDR,WxH on the command line gives one
+      (a8r8g8b8). kmain makes that memory one more no-map region, so
+      the tables leave it out and the page allocator never hands it
+      out, and mmu.c then maps it Normal Non-cacheable (a new MAIR
+      entry), so that what is written reaches the memory the display
+      reads with no cache to clean. A screen over the kernel, its tree
+      or its ramdisk is not used, and the kernel says why. The new
+      kernelarm64/fbcon.c draws the kernel's 8x8 font with each dot
+      w/360 pixels square (one to four), which gives about 45 columns
+      on a phone, legible on a photograph of the screen. It clears the
+      logo first, wraps at the last column, and moves the screen up by
+      half its rows at a time, because uncached memory is slow to move.
+      console_attach replays the log, so the screen shows the boot from
+      its first line. t_arm64fbcon builds QEMU's own tree back with dtc.
+      The phone's tree has no PL011 and a 720x1280 a8r8g8b8 screen
+      under /chosen, inside a no-map splash region, with a pattern (the
+      logo) loaded there before the kernel starts. QEMU's serial file
+      stays empty. The screen, read through QMP with ptest's
+      font8x8(), shows the log from its first line to "ready" in 45 x 80
+      characters, every pixel the ink or black in 2x2 dots, and the
+      pages are the RAM less the splash region, the screen in it not
+      counted twice. Three smaller screens keep the PL011: 360x240
+      r5g6b5, and 120x64 in r8g8b8 and x8b8g8r8, each with rows wider
+      than its pixels. Each holds exactly the serial port's text as the
+      test's own model of the console wraps and moves it (up to 22 times
+      on the smallest), in that format's exact ink bytes, with the
+      bytes past each row untouched. fb= on the command line gives the
+      console and takes its 900 pages out of the RAM. A disabled node
+      is not used, and neither is a screen given over the kernel.
+      Against the old kernel (PL011 always, no screen) 16 assertions
+      fail. One that hands the screen's pages out and moves up a row at
+      a time fails the page count and every smaller screen. One that
+      leaves the logo fails the phone's screen. The device tree fuzzer
+      prints the serial port and the screen it finds for each tree, and
+      has three new trees. One is a phone's, with its PL011 disabled
+      and a screen in /chosen's own cells. One has five screens that do
+      not add up (disabled, a format it cannot draw, rows past the
+      memory, rows narrower than the pixels, memory past the end of the
+      address space) before one under /chosen that does. The third is
+      a screen whose reg is not in /chosen's cells. Each check, removed
+      from fdt.c, fails one of them. Writing them found a bug: a screen
+      under /chosen rejected at its own end was judged again at
+      /chosen's end, in the root's cells, and taken. Each screen is now
+      judged once. Like Linux (of_n_addr_cells), /chosen with no cells
+      of its own takes the root's, not the specification's two and one.

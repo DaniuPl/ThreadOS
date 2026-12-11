@@ -39,6 +39,7 @@
 #include "arm64.h"
 #include "uart.h"
 #include "fdt.h"
+#include "fbcon.h"
 #include "thread.h"
 #include "fwcfg.h"
 #include "video64.h"
@@ -73,6 +74,10 @@ extern int64_t kernel_moved;
 /* Where QEMU's virt machine puts the device tree for a kernel that is
    not Linux: the very start of RAM */
 #define VIRT_RAM_START 0x40000000UL
+/* virt's serial port: written to only when there is no tree to say
+   where one is - with nothing more to be learnt, it is the last chance
+   of being heard */
+#define VIRT_UART 0x09000000UL
 /* The most of it that is read: the gap the linker script leaves below
    the kernel. QEMU's tree is a megabyte at most. */
 #define FDT_ROOM 0x200000u
@@ -393,28 +398,66 @@ static void selftest_abort(void)
     printk("Read address 0x10 without a fault (0x%x)\n", v);
 }
 
-/* The hexadecimal number after a word of the command line that starts
-   with 'key', or 0 */
+/* A number at p, hexadecimal after "0x" and decimal otherwise; *end
+   is left after it */
+static uint64_t number_at(const char *p, const char **end)
+{
+    uint64_t v = 0;
+    int hex = p[0] == '0' && p[1] == 'x';
+    for (p += hex ? 2 : 0;; p++) {
+        int d = *p >= '0' && *p <= '9'           ? *p - '0'
+              : hex && *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : -1;
+        if (d < 0)
+            break;
+        v = v * (hex ? 16 : 10) + (uint64_t)d;
+    }
+    if (end)
+        *end = p;
+    return v;
+}
+
+/* The hexadecimal number a word "key0x..." gives, or 0 */
 static uint64_t word_hex(const char *line, const char *key)
 {
-    size_t n = strlen(key);
-    for (const char *p = line; p && *p;) {
-        while (*p == ' ')
-            p++;
-        if (memcmp(p, key, n) == 0 && p[n] == '0' && p[n + 1] == 'x') {
-            uint64_t v = 0;
-            for (p += n + 2;; p++) {
-                int d = *p >= '0' && *p <= '9' ? *p - '0'
-                      : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : -1;
-                if (d < 0)
-                    return v;
-                v = v << 4 | (uint64_t)d;
-            }
-        }
-        while (*p && *p != ' ')
-            p++;
-    }
-    return 0;
+    char v[24];
+    if (!word_value(line, key, v, sizeof(v)) || v[0] != '0' || v[1] != 'x')
+        return 0;
+    return number_at(v, 0);
+}
+
+/* fb=0xADDRESS,WIDTHxHEIGHT: a screen the bootloader left lit that its
+   device tree does not name - as a phone's does not: its bootloader
+   draws its logo and the kernel is expected to bring its own display
+   driver. a8r8g8b8, four bytes a pixel and no gap between rows, is what
+   Qualcomm's bootloaders leave. */
+static void fb_from_args(struct fdt_info *fi)
+{
+    char v[48];
+    const char *p = v;
+    if (!word_value(fi->bootargs, "fb=", v, sizeof(v)) || v[0] != '0' ||
+        v[1] != 'x')
+        return;
+    uint64_t at = number_at(p, &p);
+    if (*p++ != ',')
+        return;
+    uint64_t w = number_at(p, &p);
+    if (*p++ != 'x')
+        return;
+    uint64_t h = number_at(p, &p);
+    if (*p || !at || !w || !h || w > 16384 || h > 16384)
+        return;
+    fi->fb_base = at;
+    fi->fb_w = (uint32_t)w;
+    fi->fb_h = (uint32_t)h;
+    fi->fb_stride = (uint32_t)w * 4;
+    fi->fb_size = (uint64_t)fi->fb_stride * h;
+    fi->fb_format = FB_XRGB8888;
+}
+
+/* Whether [a, a+n) and [b, b+m) share a byte */
+static int overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m)
+{
+    return n && m && a < b + m && b < a + n;
 }
 
 /* peek=0x...: one read of that address, once the tables are the
@@ -589,6 +632,7 @@ void kmain(uint64_t x0)
         where = "the start of RAM";
     }
     if (!dtb) {
+        uart_attach(VIRT_UART);
         printk("No device tree - nothing more can be known about this "
                "machine.\n");
         arm64_halt();
@@ -598,9 +642,14 @@ void kmain(uint64_t x0)
 
     static struct fdt_info fi;
     if (fdt_scan(dtb, FDT_ROOM, &fi) < 0) {
+        uart_attach(VIRT_UART);
         printk("The device tree does not add up - stopping here.\n");
         arm64_halt();
     }
+    /* A serial port only where the tree says there is one - and in the
+       first gigabyte, which mmu.c maps as devices */
+    if (fi.uart && fi.uart < (1UL << 30))
+        uart_attach(fi.uart);
     if (fi.mem_n > 1)
         printk("Memory: %lu MiB at 0x%lx, in %d ranges up to 0x%lx\n",
                fi.mem_total >> 20, fi.mem_base, fi.mem_n, fi.mem_top);
@@ -628,6 +677,37 @@ void kmain(uint64_t x0)
         arm64_halt();
     }
     uint64_t kernel_end = (uint64_t)(uintptr_t)__kernel_end;
+
+    /* The screen the bootloader left lit, if any: the tree's, or the
+       command line's. Its memory is the display's, not the kernel's: a
+       no-map region, so that mmu_build leaves it out and the page
+       allocator never hands it out, and then mapped not cached. Not
+       over the kernel, its tree or its ramdisk, which have to stay
+       mapped as they are. */
+    if (!fi.fb_format)
+        fb_from_args(&fi);
+    int fbscreen = 0;
+    if (fi.fb_format) {
+        const char *why = 0;
+        if (overlap(fi.fb_base, fi.fb_size, at, kernel_end - at) ||
+            overlap(fi.fb_base, fi.fb_size, (uint64_t)(uintptr_t)dtb,
+                    fdt_size(dtb)) ||
+            overlap(fi.fb_base, fi.fb_size, fi.initrd_start,
+                    fi.initrd_end - fi.initrd_start))
+            why = "it lies over the kernel, its tree or its ramdisk";
+        else if (fi.resv_n == FDT_MAX_RESERVED)
+            why = "no room left to keep it back";
+        if (why) {
+            printk("Console: the screen at 0x%lx is not used - %s\n",
+                   fi.fb_base, why);
+        } else {
+            fi.resv_start[fi.resv_n] = fi.fb_base;
+            fi.resv_size[fi.resv_n] = fi.fb_size;
+            fi.resv_nomap[fi.resv_n] = 1;
+            fi.resv_n++;
+            fbscreen = 1;
+        }
+    }
     if (!mmu_ram_mapped(&fi, at, kernel_end - at) ||
         !mmu_ram_mapped(&fi, (uint64_t)(uintptr_t)dtb, fdt_size(dtb))) {
         printk("The kernel or its device tree lies outside the RAM the tree "
@@ -640,9 +720,20 @@ void kmain(uint64_t x0)
                built == -2 ? "too many holes in it" : "not where it maps RAM");
         arm64_halt();
     }
+    if (fbscreen && mmu_map_nc(fi.fb_base, fi.fb_size) < 0) {
+        printk("Console: the screen at 0x%lx cannot be mapped\n", fi.fb_base);
+        fbscreen = 0;
+    }
     mmu_forget(at, (uint64_t)(uintptr_t)__kernel_end);
     mmu_switch_on();
     uart_lock_output();
+    if (fbscreen && fbcon_init(fi.fb_base, fi.fb_w, fi.fb_h, fi.fb_stride,
+                             fi.fb_format) == 0) {
+        console_attach(fbcon_putc);
+        printk("Console: on the bootloader's screen, %ux%u %s at 0x%lx, "
+               "%u x %u characters\n", fi.fb_w, fi.fb_h, fbcon_format(),
+               fi.fb_base, fbcon_cols(), fbcon_rows());
+    }
     uint64_t sctlr = read_sysreg(sctlr_el1);
     printk("MMU on: RAM cached, devices not, address 0 unmapped "
            "(SCTLR M%u C%u I%u)\n", (uint32_t)(sctlr & 1),

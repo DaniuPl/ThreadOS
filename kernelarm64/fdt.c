@@ -78,7 +78,33 @@ static int list_has(const uint8_t *val, uint32_t len, const char *want)
 }
 
 /* The other devices this kernel looks for in the tree */
-enum { DEV_OTHER, DEV_FWCFG, DEV_PL031, DEV_VIRTIO };
+enum { DEV_OTHER, DEV_FWCFG, DEV_PL031, DEV_VIRTIO, DEV_PL011 };
+
+/* A "status" value that leaves the node in use: "okay", or the older
+   "ok"; anything else ("disabled", "fail") takes it out */
+static int status_okay(const uint8_t *val, uint32_t len)
+{
+    return (len == 3 && memcmp(val, "ok", 3) == 0) ||
+           (len >= 5 && memcmp(val, "okay", 5) == 0);
+}
+
+/* A simple-framebuffer's "format", as FB_*, and its bytes per pixel */
+static int fb_format(const uint8_t *val, uint32_t len, uint32_t *bpp)
+{
+    static const struct { const char *name; int fmt; uint32_t bpp; } f[] = {
+        { "a8r8g8b8", FB_XRGB8888, 4 }, { "x8r8g8b8", FB_XRGB8888, 4 },
+        { "a8b8g8r8", FB_XBGR8888, 4 }, { "x8b8g8r8", FB_XBGR8888, 4 },
+        { "r8g8b8", FB_RGB888, 3 },     { "r5g6b5", FB_RGB565, 2 },
+    };
+    if (!len || val[len - 1])
+        return 0;
+    for (unsigned i = 0; i < sizeof(f) / sizeof(f[0]); i++)
+        if (strcmp((const char *)val, f[i].name) == 0) {
+            *bpp = f[i].bpp;
+            return f[i].fmt;
+        }
+    return 0;
+}
 
 /* Which GIC a 'compatible' names: 2, 3, or 0 for something else */
 static int gic_kind(const uint8_t *val, uint32_t len)
@@ -128,6 +154,10 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
     out->psci = 0;
     out->fwcfg = 0;
     out->rtc = 0;
+    out->uart = 0;
+    out->fb_base = out->fb_size = 0;
+    out->fb_w = out->fb_h = out->fb_stride = 0;
+    out->fb_format = 0;
     out->virtio_n = 0;
     for (int i = 0; i < 8; i++)
         out->cpu_id[i] = 0;
@@ -173,8 +203,16 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
     uint32_t rm_acells = 2, rm_scells = 1;
     const uint8_t *rm_reg = 0;
     uint32_t rm_reg_len = 0;
-    /* ... and what else it is, by its 'compatible', and its interrupt */
-    int kind = DEV_OTHER;
+    /* ... and what else it is, by its 'compatible', and its interrupt,
+       and whether its status takes it out */
+    int kind = DEV_OTHER, dev_off = 0;
+    /* A screen the bootloader left lit: a simple-framebuffer node at
+       depth 2, or under /chosen at depth 3, read in /chosen's cells */
+    uint32_t chosen_acells = 2, chosen_scells = 1;
+    const uint8_t *fbn_reg = 0;
+    uint32_t fbn_reg_len = 0, fbn_w = 0, fbn_h = 0, fbn_stride = 0;
+    uint32_t fbn_bpp = 0;
+    int fbn_simple = 0, fbn_off = 0, fbn_fmt = 0;
     const uint8_t *irq = 0;
     uint32_t irq_len = 0;
     const uint8_t *reg = 0;
@@ -206,8 +244,11 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 in_resmem = n == 15 && starts_with(name, "reserved-memory");
                 rm_acells = addr_cells;
                 rm_scells = size_cells;
+                chosen_acells = addr_cells;
+                chosen_scells = size_cells;
                 gic = 0;
                 kind = DEV_OTHER;
+                dev_off = 0;
                 irq = 0;
                 irq_len = 0;
                 reg = 0;
@@ -218,6 +259,11 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 rm_reg = 0;
                 rm_reg_len = 0;
                 rm_nomap = rm_off = 0;
+            }
+            if (depth == 2 || (depth == 3 && in_chosen)) {
+                fbn_reg = 0;
+                fbn_reg_len = fbn_w = fbn_h = fbn_stride = fbn_bpp = 0;
+                fbn_simple = fbn_off = fbn_fmt = 0;
             }
         } else if (tok == FDT_END_NODE) {
             if (depth == 2 && in_memory && reg) {
@@ -267,16 +313,46 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                         out->gic_cpu = cells_value(reg + pair, addr_cells);
                 }
             }
+            /* The first screen the bootloader left lit that this kernel
+               can draw on: its memory must hold every row */
+            if ((depth == 2 || (depth == 3 && in_chosen)) && fbn_simple &&
+                !fbn_off && fbn_fmt && fbn_reg && !out->fb_format) {
+                uint32_t ac = depth == 2 ? addr_cells : chosen_acells;
+                uint32_t sc = depth == 2 ? size_cells : chosen_scells;
+                if (ac >= 1 && ac <= 2 && sc <= 2 &&
+                    fbn_reg_len >= 4 * (ac + sc)) {
+                    uint64_t at = cells_value(fbn_reg, ac);
+                    uint64_t size = cells_value(fbn_reg + 4 * ac, sc);
+                    if (fbn_w && fbn_h &&
+                        fbn_stride >= (uint64_t)fbn_w * fbn_bpp &&
+                        (uint64_t)fbn_stride * fbn_h <= size &&
+                        at + size > at) {
+                        out->fb_base = at;
+                        out->fb_size = size;
+                        out->fb_w = fbn_w;
+                        out->fb_h = fbn_h;
+                        out->fb_stride = fbn_stride;
+                        out->fb_format = fbn_fmt;
+                    }
+                }
+            }
+            /* Judged once, at its own end: a screen under /chosen that
+               does not fit /chosen's cells must not be taken again at
+               /chosen's end, read in the root's */
+            if (depth == 2 || (depth == 3 && in_chosen))
+                fbn_simple = 0;
             /* The devices this kernel has drivers for, by their first
                range - and a virtio transport's interrupt: a shared
                peripheral one (type 0) is the GIC's number plus 32 */
-            if (depth == 2 && kind != DEV_OTHER && reg &&
+            if (depth == 2 && kind != DEV_OTHER && !dev_off && reg &&
                 reg_len >= 4 * addr_cells) {
                 uint64_t at = cells_value(reg, addr_cells);
                 if (kind == DEV_FWCFG && !out->fwcfg)
                     out->fwcfg = at;
                 else if (kind == DEV_PL031 && !out->rtc)
                     out->rtc = at;
+                else if (kind == DEV_PL011 && !out->uart)
+                    out->uart = at;
                 else if (kind == DEV_VIRTIO && out->virtio_n < FDT_MAX_VIRTIO &&
                          irq && irq_len >= 12) {
                     out->virtio_base[out->virtio_n] = at;
@@ -309,6 +385,26 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 k++;
             if (k == size_strings)
                 return -1;
+            /* What makes a screen of a node, taken whatever else the
+               node turns out to be: the chain below keeps a value for
+               one purpose each */
+            if (depth == 2 || (depth == 3 && in_chosen)) {
+                if (strcmp(pname, "compatible") == 0)
+                    fbn_simple = list_has(val, len, "simple-framebuffer");
+                else if (strcmp(pname, "reg") == 0) {
+                    fbn_reg = val;
+                    fbn_reg_len = len;
+                } else if (strcmp(pname, "status") == 0)
+                    fbn_off = !status_okay(val, len);
+                else if (len == 4 && strcmp(pname, "width") == 0)
+                    fbn_w = be32(val);
+                else if (len == 4 && strcmp(pname, "height") == 0)
+                    fbn_h = be32(val);
+                else if (len == 4 && strcmp(pname, "stride") == 0)
+                    fbn_stride = be32(val);
+                else if (strcmp(pname, "format") == 0)
+                    fbn_fmt = fb_format(val, len, &fbn_bpp);
+            }
             if (depth == 1 && len == 4 && strcmp(pname, "#address-cells") == 0)
                 addr_cells = be32(val);
             else if (depth == 1 && len == 4 &&
@@ -325,6 +421,7 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 kind = list_has(val, len, "qemu,fw-cfg-mmio") ? DEV_FWCFG
                        : list_has(val, len, "arm,pl031")      ? DEV_PL031
                        : list_has(val, len, "virtio,mmio")    ? DEV_VIRTIO
+                       : list_has(val, len, "arm,pl011")      ? DEV_PL011
                                                               : DEV_OTHER;
             } else if (depth == 2 && strcmp(pname, "interrupts") == 0) {
                 irq = val;
@@ -345,9 +442,16 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
             /* Linux passes over a region whose status is not "okay" */
             else if (depth == 3 && in_resmem &&
                      strcmp(pname, "status") == 0)
-                rm_off = !(len >= 3 && memcmp(val, "ok", 2) == 0 &&
-                           (val[2] == 0 || (len >= 5 &&
-                            memcmp(val, "okay", 5) == 0)));
+                rm_off = !status_okay(val, len);
+            /* ... and over a device whose status is not */
+            else if (depth == 2 && strcmp(pname, "status") == 0)
+                dev_off = !status_okay(val, len);
+            else if (depth == 2 && in_chosen && len == 4 &&
+                     strcmp(pname, "#address-cells") == 0)
+                chosen_acells = be32(val);
+            else if (depth == 2 && in_chosen && len == 4 &&
+                     strcmp(pname, "#size-cells") == 0)
+                chosen_scells = be32(val);
             else if (depth == 2 && in_chosen &&
                      strcmp(pname, "bootargs") == 0 && len > 0 &&
                      val[len - 1] == 0)

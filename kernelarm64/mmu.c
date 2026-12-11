@@ -48,7 +48,9 @@ static int l2_used, l3_used;
 /* MAIR_EL1 holds eight memory kinds; a descriptor names one by index */
 #define ATTR_DEVICE 0               /* Device-nGnRE */
 #define ATTR_NORMAL 1               /* Normal, write-back, read/write-allocate */
-#define MAIR_VALUE  (0x04UL << (8 * ATTR_DEVICE) | 0xFFUL << (8 * ATTR_NORMAL))
+#define ATTR_NC     2               /* Normal, not cached: a screen's memory */
+#define MAIR_VALUE  (0x04UL << (8 * ATTR_DEVICE) | 0xFFUL << (8 * ATTR_NORMAL) | \
+                     0x44UL << (8 * ATTR_NC))
 
 #define DESC_BLOCK  0x1UL
 #define DESC_TABLE  0x3UL
@@ -125,6 +127,62 @@ int mmu_ram_mapped(const struct fdt_info *fi, uint64_t a, uint64_t len)
     uint64_t lo = a & ~(PAGE4K - 1);
     uint64_t hi = (a + len + PAGE4K - 1) & ~(PAGE4K - 1);
     return len && hi > lo && ram_kind(fi, lo, hi - lo) == MAP_ALL;
+}
+
+/* A level 2 or 3 table under this entry, made from the pools if the
+   entry is empty; 0 when the pools are spent, or the entry is a block */
+static uint64_t *table_under(uint64_t *entry, int level)
+{
+    if ((*entry & 3) == DESC_TABLE)
+        return (uint64_t *)(uintptr_t)(*entry & 0x0000FFFFFFFFF000UL);
+    if (*entry)
+        return 0;
+    uint64_t *t;
+    if (level == 2) {
+        if (l2_used == L2_POOL)
+            return 0;
+        t = l2_pool[l2_used++];
+    } else {
+        if (l3_used == L3_POOL)
+            return 0;
+        t = l3_pool[l3_used++];
+    }
+    for (unsigned i = 0; i < ENTRIES; i++)
+        t[i] = 0;
+    *entry = (uint64_t)(uintptr_t)t | DESC_TABLE;
+    return t;
+}
+
+/* The screen a bootloader left lit, mapped not cached: what is written
+   reaches the memory the display reads, with no cache to clean. It
+   has to be memory mmu_build left out (kmain makes it a no-map region
+   first), or it would be mapped twice with two kinds - which the
+   architecture leaves unpredictable. Above the first gigabyte only.
+   Called once, before the MMU is on. */
+int mmu_map_nc(uint64_t base, uint64_t size)
+{
+    uint64_t at = base & ~(PAGE4K - 1);
+    uint64_t end = (base + size + PAGE4K - 1) & ~(PAGE4K - 1);
+    if (!size || at < GIB || end <= at || end > (uint64_t)USER_L1_FIRST * GIB)
+        return -1;
+    uint64_t kind = ATTRIDX(ATTR_NC) | SH_INNER | AF | PXN | UXN;
+    while (at < end) {
+        uint64_t *l2 = table_under(&l1[at / GIB], 2);
+        if (!l2)
+            return -2;
+        uint64_t *e2 = &l2[(at / MIB2) % ENTRIES];
+        if (!(at & (MIB2 - 1)) && end - at >= MIB2 && !*e2) {
+            *e2 = at | kind | DESC_BLOCK;
+            at += MIB2;
+            continue;
+        }
+        uint64_t *l3 = table_under(e2, 3);
+        if (!l3)
+            return -2;
+        l3[(at / PAGE4K) % ENTRIES] = at | kind | DESC_PAGE;
+        at += PAGE4K;
+    }
+    return 0;
 }
 
 /* Built once, by the first core; every core then walks the same tables */

@@ -78,6 +78,17 @@ int main(int argc, char **argv)
     printf("%s", fi.resv_n ? "" : "-");
     if (fi.resv_lost)
         printf(" lost=%d", fi.resv_lost);
+    /* The serial port, and the screen the bootloader left lit */
+    if (fi.uart)
+        printf(" uart=0x%llx", (unsigned long long)fi.uart);
+    else
+        printf(" uart=-");
+    if (fi.fb_format)
+        printf(" fb=%ux%u@0x%llx+0x%llx,%u,%d", fi.fb_w, fi.fb_h,
+               (unsigned long long)fi.fb_base,
+               (unsigned long long)fi.fb_size, fi.fb_stride, fi.fb_format);
+    else
+        printf(" fb=-");
     printf("\n");
     free(tree);
     return 0;

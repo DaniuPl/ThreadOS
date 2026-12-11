@@ -65,6 +65,7 @@ void exceptions_init(void);
 struct fdt_info;
 int mmu_build(const struct fdt_info *fi);
 int mmu_ram_mapped(const struct fdt_info *fi, uint64_t a, uint64_t len);
+int mmu_map_nc(uint64_t base, uint64_t size);
 void mmu_forget(uint64_t start, uint64_t end);
 void mmu_switch_on(void);
 

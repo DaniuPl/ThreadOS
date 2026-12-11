@@ -51,10 +51,27 @@ struct fdt_info {
     uint64_t initrd_start, initrd_end;
     uint64_t fwcfg;          /* QEMU's fw_cfg (qemu,fw-cfg-mmio), or 0 */
     uint64_t rtc;            /* a PL031 real-time clock (arm,pl031), or 0 */
+    uint64_t uart;           /* a PL011 serial port (arm,pl011), or 0 */
+    /* A screen the bootloader left lit (simple-framebuffer, as a child
+       of the root or of /chosen): where its memory is, how large, the
+       bytes from one row to the next, and its pixels' layout - FB_*,
+       0 when there is none this kernel can draw on */
+    uint64_t fb_base, fb_size;
+    uint32_t fb_w, fb_h, fb_stride;
+    int fb_format;
     int virtio_n;            /* virtio-mmio transports (virtio,mmio) */
     uint64_t virtio_base[FDT_MAX_VIRTIO];
     uint32_t virtio_irq[FDT_MAX_VIRTIO];  /* the GIC's number for each */
 };
+
+/* The pixel layouts of simple-framebuffer's "format" this kernel draws:
+   a8r8g8b8 and x8r8g8b8; a8b8g8r8 and x8b8g8r8; r8g8b8; r5g6b5 - named
+   from the most significant bit down, so blue is the first byte of a
+   little-endian a8r8g8b8 pixel */
+#define FB_XRGB8888 1
+#define FB_XBGR8888 2
+#define FB_RGB888   3
+#define FB_RGB565   4
 
 /* Whether a valid tree header is at this address */
 int fdt_valid(const void *blob);
