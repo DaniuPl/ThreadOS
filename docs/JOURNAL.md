@@ -12780,3 +12780,58 @@ works and is checked by `make test`.
       Qualcomm phone's in four cells on a GICv3 (19), and timers that
       name none (one disabled, one whose third interrupt is an SPI).
       Each check, removed from fdt.c, fails one of them.
+
+- [x] **Devices under a bus, through its windows**
+      The seventh step towards a phone. kernelarm64/fdt.c looked for
+      devices only among the root's children, which is where QEMU's
+      virt machine puts them. A phone's tree does not: Qualcomm's puts
+      the interrupt controller, the serial port and nearly everything
+      else under /soc@0, a simple-bus, and other SoCs nest a bus
+      inside that one. On a phone the kernel would have found no GIC,
+      so no timer, and no serial port. A node is now a device wherever
+      its address reaches the CPU's: a child of the root, or of a node
+      that reaches it and has 'ranges' in cells the kernel can hold
+      (one or two). This is Linux's of_translate_address: a node with
+      no 'ranges' keeps its children's addresses to itself, as /cpus
+      keeps the cores' MPIDRs, and a PCI bridge's three cells are not
+      followed. Every 'reg' is read in its parent's cells, inherited
+      down the tree where a node gives none (of_n_addr_cells, as for
+      /chosen in the fifth step). Each address goes through every
+      ancestor's windows to the root. An empty 'ranges' is the same
+      addresses. An address in none of a bus's windows, or one that
+      would wrap past the top, is not taken. Neither is a GIC whose
+      CPU interface or redistributor cannot be reached, even if its
+      distributor can. A node's properties come before its children
+      in the format, so a node is judged when its first child begins
+      or it ends. Otherwise a reachable child of its own (the v2m frame
+      or ITS of QEMU's GIC, which has 'ranges') would take its place
+      first. The timer, the GIC's #interrupt-cells and every device
+      kind (fw-cfg, PL031, virtio-mmio, PL011) go through the same
+      path. t_arm64soc compiles QEMU's own trees back with dtc and
+      moves nodes under buses. With GICv2, the controller and the
+      serial port sit under a bus of one cell whose 0 is the CPU's
+      0x8000000: the log arrives on the serial port, the controller is
+      found at 0x8000000/0x8010000, a hundred ticks take a second and
+      the other core wakes. With GICv3 it uses Qualcomm's soc@0 (two
+      cells, the CPU's addresses as they are) with the serial port in
+      it and, inside it, a bus of one cell holding the controller.
+      Under a bus with no 'ranges', or a window over the distributor
+      alone, the kernel says it has no interrupt controller and goes
+      on to the end without threads. The kernel before this change
+      finds nothing in the first two trees, not even the serial port
+      to say so on (8 failures). One that does not translate fails 9,
+      one that takes no 'ranges' as the same addresses fails 2, and
+      one that leaves the CPU interface untranslated fails 8. The
+      device tree fuzzer has four new trees. One is a phone's devices
+      under soc@0 and a bus inside it: a GICv3 with #interrupt-cells
+      4, a window and an ITS child, and the timer read in its four
+      cells (19). One has devices out of the CPU's reach, each before
+      one it can reach: a bus without 'ranges', a PCI bridge, a window
+      that wraps, and one that ends before its device. Another is a
+      bus with no cells of its own. Each of twelve checks, removed from
+      fdt.c, fails at least one tree. The fuzzer's own corrupted trees
+      found one more: an END_NODE with no node open closed "the node
+      held" at depth 0, and judging it read the cells of a node above
+      the root, off the stack (AddressSanitizer). A node is now judged
+      at its end only if one is held; the last new tree is that one
+      end too many, which the earlier version fails.

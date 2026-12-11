@@ -57,6 +57,7 @@ Image, run where a bootloader puts it), `arm64bootimg` (the boot image
 `arm64memmap` (a phone's memory ranges and reserved regions),
 `arm64fbcon` (the log on the screen a bootloader left lit),
 `arm64timer` (the timer's interrupt as the device tree gives it),
+`arm64soc` (devices under a bus, through its `ranges`),
 `arm64core`, `arm64threads`,
 `arm64mobile`, `arm64user`, `arm64libc`, `arm64net`, `arm64win`,
 `arm64rand`, `arm64libs`, `arm64soup`, `arm64apps`, `arm64sound`,

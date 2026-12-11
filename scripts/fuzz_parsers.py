@@ -1561,7 +1561,7 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
              bootargs=None, psci="hvc", initrd=None, mem_ranges=None,
              memreserve=(), resmem=None, resmem_cells=None,
              uart_status=None, screens=(), chosen_cells=None, timers=(),
-             gic_icells=None):
+             gic_icells=None, uart=True, extra=None):
     """A flattened device tree laid out the way QEMU's virt machine lays
     out its own: a UART, an interrupt controller (with a child node of
     its own), a memory node, the cores under /cpus next to a cpu-map
@@ -1577,6 +1577,9 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     timers=[(props, [specifier, ...])] are arm,armv8-timer nodes, each
     specifier a tuple of cells - as many as the interrupt controller's
     #interrupt-cells, which gic_icells writes into its node.
+    extra(begin, prop, end, cells) writes nodes of its own first under
+    the root - buses, with devices in them - and gic=0 and uart=False
+    leave out the root's own controller and serial port.
     Written from the specification (v17), not by the code under test."""
     strings, names = bytearray(), {}
     st = bytearray()
@@ -1632,12 +1635,15 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     prop("#address-cells", cells(2))
     prop("#size-cells", cells(size_cells))
     prop("compatible", b"linux,dummy-virt\0")
-    begin("pl011@9000000")
-    prop("reg", reg(0x09000000, 0x1000))
-    prop("compatible", b"arm,pl011\0arm,primecell\0")
-    if uart_status is not None:
-        prop("status", uart_status)
-    end()
+    if extra:
+        extra(begin, prop, end, cells)
+    if uart:
+        begin("pl011@9000000")
+        prop("reg", reg(0x09000000, 0x1000))
+        prop("compatible", b"arm,pl011\0arm,primecell\0")
+        if uart_status is not None:
+            prop("status", uart_status)
+        end()
     for parent, base, size, props in screens:
         if parent == "/":
             screen(base, size, props, 2, size_cells)
@@ -1648,8 +1654,9 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
             prop(k, v)
         prop("interrupts", b"".join(cells(*s) for s in specs))
         end()
-    begin("intc@8000000")
-    if gic_icells is not None:
+    if gic:
+        begin("intc@8000000")
+    if gic and gic_icells is not None:
         prop("#interrupt-cells", cells(gic_icells))
     if gic == 2:
         # The name it is known by is not the first in the list
@@ -1659,10 +1666,11 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
         prop("compatible", b"arm,gic-v2m-frame\0")
         prop("reg", reg(0x08020000, 0x1000))
         end()
-    else:
+    elif gic:
         prop("compatible", b"arm,gic-v3\0")
         prop("reg", reg(0x08000000, 0x10000) + reg(0x080A0000, 0xF60000))
-    end()
+    if gic:
+        end()
     if mem_ranges:
         begin("memory@%x" % mem_ranges[0][0])
         prop("reg", b"".join(reg(b, n) for b, n in mem_ranges))
@@ -1922,6 +1930,139 @@ FDT_TREES = [
                                      (1, 0, 4)]),
         ({}, [(1, 1, 4), (1, 2, 4), (0, 5, 4), (1, 0, 4)]),
         ({}, [(1, 13, 4), (1, 14, 4), (1, 11, 4), (1, 10, 4)])]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256 + _UART),
+]
+
+
+def _phone_soc(begin, prop, end, cells):
+    """A phone's devices as Qualcomm lays them out: soc@0, a bus of two
+    cells whose window is the CPU's addresses as they are, with the
+    serial port in it - and in it a bus of one cell whose 0 is the CPU's
+    0x8000000, with the interrupt controller, which has a window and a
+    child (its ITS) of its own after its properties"""
+    def bus(name, n, ranges):
+        begin(name)
+        prop("compatible", b"simple-bus\0")
+        prop("#address-cells", cells(n))
+        prop("#size-cells", cells(n))
+        prop("ranges", ranges)
+    bus("soc@0", 2, cells(0, 0, 0, 0, 0x10, 0))
+    begin("serial@9000000")
+    prop("compatible", b"arm,pl011\0arm,primecell\0")
+    prop("reg", cells(0, 0x9000000, 0, 0x1000))
+    end()
+    bus("bus@8000000", 1, cells(0, 0, 0x8000000, 0x1000000))
+    begin("interrupt-controller@0")
+    prop("compatible", b"arm,gic-v3\0")
+    prop("#interrupt-cells", cells(4))
+    prop("#address-cells", cells(1))
+    prop("#size-cells", cells(1))
+    prop("ranges", b"")
+    prop("reg", cells(0, 0x10000, 0xA0000, 0xF60000))
+    begin("msi-controller@80000")
+    prop("compatible", b"arm,gic-v3-its\0")
+    prop("reg", cells(0x80000, 0x20000))
+    end()
+    end()
+    end()
+    end()
+
+
+def _out_of_reach(begin, prop, end, cells):
+    """Devices the CPU cannot reach, each before one it can: a bus
+    with no 'ranges' (an interrupt controller at 0x2c000000), a PCI
+    bridge in three cells, a window that runs past the end of the
+    address space, and one that ends before its device (serial ports
+    that would be read as 0x1000 and 0x9001000)"""
+    begin("soc")
+    prop("compatible", b"simple-bus\0")
+    prop("#address-cells", cells(1))
+    prop("#size-cells", cells(1))
+    begin("interrupt-controller@2c000000")
+    prop("compatible", b"arm,gic-400\0")
+    prop("reg", cells(0x2C000000, 0x1000, 0x2C010000, 0x1000))
+    end()
+    end()
+    begin("pcie@10000000")
+    prop("compatible", b"pci-host-ecam-generic\0")
+    prop("#address-cells", cells(3))
+    prop("#size-cells", cells(2))
+    prop("ranges", cells(0x2000000, 0, 0x10000000, 0, 0x10000000,
+                         0, 0x2EFF0000))
+    begin("serial@0")
+    prop("compatible", b"arm,pl011\0arm,primecell\0")
+    prop("reg", cells(0x2000000, 0, 0x10000000, 0, 0x1000))
+    end()
+    end()
+    for name, window, at in (("bus@0", (0, 0xFFFFFFFF, 0xFFFFF000, 0x10000),
+                              0x2000),
+                             ("bus@1", (0, 0, 0x9000000, 0x1000), 0x1000)):
+        begin(name)
+        prop("compatible", b"simple-bus\0")
+        prop("#address-cells", cells(1))
+        prop("#size-cells", cells(1))
+        prop("ranges", cells(*window))
+        begin("serial@%x" % at)
+        prop("compatible", b"arm,pl011\0arm,primecell\0")
+        prop("reg", cells(at, 0x1000))
+        end()
+        end()
+
+
+def _cellless_bus(begin, prop, end, cells):
+    """A bus that gives no cells of its own, only a window of the same
+    addresses: its children's 'reg' is in the root's two and two, as
+    Linux looks up the tree for them (of_n_addr_cells) - read in the
+    specification's two and one, the CPU interface is not where it is"""
+    begin("bus")
+    prop("compatible", b"simple-bus\0")
+    prop("ranges", b"")
+    begin("interrupt-controller@8000000")
+    prop("compatible", b"arm,cortex-a15-gic\0")
+    prop("reg", cells(0, 0x8000000, 0, 0x10000, 0, 0x8010000, 0, 0x10000))
+    end()
+    end()
+
+
+def _one_end_too_many(tree):
+    """The tree with one more END_NODE after the root's: a node closed
+    that was never opened, which closes nothing (the fuzzer's find - a
+    device judged at depth 0 read the cells of a node above the root)"""
+    off_struct, off_strings = struct.unpack(">II", tree[8:16])
+    size_struct = struct.unpack(">I", tree[36:40])[0]
+    end = off_struct + size_struct - 4
+    assert tree[end:end + 4] == struct.pack(">I", 9)
+    st = tree[:end] + struct.pack(">I", 2) + tree[end:off_strings]
+    head = bytearray(st[:40])
+    struct.pack_into(">I", head, 4, len(tree) + 4)
+    struct.pack_into(">I", head, 12, off_strings + 4)
+    struct.pack_into(">I", head, 36, size_struct + 4)
+    return bytes(head) + st[40:] + tree[off_strings:]
+
+
+FDT_TREES += [
+    ("one end too many", _one_end_too_many(make_fdt(256, 2)),
+     "r=0 mem=256 MiB base=0x40000000 cpus=2" + _GIC2 +
+     " args=- psci=hvc ids=0,1 initrd=-"
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-" + _UART),
+    ("a bus with no cells of its own", make_fdt(
+        256, 1, gic=0, extra=_cellless_bus),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256 + _UART),
+    # A phone's: the interrupt controller two buses down, its
+    # specifiers in four cells, which the timer at the root is read in
+    ("a phone's devices under soc@0 and a bus inside it", make_fdt(
+        256, 1, gic=0, uart=False, extra=_phone_soc, timers=[({}, [
+            (1, 1, 0xF08, 0), (1, 2, 0xF08, 0), (1, 3, 0xF08, 0),
+            (1, 0, 0xF08, 0)])]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1 gic=v3 dist=0x8000000 "
+     "cpu=0x80a0000 args=- psci=hvc ids=0 initrd=-" + _R256 +
+     " uart=0x9000000 fb=- vtimer=19"),
+    # None of them taken, and the tree not refused for them: the root's
+    # own controller and serial port, after them, are
+    ("devices out of the CPU's reach", make_fdt(
+        256, 1, extra=_out_of_reach),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=-" + _R256 + _UART),
 ]
