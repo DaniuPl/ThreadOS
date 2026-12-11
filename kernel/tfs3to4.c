@@ -216,6 +216,11 @@ static int finish(uint32_t base, uint32_t sectors, uint32_t slot, int esp)
     mv.files = mv.dirs = mv.lost = 0;
     copy_tree(FS_ROOT, path, 0, 0);
     tfs3_close();
+    /* the copy on the disk, the disk's cache emptied, before the note
+       that says where the old disk is kept goes: a power cut between
+       the two finds the move still to finish, not a half-written TFS4
+       with nothing left to finish it from */
+    tfs4_sync(FS_SYNC_ALL);
     if (esp)
         fat_unlink(PATH_NOTE);
     printk("[ OK ] TFS4: %u files and %u directories moved over from TFS3"

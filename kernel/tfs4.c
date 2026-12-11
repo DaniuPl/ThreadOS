@@ -24,14 +24,19 @@
  * writes is what keeps a crash from corrupting: a new file's inode is
  * written before the entry that names it, an entry goes before the
  * inode it named is freed - a crash leaks space rather than leaving a
- * name pointing at nothing. Every change reaches the disk before the
- * call that made it returns (stage 6 brings a cache). Rights, until
- * stage 4 brings rwx, are TFS3's: a file is its owner's and the
- * administrator's, the root directory is everybody's to write in.
+ * name pointing at nothing. Since stage 6 a change lands in the block
+ * cache (kernel/bcache.c) and reaches the disk later, so that order is
+ * no longer the order of this code: it is declared to the cache
+ * (bc_order) at each place it matters, and the cache writes nothing
+ * before what it must follow. Freeing is the one order the cache is
+ * not asked to keep - a block is marked free only after the pointer to
+ * it is gone from the disk (cut_from), so a crash can never leave a
+ * pointer to a block somebody else has been given.
  */
 
 #include "include/tfs4.h"
 #include "include/blk.h"
+#include "include/bcache.h"
 #include "include/part.h"
 #include "include/heap.h"
 #include "include/string.h"
@@ -86,6 +91,9 @@ static struct {
     int filetype;                /* entries carry their file's type */
     uint32_t last_orphan;
     int sb_dirty;
+    int clean_on_disk;           /* the superblock says unmounted cleanly */
+    int was_clean;               /* ... and did so at mount */
+    uint32_t swap_ino;           /* the swap file, whose blocks are swap's */
 } fs;
 
 struct gdesc {
@@ -151,26 +159,53 @@ static uint32_t now(void)
 
 /* --- blocks ---------------------------------------------------------- */
 
+static int write_super(int clean);
+
+/* A file system the last shutdown left marked clean is in use again
+   from its first change on: the mark goes, on the disk, before any
+   change can follow it there */
+static void in_use(void)
+{
+    if (fs.clean_on_disk && write_super(0) == 0) {
+        fs.clean_on_disk = 0;
+        bc_disk_flush();
+    }
+}
+
 /* Only blocks of the file system: a pointer past its end on a damaged
    or hostile disk would read whatever lies behind it */
 static int read_block(uint32_t b, void *buf)
 {
     if (!b || b >= fs.blocks)
         return -1;
-    return blk_read(fs.base + b * fs.spb, fs.spb, buf);
+    return bc_read(b, buf);
 }
 
 static int write_block(uint32_t b, const void *buf)
 {
     if (!fs.writable || !b || b >= fs.blocks)
         return -1;
-    return blk_write(fs.base + b * fs.spb, fs.spb, buf);
+    in_use();
+    return bc_write(b, buf);
 }
 
 static int zero_block(uint32_t b)
 {
-    static uint8_t zeros[4096];
-    return write_block(b, zeros);
+    if (!fs.writable || !b || b >= fs.blocks)
+        return -1;
+    in_use();
+    return bc_zero(b);
+}
+
+/* Where the blocks the order is declared between live */
+static uint32_t block_bitmap_of(uint32_t b)
+{
+    return gd[(b - fs.first_data) / fs.bpg].block_bitmap;
+}
+
+static uint32_t inode_bitmap_of(uint32_t ino)
+{
+    return gd[(ino - 1) / fs.ipg].inode_bitmap;
 }
 
 /* Pointer blocks are read over and over while a file is read in order;
@@ -237,39 +272,20 @@ static uint32_t group_blocks(uint32_t g)
                               : fs.bpg;
 }
 
-/* One block bitmap and one inode bitmap are kept; changing groups
-   writes back the one that was changed */
+/* One block bitmap and one inode bitmap are kept at hand. A change is
+   handed to the cache at once: an order declared against a bitmap
+   block is an order against what the cache holds of it. */
 static struct {
     uint8_t bits[4096];
     uint32_t group;
-    int loaded, dirty;
+    int loaded;
 } bmap_b, bmap_i;
-
-static int bitmap_flush(void)
-{
-    int r = 0;
-    if (bmap_b.dirty &&
-        write_block(gd[bmap_b.group].block_bitmap, bmap_b.bits) < 0)
-        r = -1;
-    if (bmap_i.dirty &&
-        write_block(gd[bmap_i.group].inode_bitmap, bmap_i.bits) < 0)
-        r = -1;
-    bmap_b.dirty = bmap_i.dirty = 0;
-    return r;
-}
 
 static uint8_t *bitmap_of(int inodes, uint32_t g)
 {
     __typeof__(bmap_b) *m = inodes ? &bmap_i : &bmap_b;
     if (m->loaded && m->group == g)
         return m->bits;
-    if (m->dirty) {
-        uint32_t b = inodes ? gd[m->group].inode_bitmap
-                            : gd[m->group].block_bitmap;
-        if (write_block(b, m->bits) < 0)
-            return 0;
-        m->dirty = 0;
-    }
     m->loaded = 0;
     if (read_block(inodes ? gd[g].inode_bitmap : gd[g].block_bitmap,
                    m->bits) < 0)
@@ -281,14 +297,18 @@ static uint8_t *bitmap_of(int inodes, uint32_t g)
 
 static void bitmap_dirty(int inodes)
 {
-    (inodes ? &bmap_i : &bmap_b)->dirty = 1;
+    __typeof__(bmap_b) *m = inodes ? &bmap_i : &bmap_b;
+    write_block(inodes ? gd[m->group].inode_bitmap
+                       : gd[m->group].block_bitmap, m->bits);
 }
 
-/* The counts in the group descriptors and the superblock, after every
-   call that changed them */
+/* The counts in the group descriptors into the cache, after every call
+   that changed them. The superblock's are written when the cache is
+   (tfs4_sync), after every block: what it says of the orphans is then
+   never ahead of the inodes it names. */
 static int meta_flush(void)
 {
-    int r = bitmap_flush();
+    int r = 0;
     uint32_t per = fs.bs / 32;
     uint32_t gdt = fs.first_data + 1;
     for (uint32_t g = 0; g < fs.groups; g++) {
@@ -311,21 +331,28 @@ static int meta_flush(void)
         if (write_block(blk, bbuf) < 0)
             r = -1;
     }
-    if (fs.sb_dirty) {
-        static uint8_t sb[1024];
-        if (blk_read(fs.base + 2, 2, sb) == 0) {
-            wr32(sb + 12, fs.free_blocks);
-            wr32(sb + 16, fs.free_inodes);
-            wr32(sb + 48, now());
-            wr32(sb + 232, fs.last_orphan);
-            if (blk_write(fs.base + 2, 2, sb) < 0)
-                r = -1;
-        } else {
-            r = -1;
-        }
-        fs.sb_dirty = 0;
-    }
     return r;
+}
+
+/* The superblock: the free counts, the orphan list's head, and whether
+   the file system is unmounted cleanly - straight to the disk, past the
+   cache, which holds whole blocks and this shares one with the boot
+   sector when blocks are larger than 1 KiB */
+static int write_super(int clean)
+{
+    static uint8_t sb[1024];
+    if (bc_raw_read(fs.base + 2, 2, sb) < 0)
+        return -1;
+    wr32(sb + 12, fs.free_blocks);
+    wr32(sb + 16, fs.free_inodes);
+    wr32(sb + 48, now());
+    wr32(sb + 232, fs.last_orphan);
+    uint32_t state = rd16(sb + 58);
+    wr16(sb + 58, clean ? state | STATE_VALID : state & ~STATE_VALID);
+    if (bc_raw_write(fs.base + 2, 2, sb) < 0)
+        return -1;
+    fs.sb_dirty = 0;
+    return 0;
 }
 
 /* A free block, near 'goal' when it can be: 0 when the disk is full */
@@ -361,6 +388,11 @@ static uint32_t alloc_block(uint32_t goal)
     return 0;
 }
 
+/* While a file's blocks and inode are given back: the inode block that
+   no longer points at them, written a moment ago - a freed bit is not
+   to reach the disk's medium before it (cut_settle) */
+static uint32_t frees_follow;
+
 static void free_block(uint32_t b)
 {
     if (b < fs.first_data || b >= fs.blocks)
@@ -369,6 +401,8 @@ static void free_block(uint32_t b)
     uint8_t *bits = bitmap_of(0, g);
     if (!bits || !(bits[i / 8] & (1u << (i % 8))))
         return;                        /* not ours to free twice */
+    if (frees_follow)
+        bc_order(gd[g].block_bitmap, frees_follow);
     bits[i / 8] &= (uint8_t)~(1u << (i % 8));
     bitmap_dirty(0);
     gd[g].free_blocks++;
@@ -376,6 +410,7 @@ static void free_block(uint32_t b)
     fs.free_blocks++;
     fs.sb_dirty = 1;
     pcache_forget(b);
+    bc_forget(b);                      /* whatever it held is nobody's */
 }
 
 /* A free inode. A directory goes to a group with fewer directories than
@@ -427,6 +462,8 @@ static void free_inode_bit(uint32_t ino, int dir)
     uint8_t *bits = bitmap_of(1, g);
     if (!bits || !(bits[i / 8] & (1u << (i % 8))))
         return;
+    if (frees_follow)
+        bc_order(gd[g].inode_bitmap, frees_follow);
     bits[i / 8] &= (uint8_t)~(1u << (i % 8));
     bitmap_dirty(1);
     gd[g].free_inodes++;
@@ -461,6 +498,13 @@ static int inode_place(uint32_t n, uint32_t *blk, uint32_t *off)
     *blk = gd[g].inode_table + (uint32_t)(at / fs.bs);
     *off = (uint32_t)(at % fs.bs);
     return *blk < gd[g].inode_table ? -1 : 0;
+}
+
+/* The table block an inode lives in (0 for one that is not there) */
+static uint32_t inode_block(uint32_t n)
+{
+    uint32_t b, off;
+    return ino_valid(n) && inode_place(n, &b, &off) == 0 ? b : 0;
 }
 
 static int load_inode(uint32_t n, struct inode *out)
@@ -506,13 +550,69 @@ static int load_inode(uint32_t n, struct inode *out)
     return 0;
 }
 
+/* Blocks an inode's next write must follow: what ensure() gave it in
+   its own block list - the new block and its bitmap - while the inode
+   itself is still only in the caller's hands. The order is declared
+   when the inode is written (write_inode), when those blocks hold what
+   they will hold: a directory's new block its entries, a file's its
+   data. */
+#define PEND_INODES 4
+#define PEND_BLOCKS 40
+static struct {
+    uint32_t ino;
+    uint32_t n;
+    uint32_t blk[PEND_BLOCKS];
+} pend[PEND_INODES];
+
+static void pend_add(uint32_t ino, uint32_t b)
+{
+    int at = -1;
+    for (int i = 0; i < PEND_INODES; i++) {
+        if (pend[i].ino == ino) {
+            at = i;
+            break;
+        }
+        if (at < 0 && !pend[i].ino)
+            at = i;
+    }
+    if (at >= 0) {
+        pend[at].ino = ino;
+        for (uint32_t k = 0; k < pend[at].n; k++)
+            if (pend[at].blk[k] == b)
+                return;
+        if (pend[at].n < PEND_BLOCKS) {
+            pend[at].blk[pend[at].n++] = b;
+            return;
+        }
+    }
+    /* no room to remember the order: what it would wait for goes onto
+       the disk - its medium, not only its cache - now, and the order
+       holds without an edge */
+    bc_flush(b);
+    bc_disk_flush();
+}
+
+static void pend_apply(uint32_t ino, uint32_t table_block)
+{
+    for (int i = 0; i < PEND_INODES; i++) {
+        if (pend[i].ino != ino)
+            continue;
+        for (uint32_t k = 0; k < pend[i].n; k++)
+            bc_order(table_block, pend[i].blk[k]);
+        pend[i].ino = pend[i].n = 0;
+    }
+}
+
 /* An inode back into its table. 'fresh' clears the whole record first,
    as for an inode just taken: the bytes past the 128 of revision 0 then
    say how many of them are in use, 32, as mke2fs writes them. */
 static int write_inode(const struct inode *in, int fresh)
 {
     uint32_t b, off;
-    if (inode_place(in->num, &b, &off) < 0 || read_block(b, ibuf) < 0)
+    if (inode_place(in->num, &b, &off) < 0)
+        return -1;
+    pend_apply(in->num, b);
+    if (read_block(b, ibuf) < 0)
         return -1;
     uint8_t *p = ibuf + off;
     if (fresh) {
@@ -591,10 +691,37 @@ static uint32_t bmap(const struct inode *in, uint64_t n)
     return 0;
 }
 
+/* Set while swap takes its file's blocks: those are swap's alone, written
+   by it straight to the disk, and the cache is never to hold one */
+static int for_swap;
+
+/* What a new block holds before anything is written into it: zeros - a
+   pointer block's children must read as holes, and a file's block must
+   not show what the disk had there - or, for a directory, an empty
+   block of entries, which reads as a directory block whatever else
+   reaches the disk first. A block of swap's is zeroed on the disk
+   itself. */
+static int fresh_block(const struct inode *in, uint32_t b, int pointer)
+{
+    if (!pointer && for_swap) {
+        static uint8_t zeros[4096];
+        bc_forget(b);
+        return bc_raw_write(fs.base + b * fs.spb, fs.spb, zeros);
+    }
+    if (pointer || !is_dir_mode(in))
+        return zero_block(b);
+    static uint8_t empty[4096];
+    memset(empty, 0, fs.bs);
+    wr16(empty + 4, fs.bs);
+    return write_block(b, empty);
+}
+
 /* A block for the pointer in slot i of pointer block 'holder' (or the
-   inode's own slot, *root): the one there, or a new one - zeroed, a
-   pointer block's children must read as holes - counted in the
-   inode's blocks */
+   inode's own slot, *root): the one there, or a new one, counted in
+   the inode's blocks. Whatever points at the new block is not to reach
+   the disk before its bit in the bitmap and its first contents do: a
+   pointer block now (bc_order), the inode when it is written
+   (pend_add). */
 static uint32_t ensure(struct inode *in, uint32_t *root, uint32_t holder,
                        uint32_t i, uint32_t goal, int zero)
 {
@@ -612,14 +739,20 @@ static uint32_t ensure(struct inode *in, uint32_t *root, uint32_t holder,
     uint32_t b = alloc_block(goal);
     if (!b)
         return 0;
-    if (zero && zero_block(b) < 0) {
+    if (fresh_block(in, b, zero) < 0) {
         free_block(b);
         return 0;
     }
     in->blocks512 += fs.bs / 512;
     if (root) {
+        pend_add(in->num, block_bitmap_of(b));
+        pend_add(in->num, b);
         *root = b;
-    } else if (ptr_set(holder, i, b) < 0) {
+        return b;
+    }
+    bc_order(holder, block_bitmap_of(b));
+    bc_order(holder, b);
+    if (ptr_set(holder, i, b) < 0) {
         free_block(b);
         in->blocks512 -= fs.bs / 512;
         return 0;
@@ -666,11 +799,59 @@ static uint32_t bmap_alloc(struct inode *in, uint64_t n, int *fresh)
     return 0;
 }
 
-/* Frees the blocks under *root, a subtree of 'level' levels of pointers
-   (0: a data block) covering the file's blocks from 'base', from the
-   file block 'keep' on. *root becomes 0 when nothing in it is kept. */
-static void cut(struct inode *in, uint32_t *root, int level, uint64_t base,
-                uint64_t keep)
+/* What a cut takes out of a file goes in two steps. First the pointers:
+ * cleared in the inode and in the pointer blocks that stay, which are
+ * then put on the disk - not only in the cache. Then the blocks, from
+ * the roots that were cut off, whose contents nobody changed: their
+ * bits cleared. A crash between the two leaves blocks marked in use
+ * that nothing points at, which e2fsck gives back; never a pointer on
+ * the disk to a block that is free, or somebody else's by then. And the
+ * blocks that go are never written back at all: a file made and
+ * removed between two writebacks costs the disk nothing but its
+ * name's coming and going. */
+static struct {
+    uint32_t block, holder;          /* holder 0: the inode itself */
+    int level;
+} gone[3 * 1024 + 16];
+static uint32_t ngone;
+static uint32_t held[8], nheld;      /* pointer blocks kept, changed */
+
+/* How many blocks a subtree has - what the inode's count loses with it */
+static uint64_t count_tree(uint32_t b, int level)
+{
+    if (!b || b >= fs.blocks)
+        return 0;
+    uint64_t n = 1;
+    if (level > 0) {
+        uint32_t *kids = kmalloc(fs.bs);
+        if (kids && read_block(b, kids) == 0)
+            for (uint32_t i = 0; i < fs.bs / 4; i++)
+                n += count_tree(kids[i], level - 1);
+        kfree(kids);
+    }
+    return n;
+}
+
+static void free_tree(uint32_t b, int level)
+{
+    if (!b || b >= fs.blocks)
+        return;
+    if (level > 0) {
+        uint32_t *kids = kmalloc(fs.bs);
+        if (kids && read_block(b, kids) == 0)
+            for (uint32_t i = 0; i < fs.bs / 4; i++)
+                free_tree(kids[i], level - 1);
+        kfree(kids);
+    }
+    free_block(b);
+}
+
+/* The pointers under *root, a subtree of 'level' levels of pointers (0:
+   a data block) covering the file's blocks from 'base', taken out from
+   the file block 'keep' on. 'holder' is the pointer block *root is in
+   (0 for the inode's own list). */
+static void detach(struct inode *in, uint32_t *root, uint32_t holder,
+                   int level, uint64_t base, uint64_t keep)
 {
     uint32_t b = *root;
     if (!b)
@@ -684,7 +865,8 @@ static void cut(struct inode *in, uint32_t *root, int level, uint64_t base,
         span *= per;
     if (keep >= base + span)
         return;                          /* all of it stays */
-    if (level > 0) {
+    if (level > 0 && keep > base) {
+        /* some of it stays: so does b, with fewer pointers */
         uint32_t *kids = kmalloc(fs.bs);
         if (!kids || read_block(b, kids) < 0) {
             kfree(kids);
@@ -694,34 +876,75 @@ static void cut(struct inode *in, uint32_t *root, int level, uint64_t base,
         int changed = 0;
         for (uint32_t i = 0; i < per; i++) {
             uint32_t was = kids[i];
-            cut(in, &kids[i], level - 1, base + i * child, keep);
+            detach(in, &kids[i], b, level - 1, base + i * child, keep);
             changed |= kids[i] != was;
         }
-        if (keep > base) {
-            if (changed)
-                write_block(b, kids);
-            pcache_forget(b);
-            kfree(kids);
-            return;                      /* some of it stays: so does b */
-        }
+        if (changed && write_block(b, kids) == 0 &&
+            nheld < sizeof(held) / sizeof(held[0]))
+            held[nheld++] = b;
+        pcache_forget(b);
         kfree(kids);
-    } else if (keep > base) {
         return;
     }
-    free_block(b);
-    in->blocks512 -= in->blocks512 >= fs.bs / 512 ? fs.bs / 512 : in->blocks512;
+    if (ngone == sizeof(gone) / sizeof(gone[0]))
+        return;                          /* cannot happen: three levels */
+    uint64_t n = count_tree(b, level) * (fs.bs / 512);
+    in->blocks512 -= in->blocks512 >= n ? (uint32_t)n : in->blocks512;
+    gone[ngone].block = b;
+    gone[ngone].holder = holder;
+    gone[ngone].level = level;
+    ngone++;
     *root = 0;
 }
 
-/* Everything from the file block 'keep' on given back */
-static void cut_from(struct inode *in, uint64_t keep)
+static int cut_detach(struct inode *in, uint64_t keep)
 {
     uint64_t per = fs.bs / 4;
+    ngone = nheld = 0;
     for (int i = 0; i < 12; i++)
-        cut(in, &in->block[i], 0, (uint64_t)i, keep);
-    cut(in, &in->block[12], 1, 12, keep);
-    cut(in, &in->block[13], 2, 12 + per, keep);
-    cut(in, &in->block[14], 3, 12 + per + per * per, keep);
+        detach(in, &in->block[i], 0, 0, (uint64_t)i, keep);
+    detach(in, &in->block[12], 0, 1, 12, keep);
+    detach(in, &in->block[13], 0, 2, 12 + per, keep);
+    detach(in, &in->block[14], 0, 3, 12 + per + per * per, keep);
+    return ngone || nheld;
+}
+
+/* The inode as it now stands written, the orders it and the pointer
+   blocks kept had towards what was cut off forgotten - they no longer
+   point there - and all of them put on the disk */
+static void cut_settle(struct inode *in)
+{
+    uint32_t ib = inode_block(in->num);
+    write_inode(in, 0);
+    for (uint32_t g = 0; g < ngone; g++)
+        bc_unorder(gone[g].holder ? gone[g].holder : ib, gone[g].block);
+    bc_flush(ib);
+    for (uint32_t h = 0; h < nheld; h++)
+        bc_flush(held[h]);
+    frees_follow = ib;
+}
+
+static void cut_free(void)
+{
+    for (uint32_t g = 0; g < ngone; g++)
+        free_tree(gone[g].block, gone[g].level);
+    ngone = nheld = 0;
+}
+
+static void frees_done(void)
+{
+    frees_follow = 0;
+}
+
+/* Everything from the file block 'keep' on given back; the inode is
+   written when anything was */
+static void cut_from(struct inode *in, uint64_t keep)
+{
+    if (cut_detach(in, keep)) {
+        cut_settle(in);
+        cut_free();
+        frees_done();
+    }
 }
 
 /* A file's bytes: holes read as zeros */
@@ -1001,10 +1224,27 @@ static void unindex(struct inode *dir)
     dir->flags &= ~INDEX_FL;
 }
 
+/* The directory block a change was last made in (dir_add, dir_remove):
+   what the caller's next change may have to follow */
+static uint32_t dir_changed;
+
+/* A directory block written, not to reach the disk before 'after' and
+   'also' (0: nothing) - the inode a new entry names and its bit, the
+   new entry a moved file's old one goes after */
+static int dir_write(uint32_t b, uint32_t after, uint32_t also)
+{
+    if (after)
+        bc_order(b, after);
+    if (also)
+        bc_order(b, also);
+    dir_changed = b;
+    return write_block(b, dblk);
+}
+
 /* A new entry in a directory: into the slack of an entry with room to
-   spare, or a new block at the end */
+   spare, or a new block at the end. 'after' and 'also' as dir_write. */
 static int dir_add(struct inode *dir, const char *name, uint32_t nl,
-                   uint32_t ino, uint8_t type)
+                   uint32_t ino, uint8_t type, uint32_t after, uint32_t also)
 {
     uint32_t need = rec_need(nl);
     uint64_t nblocks = dir->size / fs.bs;
@@ -1028,7 +1268,7 @@ static int dir_add(struct inode *dir, const char *name, uint32_t nl,
                     put_entry(p, ino, rec, name, nl, type);
                 }
                 unindex(dir);
-                return write_block(b, dblk);
+                return dir_write(b, after, also);
             }
             off += rec;
         }
@@ -1040,47 +1280,82 @@ static int dir_add(struct inode *dir, const char *name, uint32_t nl,
     memset(dblk, 0, fs.bs);
     dblk_no = 0;
     put_entry(dblk, ino, fs.bs, name, nl, type);
-    if (write_block(b, dblk) < 0)
+    if (dir_write(b, after, also) < 0)
         return -1;
     dir->size += fs.bs;
     unindex(dir);
     return 0;
 }
 
-/* The entry naming 'name' taken out: its record joins the one before it
-   in its block, or, first in its block, it is marked empty */
-static int dir_remove(struct inode *dir, const char *name, uint32_t nl)
+/* The entry naming 'name', its block read into dblk: the block's
+   number, the entry's offset in it and the one before it (~0u: first),
+   or 0 when there is none */
+static uint32_t dir_find(struct inode *dir, const char *name, uint32_t nl,
+                         uint32_t *at, uint32_t *before)
 {
     uint64_t nblocks = dir->size / fs.bs;
     for (uint64_t k = 0; k < nblocks; k++) {
         uint32_t b = bmap(dir, k);
         if (!b || read_block(b, dblk) < 0)
-            return -1;
+            return 0;
         dblk_no = 0;
         uint32_t prev = ~0u;
         for (uint32_t off = 0; off + 8 <= fs.bs;) {
             uint8_t *p = dblk + off;
             uint32_t rec = rd16(p + 4);
             if (rec < 8 || rec % 4 || off + rec > fs.bs)
-                return -1;
+                return 0;
             uint32_t len = fs.filetype ? p[6] : rd16(p + 6);
             if (rd32(p) && len == nl && !memcmp(p + 8, name, nl)) {
-                if (prev != ~0u)
-                    wr16(dblk + prev + 4, rd16(dblk + prev + 4) + rec);
-                else
-                    wr32(p, 0);
-                unindex(dir);
-                return write_block(b, dblk);
+                *at = off;
+                *before = prev;
+                return b;
             }
             prev = off;
             off += rec;
         }
     }
-    return -1;
+    return 0;
 }
 
-/* A directory's ".." pointed somewhere else (a directory moved) */
-static int dir_set_parent(struct inode *dir, uint32_t parent)
+/* The entry naming 'name' taken out: its record joins the one before it
+   in its block, or, first in its block, it is marked empty. Not on the
+   disk before 'after' (0: nothing). */
+static int dir_remove(struct inode *dir, const char *name, uint32_t nl,
+                      uint32_t after)
+{
+    uint32_t off, prev;
+    uint32_t b = dir_find(dir, name, nl, &off, &prev);
+    if (!b)
+        return -1;
+    if (prev != ~0u)
+        wr16(dblk + prev + 4, rd16(dblk + prev + 4) + rd16(dblk + off + 4));
+    else
+        wr32(dblk + off, 0);
+    unindex(dir);
+    return dir_write(b, after, 0);
+}
+
+/* The entry naming 'name' made to name another inode, in place: a
+   rename over a file never has a moment without the name, which is
+   what the save-then-rename way of writing a file counts on */
+static int dir_retarget(struct inode *dir, const char *name, uint32_t nl,
+                        uint32_t ino, uint8_t type, uint32_t after)
+{
+    uint32_t off, prev;
+    uint32_t b = dir_find(dir, name, nl, &off, &prev);
+    if (!b)
+        return -1;
+    wr32(dblk + off, ino);
+    if (fs.filetype)
+        dblk[off + 7] = type;
+    return dir_write(b, after, 0);
+}
+
+/* A directory's ".." pointed somewhere else (a directory moved), not
+   on the disk before 'after' and 'also' */
+static int dir_set_parent(struct inode *dir, uint32_t parent, uint32_t after,
+                          uint32_t also)
 {
     uint32_t b = bmap(dir, 0);
     if (!b || read_block(b, dblk) < 0)
@@ -1093,7 +1368,7 @@ static int dir_set_parent(struct inode *dir, uint32_t parent)
     if ((fs.filetype ? p[6] : rd16(p + 6)) != 2 || p[8] != '.' || p[9] != '.')
         return -1;
     wr32(p, parent);
-    return write_block(b, dblk);
+    return dir_write(b, after, also);
 }
 
 static int dir_empty(const struct inode *dir)
@@ -1245,6 +1520,8 @@ static int ft_of(const struct inode *in)
     }
 }
 
+static void release(struct inode *in);
+
 #define MODE_UNSET 0xFFFFFFFFu        /* the caller gave no mode */
 #define K_FILE 0
 #define K_DIR  1
@@ -1262,6 +1539,7 @@ static uint32_t make(uint32_t dir_ino, const char *base, int kind,
 {
     static struct inode parent;
     struct inode in;
+    int counted = 0;                    /* its ".." in the parent's count */
     if (!fs.writable)
         return fail(FS_EROFS), 0;
     if (load_inode(dir_ino, &parent) < 0)
@@ -1318,14 +1596,23 @@ static uint32_t make(uint32_t dir_ino, const char *base, int kind,
                        : mode == MODE_UNSET ? 0600 : (mode & 07777) & ~mask);
         in.links = 1;
     }
-    /* the inode first, then the name: a crash between leaks an inode
-       e2fsck gives back, rather than a name for nothing */
+    /* its bit, then the inode, then the name: a crash between leaks an
+       inode e2fsck gives back, rather than a name for nothing. A new
+       directory's ".." counts in its parent from the moment its inode
+       is on the disk - e2fsck reads every directory in use, named or
+       not - so the parent's count goes up before that. */
+    if (kind == K_DIR) {
+        parent.links++;
+        write_inode(&parent, 0);
+        pend_add(ino, inode_block(dir_ino));
+        counted = 1;
+    }
+    pend_add(ino, inode_bitmap_of(ino));
     if (write_inode(&in, 1) < 0)
         goto undo;
-    if (dir_add(&parent, base, nl, ino, (uint8_t)ft_of(&in)) < 0)
+    if (dir_add(&parent, base, nl, ino, (uint8_t)ft_of(&in),
+                inode_block(ino), counted ? inode_block(dir_ino) : 0) < 0)
         goto full;
-    if (kind == K_DIR)
-        parent.links++;
     parent.mtime = parent.ctime = t;
     write_inode(&parent, 0);
     return ino;
@@ -1334,9 +1621,15 @@ full:
 undo:
     if (!fs_errno())
         fs_set_errno(FS_EIO);
-    if (kind != K_LINK || in.size >= 60)
-        cut_from(&in, 0);
-    free_inode_bit(ino, kind == K_DIR);
+    /* nothing names it: what it took goes back as an unlinked file's
+       does, the inode on the disk marked deleted first - and only after
+       that is its ".." no longer counted in the parent */
+    release(&in);
+    if (counted) {
+        pend_add(dir_ino, inode_block(ino));
+        parent.links--;
+        write_inode(&parent, 0);
+    }
     return 0;
 }
 
@@ -1376,41 +1669,58 @@ static void orphan_remove(uint32_t ino)
 }
 
 /* An extended attribute block one inode fewer refers to: freed when
-   none does (e2fsck counts them) */
-static void drop_xattr(struct inode *in)
+   none does (e2fsck counts them). In two steps, as a cut: the inode
+   lets go of it first, and only then is it counted down or freed. */
+static uint32_t xattr_detach(struct inode *in)
 {
-    if (!in->file_acl || in->file_acl >= fs.blocks)
-        return;
-    if (read_block(in->file_acl, bbuf) == 0 && rd32(bbuf) == 0xEA020000) {
-        uint32_t refs = rd32(bbuf + 4);
-        if (refs > 1) {
-            wr32(bbuf + 4, refs - 1);
-            write_block(in->file_acl, bbuf);
-        } else {
-            free_block(in->file_acl);
-        }
-        in->blocks512 -= in->blocks512 >= fs.bs / 512 ? fs.bs / 512 : 0;
-    }
+    uint32_t b = in->file_acl;
     in->file_acl = 0;
+    if (!b || b >= fs.blocks || read_block(b, bbuf) < 0 ||
+        rd32(bbuf) != 0xEA020000)
+        return 0;
+    in->blocks512 -= in->blocks512 >= fs.bs / 512 ? fs.bs / 512 : 0;
+    return b;
+}
+
+static void xattr_drop(uint32_t b)
+{
+    if (!b || read_block(b, bbuf) < 0 || rd32(bbuf) != 0xEA020000)
+        return;
+    uint32_t refs = rd32(bbuf + 4);
+    if (refs > 1) {
+        wr32(bbuf + 4, refs - 1);
+        write_block(b, bbuf);
+    } else {
+        free_block(b);
+    }
 }
 
 /* An inode with no names left and nobody holding it: its blocks and
    itself given back, its deletion time set as e2fsck wants of a freed
-   inode */
+   inode. The inode reaches the disk so - and the entry the caller took
+   away before it, which the caller ordered (bc_order) - before its bit
+   and its blocks' bits are cleared: a free inode is never one a name on
+   the disk still reaches. */
 static void release(struct inode *in)
 {
     int dir = is_dir_mode(in);
-    if (!((in->mode & S_IFMT) == S_IFLNK && in->size < 60 &&
-          in->blocks512 == 0))
-        cut_from(in, 0);
-    else
-        memset(in->block, 0, sizeof(in->block));
-    drop_xattr(in);
+    int fast = (in->mode & S_IFMT) == S_IFLNK && in->size < 60 &&
+               in->blocks512 == 0;
+    uint32_t acl = xattr_detach(in);
     in->links = 0;
     in->size = 0;
     in->dtime = now();
-    write_inode(in, 0);
+    if (fast) {
+        memset(in->block, 0, sizeof(in->block));
+        ngone = nheld = 0;
+    } else {
+        cut_detach(in, 0);
+    }
+    cut_settle(in);
+    cut_free();
+    xattr_drop(acl);
     free_inode_bit(in->num, dir);
+    frees_done();
 }
 
 /* --- the backend's calls --------------------------------------------------- */
@@ -1499,8 +1809,9 @@ static int t4_unlink(int cwd, const char *path)
         fail(FS_ENOENT);
         goto done;
     }
-    if (ino == ROOT_INO || ino == LOST_FOUND_INO || load_inode(ino, &in) < 0) {
-        fail(FS_EPERM);
+    if (ino == ROOT_INO || ino == LOST_FOUND_INO || ino == fs.swap_ino ||
+        load_inode(ino, &in) < 0) {
+        fail(FS_EPERM);                  /* swap's file is in use */
         goto done;
     }
     if (!may_change(&parent) ||
@@ -1517,10 +1828,14 @@ static int t4_unlink(int cwd, const char *path)
         fail(FS_ENOTEMPTY);
         goto done;
     }
-    if (dir_remove(&parent, base, nl) < 0) {
+    if (dir_remove(&parent, base, nl, 0) < 0) {
         fail(FS_EIO);
         goto done;
     }
+    /* whatever happens to the inode now - a name fewer counted, orphaned,
+       freed - follows its entry's going on the disk */
+    bc_order(inode_block(ino), dir_changed);
+    bc_order(inode_block(dir), dir_changed);
     uint32_t t = now();
     parent.mtime = parent.ctime = t;
     if (isdir && parent.links > 2)
@@ -1599,7 +1914,8 @@ static int t4_rename(int cwd, const char *from, const char *to)
         fail(FS_ENOENT);
         goto done;
     }
-    if (ino == LOST_FOUND_INO || load_inode(ino, &in) < 0) {
+    if (ino == LOST_FOUND_INO || ino == fs.swap_ino ||
+        load_inode(ino, &in) < 0) {
         fail(FS_EPERM);
         goto done;
     }
@@ -1640,7 +1956,8 @@ static int t4_rename(int cwd, const char *from, const char *to)
         goto done;
     }
     if (there) {
-        if (load_inode(there, &old) < 0 || there == LOST_FOUND_INO) {
+        if (load_inode(there, &old) < 0 || there == LOST_FOUND_INO ||
+            there == fs.swap_ino) {
             fail(FS_EPERM);
             goto done;
         }
@@ -1656,8 +1973,70 @@ static int t4_rename(int cwd, const char *from, const char *to)
             fail(FS_ENOTEMPTY);
             goto done;
         }
-        if (dir_remove(&pb, b, bl) < 0)
+    }
+    /* What a crash may find on the disk is ordered so that a file never
+       has more names than its count of them says, and a directory never
+       has two: a file's count goes up before its new name, and down
+       after its old one is gone; a directory leaves its old name first
+       (for a moment it has none: e2fsck finds it and puts it in
+       lost+found), its ".." and the counts of the two directories
+       follow. A name taken over is changed in place, so it is never
+       missing. */
+    uint32_t ib = inode_block(ino);
+    uint32_t t = now();
+    uint32_t gone_from = 0, added;
+    if (isdir) {
+        if (da != db) {
+            pb.links++;
+            write_inode(&pb, 0);
+        }
+        if (dir_remove(&pa, a, al, 0) < 0)
             goto done;
+        gone_from = dir_changed;
+        if (da == db)
+            pb = pa;
+        if (da != db) {
+            dir_set_parent(&in, db, gone_from, inode_block(db));
+            gone_from = dir_changed;
+        }
+    } else {
+        in.links++;
+        write_inode(&in, 0);
+    }
+    if (there)
+        r = dir_retarget(&pb, b, bl, ino, (uint8_t)ft_of(&in),
+                         isdir ? gone_from : ib);
+    else
+        r = dir_add(&pb, b, bl, ino, (uint8_t)ft_of(&in),
+                    isdir ? gone_from : ib, 0);
+    if (r < 0) {
+        if (!isdir) {
+            in.links--;                  /* the disk full: no new name */
+            write_inode(&in, 0);
+        }
+        r = -1;
+        goto done;
+    }
+    added = dir_changed;
+    if (da == db)
+        pa = pb;
+    if (!isdir) {
+        if (dir_remove(&pa, a, al, added) < 0) {
+            r = -1;
+            goto done;
+        }
+        /* the count back down once the old name is gone - in the same
+           block that is one write, else these few go now, in order */
+        if (dir_changed != added)
+            bc_order(ib, dir_changed);
+        in.links--;
+        if (da == db)
+            pb = pa;
+    }
+    r = -1;
+    if (there) {
+        /* what the name named before follows the name's change */
+        bc_order(inode_block(there), added);
         if (is_dir_mode(&old) && pb.links > 2)
             pb.links--;
         if (!is_dir_mode(&old) && old.links > 1) {
@@ -1671,24 +2050,10 @@ static int t4_rename(int cwd, const char *from, const char *to)
         } else {
             release(&old);
         }
-        if (da == db)
-            pa = pb;
     }
-    /* the new name before the old one goes: a crash leaves two names
-       for the file, which e2fsck counts, rather than none */
-    if (dir_add(&pb, b, bl, ino, (uint8_t)ft_of(&in)) < 0)
-        goto done;
-    if (da == db)
-        pa = pb;
-    if (dir_remove(&pa, a, al) < 0)
-        goto done;
-    if (da == db)
-        pb = pa;
-    uint32_t t = now();
     if (isdir && da != db) {
-        dir_set_parent(&in, db);
         pa.links--;
-        pb.links++;
+        bc_order(inode_block(da), gone_from);
     }
     pa.mtime = pa.ctime = pb.mtime = pb.ctime = t;
     in.ctime = t;
@@ -1943,7 +2308,12 @@ static int t4_truncate_to(int slot, uint64_t size)
         fail(FS_EACCES);
         goto done;
     }
+    if (in.num == fs.swap_ino && (size < in.size || size == 0)) {
+        fail(FS_EPERM);                  /* its blocks are swap's */
+        goto done;
+    }
     if (size < in.size || size == 0) {
+        in.size = size;
         cut_from(&in, (size + fs.bs - 1) / fs.bs);
         if (size % fs.bs) {
             uint32_t b = bmap(&in, size / fs.bs);
@@ -1967,9 +2337,12 @@ static int t4_read_at(int slot, uint64_t off, void *buf, uint32_t len)
     static struct inode in;
     irqflags_t flags = irq_save();
     int r = -1;
-    if (load_inode(ino_of_slot(slot), &in) == 0 && is_reg_mode(&in) &&
-        may_read(&in))
-        r = read_bytes(&in, off, buf, len);
+    if (load_inode(ino_of_slot(slot), &in) == 0 && is_reg_mode(&in)) {
+        if (in.num == fs.swap_ino)
+            fail(FS_EACCES);             /* other programs' memory */
+        else if (may_read(&in))
+            r = read_bytes(&in, off, buf, len);
+    }
     irq_restore(flags);
     return r;
 }
@@ -1979,8 +2352,11 @@ static int t4_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
     static struct inode in;
     irqflags_t flags = irq_save();
     int r = -1;
-    if (fs.writable && load_inode(ino_of_slot(slot), &in) == 0 &&
-        is_reg_mode(&in) && may_write(&in)) {
+    int ok = fs.writable && load_inode(ino_of_slot(slot), &in) == 0 &&
+             is_reg_mode(&in);
+    if (ok && in.num == fs.swap_ino) {
+        fail(FS_EACCES);                 /* other programs' memory */
+    } else if (ok && may_write(&in)) {
         r = write_bytes(&in, off, buf, len);
         in.mtime = in.ctime = now();
         if (write_inode(&in, 0) < 0)
@@ -1994,7 +2370,9 @@ static int t4_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
 }
 
 /* The block under a file's index-th block, for swap and mappings; made
-   when asked to (swap reserves its file this way), zeroed */
+   when asked to - swap reserves its file this way, and that file is
+   swap's from then on: zeroed on the disk, never in the cache, and
+   neither read, written, mapped nor cut back through the file system */
 static uint32_t t4_file_block(int slot, uint32_t index, int alloc)
 {
     static struct inode in;
@@ -2002,13 +2380,14 @@ static uint32_t t4_file_block(int slot, uint32_t index, int alloc)
     uint32_t b = 0;
     if (load_inode(ino_of_slot(slot), &in) == 0 && is_reg_mode(&in)) {
         if (!alloc) {
-            if (may_read(&in))
+            if (may_read(&in) && in.num != fs.swap_ino)
                 b = bmap(&in, index);
         } else if (fs.writable && may_write(&in)) {
             int fresh;
+            fs.swap_ino = in.num;
+            for_swap = 1;
             b = bmap_alloc(&in, index, &fresh);
-            if (b && fresh && zero_block(b) < 0)
-                b = 0;
+            for_swap = 0;
             /* an inode that could not be written does not count the
                block: swap is not to take it, and stops there rather
                than build on a count the disk does not have (the cached
@@ -2030,6 +2409,91 @@ static uint32_t t4_block_lba(uint32_t block)
 static uint32_t t4_block_size(void)
 {
     return fs.bs;
+}
+
+/* A mapping's block from a page fault: the cache's copy when it has
+   one - the disk's may be older - else the disk's */
+static int t4_block_fill(uint32_t block, void *dst)
+{
+    if (!block || block >= fs.blocks)
+        return -1;
+    if (bc_peek(block, dst) == 0)
+        return 0;
+    return bc_raw_read(fs.base + block * fs.spb, fs.spb, dst);
+}
+
+/* A mapping's page written back (msync): through the cache, so a later
+   read() sees it, and onto the disk now */
+static int t4_block_store(uint32_t block, const void *src)
+{
+    irqflags_t flags = irq_save();
+    int r = -1;
+    if (fs.writable && block && block < fs.blocks) {
+        in_use();
+        r = bc_store(block, src);
+    }
+    irq_restore(flags);
+    return r;
+}
+
+/* Whether the flusher's look finds work: changes in memory, and either
+   a second without a new one or the oldest five seconds old */
+static int sync_due(void)
+{
+    if (!bc_dirty() && !fs.sb_dirty)
+        return 0;
+    return bc_idle_ticks() >= 100 || bc_age_ticks() >= 500;
+}
+
+/* Writing back is done a few dozen blocks at a time, each batch as one
+   file system call: a call from a program waits for one batch at most,
+   not for a sync of the whole cache. Blocks dirtied after it began are
+   left to the next. Whatever remains at the end, and the superblock -
+   after every block, so its list of orphans never names an inode the
+   disk does not have as one - goes in one step. */
+int tfs4_sync(int how)
+{
+    if (!fs.mounted || !fs.writable)
+        return 0;
+    irqflags_t flags = irq_save();
+    if (how == FS_SYNC_IDLE && !sync_due()) {
+        irq_restore(flags);
+        return 0;
+    }
+    uint32_t upto = bc_now();
+    irq_restore(flags);
+    int err = 0;
+    for (;;) {
+        flags = irq_save();
+        uint32_t n = bc_sync_some(32, upto, &err);
+        irq_restore(flags);
+        if (!n)
+            break;
+    }
+    flags = irq_save();
+    meta_flush();
+    bc_sync_some(0xFFFFFFFFu, 0, &err);
+    if (how == FS_SYNC_IDLE) {
+        /* the counts and the orphans, when nothing is left behind them */
+        if (fs.sb_dirty && !bc_dirty() && write_super(0) < 0)
+            err = -1;
+    } else {
+        /* every block on the medium before the superblock says so */
+        if (bc_disk_flush() < 0)
+            err = -1;
+        if (write_super(how == FS_SYNC_DOWN) < 0)
+            err = -1;
+        else if (how == FS_SYNC_DOWN)
+            fs.clean_on_disk = 1;
+        bc_disk_flush();
+    }
+    irq_restore(flags);
+    return err;
+}
+
+static int t4_sync(int how)
+{
+    return tfs4_sync(how);
 }
 
 static void t4_usage(uint64_t *used, uint64_t *total)
@@ -2158,7 +2622,8 @@ static int t4_link(int cwd, const char *from, const char *to)
     in.links++;
     in.ctime = now();
     if (write_inode(&in, 0) < 0 ||
-        dir_add(&parent, base, nl, ino, (uint8_t)ft_of(&in)) < 0) {
+        dir_add(&parent, base, nl, ino, (uint8_t)ft_of(&in),
+                inode_block(ino), 0) < 0) {
         in.links--;
         write_inode(&in, 0);
         fail(FS_ENOSPC);
@@ -2280,6 +2745,9 @@ const struct fs_backend tfs4_backend = {
     .block_lba = t4_block_lba,
     .block_size = t4_block_size,
     .usage = t4_usage,
+    .sync = t4_sync,
+    .block_fill = t4_block_fill,
+    .block_store = t4_block_store,
 };
 
 /* --- mounting ---------------------------------------------------------------- */
@@ -2342,6 +2810,10 @@ static int take(uint32_t base, uint32_t sectors, const char **why)
         return 0;
     }
     fs.filetype = (fs.incompat & INCOMPAT_FILETYPE) != 0;
+    fs.was_clean = (rd16(sb + 58) & STATE_VALID) != 0;
+    /* its blocks through the cache from here on; without memory for
+       one, straight to the disk */
+    bc_start(blk_current(), fs.base, fs.spb, fs.bs, fs.blocks);
 
     /* the group descriptors, in the blocks after the superblock's */
     uint32_t gdt = fs.first_data + 1;
@@ -2394,12 +2866,14 @@ static int take(uint32_t base, uint32_t sectors, const char **why)
                   !(fs.ro_compat & ~RO_WRITABLE);
     if (fs.writable) {
         /* mounted, so not cleanly unmounted until it is: whoever finds
-           the disk after a crash checks it */
-        if (blk_read(base + 2, 2, sb) == 0) {
+           the disk after a crash checks it (and this mount recounts
+           what is free) */
+        if (bc_raw_read(base + 2, 2, sb) == 0) {
             wr16(sb + 58, rd16(sb + 58) & ~STATE_VALID);
             wr32(sb + 44, now());
             wr16(sb + 52, rd16(sb + 52) + 1);
-            blk_write(base + 2, 2, sb);
+            bc_raw_write(base + 2, 2, sb);
+            bc_disk_flush();
         }
     }
     return 1;
@@ -2419,6 +2893,48 @@ static int labelled_ours(uint32_t base)
 static int our_type(const uint8_t *type)
 {
     return !memcmp(type, "THREADOS-TFS", 12);
+}
+
+/* After a crash the free counts are what the superblock and the group
+   descriptors last had written, which writing back in order lets fall
+   behind the bitmaps; the bitmaps are right (or leak, which is safe),
+   so the counts come from them */
+static void recount(void)
+{
+    uint32_t fb = 0, fi = 0, changed = 0;
+    for (uint32_t g = 0; g < fs.groups; g++) {
+        uint32_t nb = 0, ni = 0, n = group_blocks(g);
+        const uint8_t *bits = bitmap_of(0, g);
+        if (!bits)
+            return;                      /* unreadable: left as it was */
+        for (uint32_t i = 0; i < n; i++)
+            nb += !(bits[i / 8] & (1u << (i % 8)));
+        bits = bitmap_of(1, g);
+        if (!bits)
+            return;
+        for (uint32_t i = 0; i < fs.ipg; i++)
+            ni += !(bits[i / 8] & (1u << (i % 8)));
+        if (gd[g].free_blocks != nb || gd[g].free_inodes != ni) {
+            gd[g].free_blocks = nb;
+            gd[g].free_inodes = ni;
+            gd[g].dirty = 1;
+            changed++;
+        }
+        fb += nb;
+        fi += ni;
+    }
+    if (fs.free_blocks != fb || fs.free_inodes != fi) {
+        fs.free_blocks = fb;
+        fs.free_inodes = fi;
+        fs.sb_dirty = 1;
+        changed++;
+    }
+    if (changed) {
+        meta_flush();
+        printk("[ OK ] TFS4: not unmounted cleanly; free counts taken "
+               "from the bitmaps (%u blocks, %u inodes free)\n",
+               fb, fi);
+    }
 }
 
 /* Files unlinked while open when the system stopped: nobody holds
@@ -2483,6 +2999,8 @@ int tfs4_mount(void)
         printk("[ OK ] TFS4: %u blocks of %u B, %u inodes, from sector %u%s\n",
                fs.blocks, fs.bs, fs.inodes, fs.base,
                fs.writable ? "" : " (read-only)");
+    if (fs.writable && !fs.was_clean)
+        recount();
     if (fs.writable)
         orphans_release();
     return 1;
@@ -2512,6 +3030,10 @@ static int has_backup(uint32_t g)
 
 int tfs4_format(uint32_t base, uint32_t sectors)
 {
+    /* what the cache holds is of the file system this one replaces (its
+       owner synced it first): none of it is to land on the new one */
+    bc_drop();
+    fs.mounted = 0;
     const uint32_t bs = 4096, spb = 8, isize = 256, bpg = bs * 8;
     uint64_t total = sectors / spb;
     if (total > 0xFFFFFFFFull)

@@ -728,8 +728,9 @@ uint64_t proc64_mmap_file(const char *name, uint64_t *size_out,
  * the file. We walk pages, not blocks: the page is the unit the
  * processor calls "dirty" for us, and only such pages are copied here.
  * The rest of the walk mirrors the fill on a page fault - the same
- * block numbers, worked out when the mapping was set up, only with
- * blk_write instead of blk_read.
+ * block numbers, worked out when the mapping was set up, written
+ * through the file system's memory (fs_block_store) so that read()
+ * sees them too.
  *
  * Returns the number of pages flushed.
  */
@@ -780,7 +781,7 @@ uint64_t proc64_msync(void)
                     break;
                 uint32_t block = task64_mmap_block(va,
                                     (uint32_t)(offset / bs) + b);
-                blk_write(fs_block_lba(block), bs / 512, src + b * bs);
+                fs_block_store(block, src + b * bs);
             }
             paging64_file_clean(va);
             sent_back_n++;

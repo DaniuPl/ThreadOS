@@ -199,7 +199,9 @@ int isr64_page_in(uint64_t addr)
             uint32_t block = task64_mmap_block(addr, first + b);
             if (!block)
                 break;
-            blk_read(fs_block_lba(block), bs / 512, dst + b * bs);
+            /* as the file system has it in memory, if it does: a
+               write() a moment ago may not be on the disk yet */
+            fs_block_fill(block, dst + b * bs);
         }
         uint64_t right = PG_USER | PG_NX;
         if (write)

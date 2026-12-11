@@ -18,4 +18,8 @@ int tfs4_mount(void);
    labelled ThreadOS, the root and lost+found. 1 when it worked. */
 int tfs4_format(uint32_t base, uint32_t sectors);
 
+/* What the block cache holds onto the disk (FS_SYNC_* of fsbackend.h):
+   0, or -1 when a write failed */
+int tfs4_sync(int how);
+
 #endif

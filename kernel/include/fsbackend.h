@@ -44,6 +44,19 @@ struct fs_backend {
     uint32_t (*block_lba)(uint32_t block);
     uint32_t (*block_size)(void);
     void (*usage)(uint64_t *used, uint64_t *total);
+    /* What is only in memory onto the disk (FS_SYNC_*); a format that
+       writes everything at once has none */
+    int (*sync)(int how);
+    /* A file block for a mapping, as the format holds it - from a page
+       fault, so without stepping into its state (0, or -1 to read the
+       disk) - and a mapping's page written back */
+    int (*block_fill)(uint32_t block, void *dst);
+    int (*block_store)(uint32_t block, const void *src);
 };
+
+/* sync's 'how' */
+#define FS_SYNC_IDLE 0   /* the flusher's look: only when it is time */
+#define FS_SYNC_ALL  1   /* everything, and the disk's own cache emptied */
+#define FS_SYNC_DOWN 2   /* the same, the file system then marked clean */
 
 #endif

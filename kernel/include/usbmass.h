@@ -32,5 +32,6 @@ int usbmass_present(int unit);
 /* Reading and writing whole sectors. 0 = done, -1 = error. */
 int usbmass_read(int unit, uint32_t lba, uint32_t count, void *buf);
 int usbmass_write(int unit, uint32_t lba, uint32_t count, const void *buf);
+int usbmass_flush(int unit);
 
 #endif

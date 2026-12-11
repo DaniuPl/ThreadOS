@@ -27,6 +27,7 @@
 #include "include/printk.h"
 #include "include/task.h"
 #include "include/pit.h"
+#include "include/fs.h"
 
 void acpios_worker(void *arg);
 void acpios_calibrate(void);
@@ -216,6 +217,12 @@ static void power_thread(void *arg)
             button_pressed = 0;
             button_count++;
             printk("[acpi] the power button\n");
+            /* whatever comes of it - a question on the screen, or the
+               power gone - the disk is up to date first. The line
+               after is what the tests wait for before they switch a
+               machine off. */
+            fs_sync();
+            printk("[acpi] the disk is up to date\n");
             if (desktop_power_button() < 0) {
                 printk("[acpi] no desktop to ask: switching off\n");
                 acpi_poweroff();

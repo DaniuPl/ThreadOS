@@ -2268,7 +2268,9 @@ class Qemu:
         # test did not ask for one.
         self.text_on_serial = (not cdrom and not esp and not uefi and
                                "nodesktop" in (append or "").split())
-        if self.text_on_serial and not serial:
+        # A port is there in any case: close() reads on it whether the
+        # kernel has written its disk back (settle)
+        if not serial:
             serial = tempfile.mktemp(suffix=".log")
             self._own_serial = serial
         self.serial_path = serial
@@ -3584,7 +3586,42 @@ class Qemu:
             time.sleep(0.3)
         return False
 
-    def close(self):
+    # What the kernel says once its power button has had the disk
+    # written back (kernel/power.c), and how long that may take
+    SETTLED = "[acpi] the disk is up to date"
+    SETTLE_TIMEOUT = 15
+
+    def settle(self):
+        """The disk as the system leaves it when it is switched off:
+        TFS4 keeps what is written in a cache and writes it back in the
+        background, so a machine killed at once leaves its disk as a
+        power cut would - names and data still in memory. The power
+        button has the kernel write everything back first (and say so),
+        as it does before any question about switching off. Only for a
+        machine that has a TFS4 volume (the cache is TFS4's) and is
+        still running; True when the disk was written back."""
+        if self.proc.poll() is not None or "] TFS4: " not in self.serial():
+            return False
+        start = len(self.serial())
+        try:
+            self.cmd({"execute": "system_powerdown"})
+        except RuntimeError:
+            return False
+        deadline = time.time() + self.SETTLE_TIMEOUT
+        while time.time() < deadline:
+            if self.SETTLED in self.serial()[start:]:
+                return True
+            if self.proc.poll() is not None:
+                return False
+            time.sleep(0.2)
+        return False
+
+    def close(self, settle=True):
+        """The machine gone. 'settle' (the default) switches it off as
+        a person would first - see settle(); a test of what a power cut
+        leaves says settle=False."""
+        if settle:
+            self.settle()
         if self in _LIVE:
             _LIVE.remove(self)
         self.proc.kill()

@@ -325,6 +325,14 @@ it, and to README's prerequisites.
 
 ### Stage 6 - a block cache and concurrency - about 2 days
 
+- **6a done** (journal: "TFS4 stage 6a"): kernel/bcache.c, write-back
+  with soft-updates-style edges and disk flushes between ordered
+  writes; sync, fsync and the power button; the volume's clean flag
+  and a recount at an unclean mount; swap's blocks kept out of the
+  cache. Mappings are filled from the cache but still copies -
+  `MAP_SHARED` of a file through musl is refused as before. Left for
+  6b: the file system lock and the two-cores test below.
+
 - A block cache (LRU, write-back, `sync` every few seconds and at
   shutdown, and `fsync` that really writes); a filesystem lock instead
   of disabling interrupts around disk I/O; the filesystem out from

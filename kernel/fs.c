@@ -23,6 +23,7 @@
 #include "include/string.h"
 #include "include/printk.h"
 #include "include/blk.h"
+#include "include/task.h"
 
 static const struct fs_backend *be;
 static int err;
@@ -99,14 +100,42 @@ static int disk_is_blank(void)
 }
 
 static void changed(void);
+static void flusher_start(void);
+
+/* The disk it is on (blk's numbering) */
+static int be_disk = -1;
 
 /* A file system to run on from now: a listing in progress belonged to
    the one before */
 static int use(const struct fs_backend *b)
 {
     be = b;
+    be_disk = blk_current();
     changed();
+    if (b->sync)
+        flusher_start();
     return 1;
+}
+
+/* The file system run on until now, before another takes its place:
+   what it holds in memory belongs on its disk, not on the next one */
+static void leave(void)
+{
+    if (be && be->sync)
+        be->sync(FS_SYNC_ALL);
+    be = 0;
+}
+
+/* A disk about to be written over from its first sector (the
+   installer's new partition table): the file system on it, when it is
+   the one in use, writes back now - onto its own blocks, before they
+   are anybody else's - and is let go of. Kept, it would write the rest
+   later, from the flusher or the next sync, over the new table and
+   whatever follows it. */
+void fs_let_go(int disk)
+{
+    if (be && be_disk == disk)
+        leave();
 }
 
 /* What the disk holds decides, in this order:
@@ -208,7 +237,7 @@ int fs_format_now(int partition)
     uint32_t base, sectors;
     if (!format_where(partition, &base, &sectors))
         return 0;
-    be = 0;
+    leave();
     if (!tfs4_format(base, sectors) || !tfs4_mount())
         return 0;
     return use(&tfs4_backend);
@@ -216,7 +245,7 @@ int fs_format_now(int partition)
 
 int fs_format_tfs3(int partition)
 {
-    be = 0;
+    leave();
     if (!tfs3_format(partition))
         return 0;
     return use(&tfs3_backend);
@@ -497,6 +526,55 @@ uint32_t fs_file_block(int slot, uint32_t index, int alloc)
 uint32_t fs_block_lba(uint32_t block)
 {
     return be ? be->block_lba(block) : 0;
+}
+
+int fs_block_fill(uint32_t block, void *dst)
+{
+    if (!be)
+        return -1;
+    if (be->block_fill)
+        return be->block_fill(block, dst);
+    return blk_read(be->block_lba(block), be->block_size() / 512, dst);
+}
+
+int fs_block_store(uint32_t block, const void *src)
+{
+    if (!be)
+        return -1;
+    if (be->block_store)
+        return be->block_store(block, src);
+    return blk_write(be->block_lba(block), be->block_size() / 512, src);
+}
+
+/* --- writing back --- */
+
+int fs_sync(void)
+{
+    return be && be->sync ? be->sync(FS_SYNC_ALL) : 0;
+}
+
+int fs_shutdown(void)
+{
+    return be && be->sync ? be->sync(FS_SYNC_DOWN) : 0;
+}
+
+/* Twice a second a look at whether the file system has changes to
+   write back: it decides whether it is time */
+static void flusher(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        task_sleep(500);
+        if (be && be->sync)
+            be->sync(FS_SYNC_IDLE);
+    }
+}
+
+static void flusher_start(void)
+{
+    static int started;
+    if (!started && task_create("fsflush", flusher, 0))
+        started = 1;
 }
 
 void fs_usage(uint64_t *used, uint64_t *total)

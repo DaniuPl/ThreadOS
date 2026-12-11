@@ -2606,6 +2606,9 @@ void proc_syscall(struct trap_frame *f)
     case SYS64_NOW_PLAYING:
         r = win_call(p, x[8], x);
         break;
+    case SYS64_SYNC:
+        r = 0;                           /* files here are the initrd's */
+        break;
     default:
         r = -1;                          /* not on this kernel yet */
         break;

@@ -24,5 +24,6 @@ uint32_t ata_sectors(void);
    Returns 0 on success, -1 on error. */
 int ata_read_sector(uint32_t lba, void *buf);
 int ata_write_sector(uint32_t lba, const void *buf);
+int ata_flush(void);
 
 #endif

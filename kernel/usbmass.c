@@ -399,3 +399,14 @@ int usbmass_write(int unit, uint32_t lba, uint32_t count_sec,
         return -1;
     return 0;
 }
+
+/* SYNCHRONIZE CACHE (10), the whole medium: a stick that keeps writes
+   in a buffer of its own puts them down. One that does not know the
+   command refuses it, which leaves nothing to wait for either. */
+int usbmass_flush(int unit)
+{
+    if (unit < 0 || unit >= count || units[unit].gone)
+        return -1;
+    uint8_t sync10[10] = { 0x35, 0 };
+    return command(&units[unit], sync10, 10, 0, 0, 0);
+}

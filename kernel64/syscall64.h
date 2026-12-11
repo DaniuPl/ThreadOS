@@ -256,6 +256,10 @@ struct machstat64 {
     char disk[16];               /* the disk in use's kind: "NVMe" */
     char net[24];                /* the network card's */
 };
+/* What the file system holds in memory onto the disk, the disk's own
+   cache emptied (sync, fsync, fdatasync, syncfs) -> 0, or -1 when a
+   write failed */
+#define SYS64_SYNC 138
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

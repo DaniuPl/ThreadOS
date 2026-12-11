@@ -89,9 +89,10 @@ ready:
         printk("[ !! ] Swap: could not allocate the blocks\n");
         return;
     }
-    /* Set the file size so that 'fls' and 'df' show the space as taken */
-    char zero = 0;
-    fs_write_at(f, (uint64_t)slots * PAGE_SIZE - 1, &zero, 1);
+    /* Set the file size so that 'fls' and 'df' show the space as taken
+       (by its length alone: a write would go through the cache to a
+       block that is swap's) */
+    fs_truncate_to(f, (uint64_t)slots * PAGE_SIZE);
     slot_count = slots;
 
     pmm_set_reclaim(task_reclaim_page);

@@ -63,5 +63,8 @@ void blk_usb_gone(int unit);
    it itself. 0 = OK, -1 = error. */
 int blk_read(uint32_t lba, uint32_t count, void *buf);
 int blk_write(uint32_t lba, uint32_t count, const void *buf);
+/* The disk's own write cache emptied onto its medium, so that what was
+   written before is there when the power goes: 0, or -1 */
+int blk_flush(void);
 
 #endif

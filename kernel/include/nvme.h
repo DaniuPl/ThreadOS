@@ -19,5 +19,7 @@ int nvme_present(void);
 uint32_t nvme_sectors(void);
 int nvme_read(uint32_t lba, uint32_t count, void *buf);
 int nvme_write(uint32_t lba, uint32_t count, const void *buf);
+/* The controller's write cache emptied onto the medium */
+int nvme_flush(void);
 
 #endif

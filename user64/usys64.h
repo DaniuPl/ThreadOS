@@ -110,6 +110,8 @@
    machine's (struct procstat, struct machstat below) */
 #define SYS64_PROCSTAT 136
 #define SYS64_MACHSTAT 137
+/* The file system's memory onto the disk, and the disk's cache emptied */
+#define SYS64_SYNC     138
 #define SYS64_UI_LOOK  69
 #define SYS64_NOTIFY   70
 #define SYS64_BG_PREVIEW 71
@@ -1126,6 +1128,11 @@ struct machstat {
 static inline int sys_machstat(struct machstat *out)
 {
     return (int)syscall64(SYS64_MACHSTAT, (int64_t)(uintptr_t)out, 0);
+}
+
+static inline int sys_sync(void)
+{
+    return (int)syscall64(SYS64_SYNC, 0, 0);
 }
 
 static inline int vol_mount(int disk, uint32_t lba)

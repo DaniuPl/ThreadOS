@@ -12835,3 +12835,95 @@ works and is checked by `make test`.
       the root, off the stack (AddressSanitizer). A node is now judged
       at its end only if one is held; the last new tree is that one
       end too many, which the earlier version fails.
+- [x] **TFS4 stage 6a: a block cache that writes back, in order**
+      (kernel/bcache.c and include/bcache.h new, kernel/tfs4.c,
+      kernel/fs.c, kernel/include/fs.h, fsbackend.h, tfs4.h, install.c,
+      kernel/blk.c, ahci.c, ata.c, nvme.c, usbmass.c, swap.c,
+      tfs3to4.c, acpi.c, power.c, kernel64/syscall64.c, shell64.c,
+      isr64.c, proc64.c, kernelarm64/proc.c, user64/usys64.h,
+      libc/overlay/src/threados/syscall.c, libc/tests/fssync.c,
+      scripts/tests/t_tfs4sync.py, scripts/ptest.py,
+      tests/fuzz/tfs4_harness.c, scripts/fuzz_parsers.py)
+      TFS4 wrote every changed block through to the disk before the
+      call that changed it returned, so the order of its writes was the
+      order of its code. A file written in small pieces cost several
+      disk writes a piece: a screenshot, 1.4 MB in 600 writes, was some
+      four thousand. Now its blocks live in kernel/bcache.c, a cache of
+      page frames (a thirty-second of the RAM, 32 to 8192 blocks, LRU).
+      Blocks are written back when the system has been quiet for a
+      second or a block has waited five (the "fsflush" thread looks
+      every half second), at sync, before the power goes, or when a
+      frame is wanted for another block. The order a power cut depends
+      on is kept by edges TFS4 declares, as in BSD's soft updates, much
+      simplified. "P after D" holds back P until D, as it was then, is
+      on the disk. Writing P writes what it follows first. An edge that
+      would close a cycle is not made; its target is written there and
+      then. The edges are: a new inode after its bitmap bit and its
+      blocks, a name after the inode it names, a new directory's inode
+      after its parent's link count (e2fsck counts the ".." of every
+      directory in use, named or not), the old name of a rename after
+      the new one, a moved directory's ".." after its new parent's
+      count, and freed bits after the inode and pointer blocks that let
+      go of them. A disk with a write cache of its own may reorder what
+      it was given, so a block that follows another is written only
+      after a FLUSH CACHE since its predecessor went: once per run of
+      ordered writes, not per block. blk_flush() sends one to an AHCI
+      disk (FLUSH CACHE EXT), an IDE one, an NVMe one (Flush) and a USB
+      stick (SYNCHRONIZE CACHE). sync(2), fsync and fdatasync (system
+      call 138; through musl as well) and the shell's 'sync' write
+      everything back, flush, and say whether a write failed. fsync of
+      a descriptor that is not open is EBADF; of a directory, 0. The
+      power button writes everything back first and says so ("[acpi]
+      the disk is up to date"), whatever it asks next. Switching off
+      and restarting write everything and mark the volume clean;
+      mounting marks it in use. A start that finds it was not unmounted
+      cleanly takes the free counts from the bitmaps and says so.
+      Mappings are filled from the cache and msync stores into it, so a
+      file just written maps as written. Swap's file is reserved with
+      blocks that never enter the cache (zeroed on the disk). It cannot
+      be read, written, cut short, removed or renamed through the file
+      system while swap holds it. The shell's 'sync' prints the cache's
+      counters. The installer, before it writes a new partition table
+      over a whole disk, has the file system in use let go of it
+      (fs_let_go) when it is on that disk - the blank disk the live
+      system formatted when it started. Its last blocks go back where
+      they belong first, and nothing after: kept, they were written
+      later over the new table and the EFI partition (appsinst found
+      it).
+      Tests. The fuzz harness runs the cache at eight blocks, so it
+      writes back all the time, and logs every write and flush after
+      the mount. scripts/fuzz_parsers.py (tfs4_crash_points) rebuilds
+      the disk after every write, and inside every stretch between two
+      flushes in the reverse order too. That is 381 disks from the
+      kernel's mkfs and two mke2fs images under a day's writing:
+      directories made, moved between and within directories and
+      removed, a file renamed over another, swap's file reserved. Each
+      must leave e2fsck -fn nothing but leaks (bits set that nothing
+      uses, stale counts, an inode with no name, a link count above
+      its names), and every file the writing leaves alone must be
+      there, unchanged, by debugfs. The first runs found five orders
+      missing: an inode before its bit, barriers lost for a block not
+      in the cache, freed bits before the pointers to them were
+      cleared, a directory's inode before its parent's count, and a
+      block written on its way to a cycle's target losing its
+      barrier. With each of three fixes undone, the check fails where
+      e2fsck on the finished disk alone (tfs4_e2fsck) did not.
+      t_tfs4sync (new) runs on SATA and NVMe disks. 3000 appends of 14
+      bytes reach the disk as 17 writes, where writing through costs at
+      least 3000. fsync says 0 and sends a FLUSH CACHE, and is EBADF on
+      a closed descriptor and 0 on a directory. 'sync' flushes, and
+      after it QEMU is killed: e2fsck finds nothing, every byte is
+      there, and the volume is marked in use. With its free counts made
+      wrong on the host, the next start says it was not unmounted
+      cleanly and recounts. A file written and left alone reaches the
+      disk within seconds. The power button switches off a machine
+      with no desktop once the disk is up to date: clean by e2fsck,
+      marked clean, and the start after has nothing to recount. NVMe's
+      Flush is seen through QEMU's pci_nvme_flush_ns trace, since its
+      controller does not count flushes. ptest's Qemu.close() now
+      presses the power button and waits for the kernel's line before
+      it kills a machine that has a TFS4 volume, so every group reads
+      the disk the system would leave (settle=False for a power cut).
+      Still to do (stage 6b): a file system lock instead of interrupts
+      off around its calls, and the file system out from under the big
+      kernel lock.

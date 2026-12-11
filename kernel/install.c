@@ -347,6 +347,10 @@ static int step_wipe(int n)
 
     switch (n) {
     case 0:
+        /* the live system may be running on this very disk (a blank
+           one it formatted when it started): it writes back what it
+           has now, and nothing after, or the table goes under it */
+        fs_let_go(blk_current());
         return gpt_make(plan.esp_mib) < 0 ? -1 : 0;
     case 1: {
         int np = part_scan();

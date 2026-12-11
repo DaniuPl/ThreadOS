@@ -32,5 +32,7 @@ uint32_t ahci_sectors(void);
    without any help from paging. 0 = OK, -1 = error. */
 int ahci_read(uint32_t lba, uint32_t count, void *buf);
 int ahci_write(uint32_t lba, uint32_t count, const void *buf);
+/* The disk's write cache emptied onto the medium (FLUSH CACHE EXT) */
+int ahci_flush(void);
 
 #endif

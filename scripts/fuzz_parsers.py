@@ -42,6 +42,7 @@ Usage: python3 scripts/fuzz_parsers.py [number_of_cases]
 import math
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -642,22 +643,31 @@ def build_wlan(workdir):
 
 
 def build_tfs4(workdir):
-    """The kernel's tfs4.c, with stand-ins for what it reaches past the
-    disk: interrupts, the heap (the host's), the partition table and
-    the task's rights. The block layer is the harness's own."""
+    """The kernel's tfs4.c and its block cache (bcache.c), with stand-ins
+    for what they reach past the disk: interrupts, the heap (the
+    host's), page frames, the clock, the partition table and the task's
+    rights. The block layer is the harness's own."""
     tree = os.path.join(workdir, "tfs4")
     inc = os.path.join(tree, "kernel", "include")
     os.makedirs(inc)
     os.makedirs(os.path.join(tree, "kernel64"))
-    for name in ("tfs4.h", "fsbackend.h", "fs.h", "part.h", "rtc.h"):
+    for name in ("tfs4.h", "fsbackend.h", "fs.h", "part.h", "rtc.h",
+                 "bcache.h"):
         shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
-    shutil.copy(os.path.join(ROOT, "kernel", "tfs4.c"),
-                os.path.join(tree, "kernel"))
+    for name in ("tfs4.c", "bcache.c"):
+        shutil.copy(os.path.join(ROOT, "kernel", name),
+                    os.path.join(tree, "kernel"))
     stubs = {
         "blk.h": "#include <stdint.h>\nint blk_present(void);\n"
                  "uint32_t blk_sectors(void);\n"
                  "int blk_read(uint32_t lba, uint32_t n, void *buf);\n"
-                 "int blk_write(uint32_t lba, uint32_t n, const void *buf);\n",
+                 "int blk_write(uint32_t lba, uint32_t n, const void *buf);\n"
+                 "int blk_current(void);\nint blk_use(int i);\n"
+                 "int blk_flush(void);\n",
+        "pmm.h": "#include <stdint.h>\n#define PAGE_SIZE 4096u\n"
+                 "uint32_t pmm_alloc_frame(void);\n"
+                 "uint32_t pmm_ram_kib(void);\n",
+        "pit.h": "#include <stdint.h>\nuint32_t pit_ticks(void);\n",
         "random.h": "#include <stdint.h>\n"
                     "void random_bytes(void *out, uint32_t n);\n",
         "heap.h": "#include <stdlib.h>\n#define kmalloc malloc\n"
@@ -680,7 +690,8 @@ def build_tfs4(workdir):
     binary = os.path.join(workdir, "t4harness")
     must(["gcc", *SAN, "-w", "-I", os.path.join(tree, "kernel"), "-o", binary,
           os.path.join(FUZZ, "tfs4_harness.c"),
-          os.path.join(tree, "kernel", "tfs4.c")], "the TFS4 harness")
+          os.path.join(tree, "kernel", "tfs4.c"),
+          os.path.join(tree, "kernel", "bcache.c")], "the TFS4 harness")
     return binary
 
 
@@ -742,6 +753,158 @@ def tfs4_e2fsck(binary, workdir, seeds):
                 errors="replace")[-800:]))
         if os.path.exists(out):
             os.unlink(out)
+    return wrong
+
+
+# What e2fsck -fn may say about a disk a crash stopped: space and inodes
+# not given back yet (a bitmap bit set that nothing uses, a count from
+# before, an inode whose last name is gone, a link count above the
+# names) - what a check sweeps up and the kernel's mount recounts. A
+# bit clear under something in use, a name to a freed inode, a ".." to
+# the wrong parent, a count below the names are not on the list.
+TFS4_LEAKS = [re.compile(r) for r in (
+    r"Pass \d",
+    r"e2fsck \d",
+    r"\S+: \d+/\d+ files \(",
+    r"\S+: \*+ WARNING: Filesystem still has errors \*+$",
+    r"(Fix|Clear|Connect to /lost\+found)\? no$",
+    r"(Block|Inode) bitmap differences:( +-(\d+|\(\d+--\d+\)))+$",
+    r"Free (blocks|inodes) count wrong( for group #\d+)? "
+    r"\(\d+, counted=\d+\)\.$",
+    r"Directories count wrong for group #\d+ \(\d+, counted=\d+\)\.$",
+    r"Unattached (zero-length )?inode \d+(\.  Clear\? no)?$",
+    r"Unconnected directory inode \d+ \(.*\)$",
+    r"'\.\.' in .* should be <The NULL inode> \(0\)\.$",
+    r"Deleted inode \d+ has zero dtime\.  Fix\? no$")]
+
+
+def tfs4_harm(report):
+    """The lines of an e2fsck -fn report that are not a leak"""
+    bad = []
+    for ln in report.splitlines():
+        if not ln.strip() or any(r.match(ln) for r in TFS4_LEAKS):
+            continue
+        m = re.match(r"Inode \d+ ref count is (\d+), should be (\d+)\.  "
+                     r"Fix\? no$", ln)
+        if m and int(m.group(1)) > int(m.group(2)):
+            continue
+        bad.append(ln)
+    return bad
+
+
+def tfs4_files(image, workdir):
+    """Every file and symbolic link on an ext2 image, by debugfs, which
+    shares no code with the kernel: path -> contents or link target"""
+    out = os.path.join(workdir, "tfs4-files")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    subprocess.run(["debugfs", "-R", "rdump / " + out, image],
+                   capture_output=True)
+    got = {}
+    for top, dirs, names in os.walk(out):
+        for n in names + dirs:
+            p = os.path.join(top, n)
+            key = os.path.relpath(p, out)
+            if os.path.islink(p):
+                got[key] = "->" + os.readlink(p)
+            elif os.path.isfile(p):
+                with open(p, "rb") as f:
+                    got[key] = f.read()
+    shutil.rmtree(out, ignore_errors=True)
+    return got
+
+
+def tfs4_crash_points(binary, workdir, seeds):
+    """The disk as a machine switched off mid-way would leave it. The
+    harness logs every write and disk flush its writing does (kernel's
+    block cache at eight blocks, so it writes back all the time); the
+    disk is rebuilt after each write, and inside each stretch between
+    two flushes - which a disk may put on the medium in any order - in
+    the reverse order as well. e2fsck may find only leaks (TFS4_LEAKS);
+    and every file the writing leaves as it was - there before and
+    after - is there, the same, at every point."""
+    wrong = []
+    if not shutil.which("e2fsck") or not shutil.which("debugfs"):
+        return [("e2fsck", "e2fsprogs is not installed")]
+    pre = os.path.join(workdir, "tfs4-crash")
+    state = os.path.join(workdir, "tfs4-state.img")
+    cases = [(["--format", "2"], "mkfs of 2 MiB")]
+    for i, seed in enumerate(seeds):
+        p = os.path.join(workdir, "tfs4-crash%d.img" % i)
+        with open(p, "wb") as f:
+            f.write(seed)
+        cases.append(([p], "mke2fs's image %d" % i))
+    for args, what in cases:
+        final = os.path.join(workdir, "tfs4-final.img")
+        run = subprocess.run([binary] + args, capture_output=True,
+                             env={"TFS4_CRASH": pre, "TFS4_OUT": final},
+                             timeout=120)
+        if run.returncode or not os.path.exists(pre + ".log"):
+            wrong.append((what, "the harness: %d %s" % (
+                run.returncode, run.stderr.decode(errors="replace")[-800:])))
+            continue
+        with open(pre + ".base", "rb") as f:
+            base = f.read()
+        with open(pre + ".log", "rb") as f:
+            log = f.read()
+        ops, i = [], 0
+        while i < len(log):
+            if log[i:i + 1] == b"F":
+                ops.append(None)
+                i += 1
+                continue
+            lba, n = struct.unpack("<II", log[i + 1:i + 9])
+            ops.append((lba * 512, log[i + 9:i + 9 + 512 * n]))
+            i += 9 + 512 * n
+        with open(state, "wb") as f:
+            f.write(base)
+        before = tfs4_files(state, workdir)
+        after = tfs4_files(final, workdir)
+        kept = {k: v for k, v in before.items() if after.get(k) == v}
+        writes = sum(1 for op in ops if op)
+        # nothing to judge if the writing never reached the disk, or left
+        # nothing of what was there (a disk made blank has nothing)
+        if writes < 20 or (before and len(kept) < 3):
+            wrong.append((what, "%d writes, %d files kept: the case does "
+                          "not exercise the order" % (writes, len(kept))))
+            continue
+        points = []
+        img = bytearray(base)
+        for k, op in enumerate([op for op in ops if op]):
+            img[op[0]:op[0] + len(op[1])] = op[1]
+            points.append(("after write %d" % (k + 1), bytes(img)))
+        img, stretch, flushes = bytearray(base), [], 0
+        for op in ops + [None]:
+            if op:
+                stretch.append(op)
+                continue
+            flushes += 1
+            mixed = bytearray(img)
+            for j, w in enumerate(reversed(stretch[1:])):
+                mixed[w[0]:w[0] + len(w[1])] = w[1]
+                points.append(("the stretch before flush %d, its last %d "
+                               "writes first" % (flushes, j + 1),
+                               bytes(mixed)))
+            for w in stretch:
+                img[w[0]:w[0] + len(w[1])] = w[1]
+            stretch = []
+        for where, disk in points:
+            with open(state, "wb") as f:
+                f.write(disk)
+            fsck = subprocess.run(["e2fsck", "-fn", state],
+                                  capture_output=True, text=True)
+            bad = tfs4_harm(fsck.stdout)
+            if fsck.returncode >= 8:
+                bad.append("e2fsck could not check it: " + fsck.stderr)
+            have = tfs4_files(state, workdir)
+            bad += ["%s is %s" % (k, "gone" if k not in have else "changed")
+                    for k, v in kept.items() if have.get(k) != v]
+            if bad:
+                wrong.append(("%s, %s" % (what, where), "\n".join(bad)))
+                break
+        for name in (pre + ".base", pre + ".log", state, final):
+            if os.path.exists(name):
+                os.unlink(name)
     return wrong
 
 
@@ -2916,6 +3079,12 @@ def main():
         print("  TFS4's writing against e2fsck: %d wrong" % len(wrong))
         for what, why in wrong:
             failures.append(("tfs4e2fsck", what, why))
+        wrong = tfs4_crash_points(mbinaries["tfs4"], workdir,
+                                  corpus["tfs4"])
+        print("  TFS4 switched off mid-way against e2fsck: %d wrong"
+              % len(wrong))
+        for what, why in wrong:
+            failures.append(("tfs4crash", what, why))
         bad = gif_pixels(binary)
         print("  GIFs against Pillow's reading of them: %d wrong" % len(bad))
         for b in bad:

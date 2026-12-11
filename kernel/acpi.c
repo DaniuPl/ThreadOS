@@ -21,6 +21,7 @@
 #include "include/acpi.h"
 #include "include/printk.h"
 #include "include/string.h"
+#include "include/fs.h"
 #include "include/io.h"
 
 /* The only thing in this file that depends on the processor mode: the
@@ -284,6 +285,9 @@ const char *acpi_oem(void)
 
 void acpi_poweroff(void)
 {
+    /* what the file system holds in memory, onto the disk - and the
+       disk marked as left cleanly - before there is no power for it */
+    fs_shutdown();
     if (!ready)
         return;
 
@@ -302,6 +306,7 @@ void acpi_poweroff(void)
 
 int acpi_reboot(void)
 {
+    fs_shutdown();
     /* The reset register only exists from ACPI 2.0 and not everyone fills
    it in */
     if (!fadt || fadt->header.length < sizeof(struct fadt) ||

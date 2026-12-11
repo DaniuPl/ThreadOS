@@ -48,6 +48,7 @@
 #include "../kernel/include/smpthreads.h"
 #include "../kernel/include/io.h"
 #include "../kernel/include/fs.h"
+#include "../kernel/include/bcache.h"
 #include "../kernel/include/fatcmd.h"
 #include "../kernel/include/install.h"
 #include "../kernel/include/hwinfo.h"
@@ -132,7 +133,7 @@ static void cmd_help(void)
     printk("Commands: help, ps, mem, set, ls, disk, fls, pwd, cd <dir>,\n");
     printk("          mkdir <dir>, cat <file>, write <file> <text>,\n");
     printk("          rm <file>, cp <source> <target>, uptime, date,\n");
-    printk("          run <program>, clear, df, format [N]\n");
+    printk("          run <program>, clear, df, sync, format [N]\n");
     printk("          ifconfig, arp, netstat, ping <address>, dns <ip>,\n");
     printk("          gfx, desktop,\n");
     printk("          reboot, poweroff, smp, smpmem, smpthreads\n");
@@ -913,6 +914,21 @@ static void cmd_df(void)
            (uint32_t)((total - used) * kib), fs_block_size());
 }
 
+/* Everything the file system holds in memory onto the disk now, and
+   what its cache has done since the start - the numbers the tests of
+   writing back read */
+static void cmd_sync(void)
+{
+    int r = fs_sync();
+    uint32_t written, hits, misses, cached, cap, barriers;
+    bc_stats(&written, &hits, &misses, &cached, &cap, &barriers);
+    printk("sync: %s; the cache holds %u of at most %u blocks, has written "
+           "%u back (%u disk flushes to keep an order), answered %u reads "
+           "and went to the disk for %u\n",
+           r < 0 ? "A WRITE FAILED" : "on the disk", cached, cap, written,
+           barriers, hits, misses);
+}
+
 /* Installing onto the machine's own disk.
  *
  * Reading and printing first, then a person saying yes, and only then
@@ -1445,6 +1461,8 @@ static void execute(const char *line)
         hwinfo_disk_read(line + sizeof("disks read") - 1);
     } else if (!strcmp(line, "df")) {
         cmd_df();
+    } else if (!strcmp(line, "sync")) {
+        cmd_sync();
     } else if (!strcmp(line, "netstat")) {
         tcp_dump();
     } else if (!strcmp(line, "crash")) {

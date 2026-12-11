@@ -97,6 +97,7 @@ struct fis_h2d {
 #define CMD_READ_DMA   0x25      /* READ DMA EXT (LBA48) */
 #define CMD_WRITE_DMA  0x35      /* WRITE DMA EXT (LBA48) */
 #define CMD_IDENTIFY   0xEC
+#define CMD_FLUSH_EXT  0xEA      /* FLUSH CACHE EXT: no data */
 
 #define PORT_CMD_ST    0x0001    /* start - the controller processes commands */
 #define PORT_CMD_FRE   0x0010    /* receiving FIS frames */
@@ -180,26 +181,29 @@ static void port_start(struct hba_port *p)
 }
 
 /* Assembles a command in slot 0 and waits for it to finish.
-   'write' = the direction, 'buf' must be physically contiguous. */
+   'write' = the direction, 'buf' must be physically contiguous; a
+   command without data (a flush) has no buffer and no region. */
 static int run_command(uint8_t command, uint32_t lba, uint32_t count,
                        void *buf, uint32_t bytes, int write)
 {
-    if (!port || bytes == 0 || bytes > PRDT_MAX * 4u * 1024 * 1024)
+    if (!port || bytes > PRDT_MAX * 4u * 1024 * 1024 || (bytes && !buf))
         return -1;
 
     port->is = (uint32_t)-1;                 /* clear the old notifications */
 
     cmd_list[0].flags = (uint16_t)((sizeof(struct fis_h2d) / 4) |
                                    (write ? (1u << 6) : 0));
-    cmd_list[0].prdtl = 1;
+    cmd_list[0].prdtl = bytes ? 1 : 0;
     cmd_list[0].prdbc = 0;
     cmd_list[0].ctba = (uint32_t)(uintptr_t)cmd_tbl;
     cmd_list[0].ctbau = 0;
 
     memset(cmd_tbl, 0, sizeof(*cmd_tbl));
-    cmd_tbl->prdt[0].dba = (uint32_t)(uintptr_t)buf;
-    cmd_tbl->prdt[0].dbau = 0;
-    cmd_tbl->prdt[0].dbc = bytes - 1;        /* the count is taken from zero */
+    if (bytes) {
+        cmd_tbl->prdt[0].dba = (uint32_t)(uintptr_t)buf;
+        cmd_tbl->prdt[0].dbau = 0;
+        cmd_tbl->prdt[0].dbc = bytes - 1;    /* the count is taken from zero */
+    }
 
     struct fis_h2d *fis = (struct fis_h2d *)cmd_tbl->cfis;
     fis->type = FIS_TYPE_H2D;
@@ -341,4 +345,11 @@ int ahci_write(uint32_t lba, uint32_t count, const void *buf)
         return -1;
     return run_command(CMD_WRITE_DMA, lba, count, (void *)buf,
                        count * SECTOR, 1);
+}
+
+int ahci_flush(void)
+{
+    if (!port)
+        return -1;
+    return run_command(CMD_FLUSH_EXT, 0, 0, 0, 0, 0);
 }

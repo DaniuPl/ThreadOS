@@ -59,6 +59,7 @@
 #define ADM_IDENTIFY  0x06
 
 /* Data commands */
+#define IO_FLUSH 0x00
 #define IO_WRITE 0x01
 #define IO_READ  0x02
 
@@ -248,6 +249,20 @@ int nvme_write(uint32_t lba, uint32_t count, const void *buf)
         count -= chunk;
     }
     return 0;
+}
+
+/* What the controller holds in a write cache of its own, onto the
+   medium: what a file system waits for between writes that must reach
+   it in order */
+int nvme_flush(void)
+{
+    if (!present)
+        return -1;
+    struct command p;
+    memset(&p, 0, sizeof(p));
+    p.opcode = IO_FLUSH;
+    p.nsid = 1;
+    return io(&p) == 0 ? 0 : -1;
 }
 
 /* Asks for the description of namespace number 1: how many blocks it

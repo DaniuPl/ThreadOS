@@ -9,27 +9,72 @@
  * its middle and at its end, its blocks asked the way a mapping asks.
  * Then it is written: a file made, filled past its direct blocks,
  * cut back, moved into a new directory, the first file found renamed
- * and removed - on a damaged disk the bitmaps, counts and directories
- * the writing trusts are damaged too. The sanitizers watch every read
- * and write; a mount that fails is a fine answer.
+ * and removed, a directory moved, a swap file reserved - on a damaged
+ * disk the bitmaps, counts and directories the writing trusts are
+ * damaged too. The sanitizers watch every read and write; a mount that
+ * fails is a fine answer.
+ *
+ * The block cache (kernel/bcache.c) runs with eight blocks, so that it
+ * writes back - in the order it keeps - all the time. With TFS4_CRASH
+ * set, every write and disk flush after the mount is logged to
+ * $TFS4_CRASH.log over the image as it was then ($TFS4_CRASH.base):
+ * scripts/fuzz_parsers.py replays them, stopping after each, and asks
+ * e2fsck what a machine switched off there would find.
  *
  * Built by scripts/fuzz_parsers.py with stand-ins for the block layer,
- * the partition table and the task's rights (none of which the image
- * can reach). Usage: tfs4_harness <image>
+ * page frames, the clock, the partition table and the task's rights
+ * (none of which the image can reach). Usage: tfs4_harness <image>
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "include/tfs4.h"
+#include "include/bcache.h"
 #include "include/rtc.h"
 
 static unsigned char *disk;
 static size_t disk_len;
+static FILE *crash_log;
 
 int blk_present(void) { return 1; }
 uint32_t blk_sectors(void) { return (uint32_t)(disk_len / 512); }
+int blk_current(void) { return 0; }
+int blk_use(int i) { return i == 0 ? 0 : -1; }
+
+int blk_flush(void)
+{
+    if (crash_log)
+        fputc('F', crash_log);
+    return 0;
+}
+
+/* The cache's frames, below 4 GiB as the kernel's are: it keeps their
+   addresses in 32 bits */
+static unsigned char *arena;
+static uint32_t arena_used;
+#define ARENA_FRAMES 64
+
+uint32_t pmm_alloc_frame(void)
+{
+    if (!arena) {
+        arena = mmap(0, ARENA_FRAMES * 4096, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        if (arena == MAP_FAILED) {
+            arena = 0;
+            return 0;
+        }
+    }
+    if (arena_used >= ARENA_FRAMES)
+        return 0;
+    return (uint32_t)(uintptr_t)(arena + 4096 * arena_used++);
+}
+
+uint32_t pmm_ram_kib(void) { return 65536; }
+static uint32_t clock_ticks;
+uint32_t pit_ticks(void) { return clock_ticks; }
 
 int blk_read(uint32_t lba, uint32_t count, void *buf)
 {
@@ -44,7 +89,30 @@ int blk_write(uint32_t lba, uint32_t count, const void *buf)
     if ((uint64_t)(lba + (uint64_t)count) * 512 > disk_len)
         return -1;
     memcpy(disk + (size_t)lba * 512, buf, (size_t)count * 512);
+    if (crash_log) {
+        fputc('W', crash_log);
+        fwrite(&lba, 4, 1, crash_log);
+        fwrite(&count, 4, 1, crash_log);
+        fwrite(buf, 512, count, crash_log);
+    }
     return 0;
+}
+
+/* From here on every write is one a crash may stop after */
+static void crash_start(void)
+{
+    const char *at = getenv("TFS4_CRASH");
+    if (!at)
+        return;
+    static char name[4096];
+    snprintf(name, sizeof(name), "%s.base", at);
+    FILE *f = fopen(name, "wb");
+    if (!f)
+        return;
+    fwrite(disk, 1, disk_len, f);
+    fclose(f);
+    snprintf(name, sizeof(name), "%s.log", at);
+    crash_log = fopen(name, "wb");
 }
 
 void rtc_read(struct rtc_time *t)
@@ -136,6 +204,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2)
         return 2;
+    bc_limit(8);
     if (!strcmp(argv[1], "--format") && argc > 2) {
         if (format_case(atol(argv[2])))
             return 1;
@@ -158,6 +227,7 @@ int main(int argc, char **argv)
     fclose(fh);
     if (tfs4_mount()) {
 mounted:
+        crash_start();
         walk(FS_ROOT, 0);
         /* for whoever wants to see that the cases reach the files */
         if (getenv("TFS4_SAY"))
@@ -178,8 +248,10 @@ mounted:
             b->write_at(f, 5u << 20, data, 4096);
             b->truncate_to(f, 3000);
             b->read_at(f, 0, data, 4096);
-            b->file_block(f, 40, 1);
         }
+        /* a quiet second: the flusher's look writes back */
+        clock_ticks += 600;
+        tfs4_sync(FS_SYNC_IDLE);
         if (f >= 0) {
             b->chmod(f, 0640);
             b->utimes(f, 1000000000, FS_TIME_NOW);
@@ -205,8 +277,44 @@ mounted:
             b->unlink(FS_ROOT, "/renamed-first");
         }
         b->unlink(FS_ROOT, "/lost+found");
+
+        /* a directory moved between directories and within one; a file
+           renamed over another, then into a directory */
+        b->mkdir(FS_ROOT, "/fuzz-d1");
+        b->mkdir(FS_ROOT, "/fuzz-d1/sub");
+        b->mkdir(FS_ROOT, "/fuzz-d2");
+        b->rename(FS_ROOT, "/fuzz-d1/sub", "/fuzz-d2/sub");
+        b->rename(FS_ROOT, "/fuzz-d2/sub", "/fuzz-d2/sub2");
+        int fa = b->open(FS_ROOT, "/fuzz-a", 1);
+        int fb = b->open(FS_ROOT, "/fuzz-b", 1);
+        if (fa >= 0 && fb >= 0) {
+            b->write_at(fa, 0, data, 5000);
+            b->write_at(fb, 0, data + 7, 3000);
+        }
+        b->rename(FS_ROOT, "/fuzz-a", "/fuzz-b");
+        b->rename(FS_ROOT, "/fuzz-b", "/fuzz-d2/b");
+
+        /* swap's file: its blocks reserved, then neither read, cut nor
+           removed through the file system */
+        int sw = b->open(FS_ROOT, "/swap.sys", 1);
+        if (sw >= 0) {
+            for (uint32_t i = 0; i < 6; i++)
+                b->file_block(sw, i, 1);
+            b->truncate_to(sw, 6 * (uint64_t)b->block_size());
+            b->read_at(sw, 0, data, 16);
+            b->truncate_to(sw, 0);
+            b->unlink(FS_ROOT, "/swap.sys");
+            b->rename(FS_ROOT, "/swap.sys", "/fuzz-d2/swap");
+        }
         held = 0;                          /* and now closed */
         b->slot_closed(12);
+        /* switched off as the system does it: everything written, the
+           file system marked clean */
+        tfs4_sync(FS_SYNC_DOWN);
+        if (crash_log) {
+            fclose(crash_log);
+            crash_log = 0;
+        }
     }
     /* the disk as the writing left it, for e2fsck to judge (a clean
        image in must come out clean) */

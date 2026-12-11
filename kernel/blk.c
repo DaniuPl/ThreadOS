@@ -38,6 +38,7 @@ struct dev {
        a disk a fixed price before the first byte moves, so the two
        together say whether a filesystem talks to it sensibly */
     uint32_t written, writes;
+    uint32_t flushes;            /* times its write cache was emptied */
 };
 
 static struct dev devs[BLK_MAX];
@@ -75,6 +76,7 @@ static void add(enum backend kind, int unit, uint32_t sectors)
     devs[ndevs].gone = 0;
     devs[ndevs].written = 0;
     devs[ndevs].writes = 0;
+    devs[ndevs].flushes = 0;
     ndevs++;
 }
 
@@ -302,6 +304,23 @@ int blk_write(uint32_t lba, uint32_t count, const void *buf)
         done += n;
     }
     return 0;
+}
+
+/* The current disk's own write cache onto its medium. ATA PIO flushes
+   after every sector already; the others are asked now. */
+int blk_flush(void)
+{
+    if (cur < 0 || devs[cur].gone)
+        return -1;
+    point();
+    devs[cur].flushes++;
+    if (devs[cur].kind == BLK_NVME)
+        return nvme_flush();
+    if (devs[cur].kind == BLK_AHCI)
+        return ahci_flush();
+    if (devs[cur].kind == BLK_USB)
+        return usbmass_flush(devs[cur].unit);
+    return ata_flush();
 }
 
 /* Nothing past the device's end, whoever asks: what lies past it is

@@ -141,6 +141,7 @@ long __tos_unix(long n, long fd, long b, long c, long d, long e, long f);
 #define T_ACCESS   128
 #define T_UMASK    129
 #define T_FSERRNO  130               /* why the last file call failed */
+#define T_SYNC     138               /* the file system onto its disk */
 #define T_STAT_NOFOLLOW 1
 #define T_OPEN_EXCL  4
 #define T_OPEN_WRITE 8
@@ -1790,7 +1791,23 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 	}
 	case SYS_fsync:
 	case SYS_fdatasync:
-	case SYS_sync:       return 0;
+	case SYS_syncfs: {
+		/* one file system, written back as a whole: what one file
+		   needs on the disk is what they all get. Only an open
+		   descriptor may ask: one of the kernel's is free when its
+		   kind is K_NONE (bar the console's 0 to 2); one this
+		   library makes itself - a directory, which programs sync
+		   after a rename - is open when it has a status. */
+		struct fdinfo fi;
+		struct kstat ks;
+		if (a >= T_FDS ? !__tos_net_owns(SYS_fstat, a) ||
+		                 __tos_net(SYS_fstat, a, (long)&ks, 0, 0, 0, 0) < 0
+		               : a < 0 || fdinfo(a, &fi) < 0 ||
+		                 (fi.kind == K_NONE && a > 2))
+			return -EBADF;
+		return tos(T_SYNC, 0, 0, 0, 0) < 0 ? -EIO : 0;
+	}
+	case SYS_sync:       tos(T_SYNC, 0, 0, 0, 0); return 0;
 	case SYS_ftruncate: {
 		struct fdinfo fi;
 		if (a < 0 || a >= T_FDS || fdinfo(a, &fi) < 0 ||

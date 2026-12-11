@@ -239,3 +239,17 @@ int ata_write_sector(uint32_t lba, const void *buf)
     ata_delay();
     return ata_wait_not_busy();
 }
+
+/* The drive's buffer onto the platter with no write before it: what
+   the block layer asks of every disk between writes that must land in
+   order (each sector written here is flushed already) */
+int ata_flush(void)
+{
+    outb(ATA_DRIVE, (uint8_t)(0xE0 | (unit << 4)));
+    ata_delay();
+    if (ata_wait_not_busy() < 0)
+        return -1;
+    outb(ATA_CMD, CMD_FLUSH);
+    ata_delay();
+    return ata_wait_not_busy();
+}

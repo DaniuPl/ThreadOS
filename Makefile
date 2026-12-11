@@ -153,7 +153,7 @@ LDFLAGS64 := -m64 -ffreestanding -nostdlib -static -no-pie -T kernel64/linker64.
              -Wl,--build-id=none -Wl,--no-warn-rwx-segments
 
 SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pmm heap initrd \
-            kbdmap pci ata ahci nvme blk fs tfs3 tfs4 tfs3to4 rtl8139 net dhcp tcp video \
+            kbdmap pci ata ahci nvme blk bcache fs tfs3 tfs4 tfs3to4 rtl8139 net dhcp tcp video \
             mouse desktop acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
             e1000 rtl8168 virtio_net netdev smp random hid hidin gatt sbc a2dp sound iwlwifi acpios power \
@@ -606,6 +606,12 @@ $(BUILD)/user64/fswalk.elf: libc/tests/fswalk.c user/usha256.h $(LIBC64) \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/fswalk.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/fswalk.o) -o $@
 
+# Small writes, fsync and mappings over TFS4's block cache (t_tfs4sync)
+$(BUILD)/user64/fssync.elf: libc/tests/fssync.c $(LIBC64) libc/libc64.ld \
+                            | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/fssync.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/fssync.o) -o $@
+
 # A day of writing for e2fsck to judge afterwards (t_tfs4write)
 $(BUILD)/user64/fswrite.elf: libc/tests/fswrite.c $(LIBC64) libc/libc64.ld \
                              | $(BUILD)/user64 $(BUILD)/libc64
@@ -907,6 +913,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/forkrace.elf $(BUILD)/user64/swaprace.elf \
                $(BUILD)/user64/pathtest.elf $(BUILD)/user64/fswalk.elf \
                $(BUILD)/user64/fswrite.elf $(BUILD)/user64/permtest.elf \
+               $(BUILD)/user64/fssync.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/pulook.elf $(BUILD)/user64/pudemo.elf \
@@ -2373,6 +2380,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    pathtest=$(BUILD)/user64/pathtest.elf \
 	    fswalk=$(BUILD)/user64/fswalk.elf \
 	    fswrite=$(BUILD)/user64/fswrite.elf \
+	    fssync=$(BUILD)/user64/fssync.elf \
 	    permtest=$(BUILD)/user64/permtest.elf \
 	    longpath64=$(BUILD)/user64/longpath64.elf \
 	    bigmap=$(BUILD)/user64/bigmap.elf \

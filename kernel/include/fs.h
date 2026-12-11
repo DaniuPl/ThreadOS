@@ -50,6 +50,9 @@ int fs_ready(void);
    partition are left exactly as they were. Startup never does this to
    a disk that has anything on it - see fs_init. */
 int fs_format_now(int partition);
+/* The file system in use, if it is on 'disk' (blk's numbering), written
+   back and let go of: that disk is about to be written over as a whole */
+void fs_let_go(int disk);
 /* The same with TFS3, the format before TFS4: only so that the move
    from it can be tested on a TFS3 this system wrote ('format3') */
 int fs_format_tfs3(int partition);
@@ -170,13 +173,28 @@ int fs_readlink(int cwd, const char *path, char *buf, uint32_t cap);
 int fs_access(int cwd, const char *path, int mode);
 
 /* --- Raw blocks, for swap and file mappings ---
-   They read and write a file's blocks straight through blk_*, past the
-   file system: the block size, the block under the 'index'-th block of
-   a file (alloc=1 allocates it; 0 = none, or an error), and the disk
-   sector a block starts at. */
+   The block size, the block under the 'index'-th block of a file
+   (alloc=1 allocates it - swap's way of taking its file, which is then
+   swap's alone; 0 = none, or an error), and the disk sector a block
+   starts at. Swap goes to its sectors through blk_*; a mapping goes
+   through these two, which see what the file system has in memory:
+   a block's bytes for a page fault (safe there: they change nothing),
+   and a page written back by msync. */
 uint32_t fs_block_size(void);
 uint32_t fs_file_block(int slot, uint32_t index, int alloc);
 uint32_t fs_block_lba(uint32_t block);
+int fs_block_fill(uint32_t block, void *dst);
+int fs_block_store(uint32_t block, const void *src);
+
+/* --- What is in memory onto the disk ---
+   TFS4 keeps blocks in memory and writes them back by itself when the
+   system is quiet for a moment (a thread started by fs_init). fs_sync
+   writes everything now and has the disk empty its own cache - sync(),
+   fsync(), the 'sync' command, the power button; fs_shutdown also marks
+   the file system cleanly unmounted, just before the power goes. 0, or
+   -1 when a write failed. */
+int fs_sync(void);
+int fs_shutdown(void);
 
 /* --- Convenience operations for the kernel shell (always in the root) --- */
 int fs_write(const char *name, const void *data, uint32_t len);
