@@ -1,17 +1,21 @@
 /* The page allocator of the ARM64 kernel
  *
  * The x86 kernels build theirs from the Multiboot memory map; here the
- * memory comes from the device tree, as one range. Everything else is
- * the same promise kernel/include/pmm.h makes - which is the point: the
- * shared kernel/heap.c is built on it unchanged.
+ * memory comes from the device tree. One run of pages covers it from
+ * its lowest address to its highest; what lies between a phone's
+ * memory ranges, and the no-map regions its firmware keeps (mmu.c
+ * leaves both unmapped), is a hole: taken for good, and counted
+ * neither as RAM nor as used. Everything else is the same promise
+ * kernel/include/pmm.h makes - which is the point: the shared
+ * kernel/heap.c is built on it unchanged.
  *
  * A count of owners per 4 KiB page, 0 for a free one: a page shared
  * after fork, copied on the first write, and the pages of shared memory
  * mapped by several programs have more than one, and go back only with
  * the last (pmm_frame_ref). Taken from the start: what lies below
  * first_free, and then whatever pmm_reserve is told is in use - the
- * kernel with its .bss, the device tree and the ramdisk, wherever the
- * bootloader put each. The interface speaks 32-bit addresses, so only RAM
+ * kernel with its .bss, the device tree, the ramdisk, wherever the
+ * bootloader put each, and the regions the tree reserves. The interface speaks 32-bit addresses, so only RAM
  * below 4 GiB is handed out; on virt that is the first three gigabytes,
  * which is more than this kernel will want for a long time.
  *
@@ -28,8 +32,10 @@
 #define MAX_FRAMES (3u << 18)            /* 3 GiB of 4 KiB pages */
 
 static uint16_t refs[MAX_FRAMES];
+#define HOLE 0xFFFF                      /* refs of a page that is not RAM */
 static uint64_t base;                    /* the first page's address */
 static uint32_t frames, used, hint;
+static uint32_t holes;                   /* pages that are not RAM */
 static uint32_t ram_kib;
 static struct spinlock lock = SPINLOCK_FREE;
 
@@ -65,6 +71,32 @@ void pmm_init_range(uint64_t ram_base, uint64_t ram_size, uint64_t first_free)
     for (uint32_t i = 0; i < frames && i < reserved; i++)
         mark(i, 1);
     used = reserved < frames ? (uint32_t)reserved : frames;
+    holes = 0;
+}
+
+/* Pages that are not RAM to use: taken, and out of the count. Called
+   before anything is reserved there; a page reserved already moves from
+   used to the hole. */
+void pmm_hole(uint64_t start, uint64_t size)
+{
+    if (!size || start + size <= base)
+        return;
+    uint64_t first = start > base ? (start - base) / PAGE_SIZE : 0;
+    uint64_t end = (start + size - base + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t kib = 0;
+    for (uint64_t i = first; i < end && i < frames; i++) {
+        if (refs[i] == HOLE)
+            continue;
+        if (taken((uint32_t)i))
+            used--;
+        refs[i] = HOLE;
+        holes++;
+        kib += PAGE_SIZE / 1024;
+    }
+    /* Above the pages counted here (4 GiB), by its size */
+    if (end > frames)
+        kib += (end - (first > frames ? first : frames)) * (PAGE_SIZE / 1024);
+    ram_kib = kib < ram_kib ? ram_kib - (uint32_t)kib : 0;
 }
 
 /* Pages something else is in, wherever they are: the device tree a
@@ -132,7 +164,7 @@ void pmm_free_frame(uint32_t addr)
     if (i == ~0u)
         return;
     irqflags_t f = spin_lock_irq(&lock);
-    if (taken(i) && --refs[i] == 0)
+    if (taken(i) && refs[i] != HOLE && --refs[i] == 0)
         used--;
     spin_unlock_irq(&lock, f);
 }
@@ -143,7 +175,7 @@ void pmm_frame_ref(uint32_t addr)
     if (i == ~0u)
         return;
     irqflags_t f = spin_lock_irq(&lock);
-    if (taken(i) && refs[i] < 0xFFFF)
+    if (taken(i) && refs[i] < HOLE - 1)
         refs[i]++;
     spin_unlock_irq(&lock, f);
 }
@@ -154,6 +186,6 @@ uint32_t pmm_frame_refs(uint32_t addr)
     return i == ~0u ? 0 : refs[i];
 }
 
-uint32_t pmm_total_frames(void) { return frames; }
+uint32_t pmm_total_frames(void) { return frames - holes; }
 uint32_t pmm_used_frames(void)  { return used; }
 uint32_t pmm_ram_kib(void)      { return ram_kib; }

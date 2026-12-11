@@ -1558,13 +1558,18 @@ def build_fdt(workdir):
 
 
 def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
-             bootargs=None, psci="hvc", initrd=None):
+             bootargs=None, psci="hvc", initrd=None, mem_ranges=None,
+             memreserve=(), resmem=None, resmem_cells=None):
     """A flattened device tree laid out the way QEMU's virt machine lays
     out its own: a UART, an interrupt controller (with a child node of
     its own), a memory node, the cores under /cpus next to a cpu-map
     that is not a core, and /chosen - with, given initrd=(start, end,
-    cells), where a bootloader put the ramdisk. Written from the
-    specification (v17), not by the code under test."""
+    cells), where a bootloader put the ramdisk. A phone's bootloader
+    adds more: mem_ranges=[(base, size), ...] in one node in place of
+    mem_mib's, the header's /memreserve/ pairs, and /reserved-memory
+    with resmem=[(name, [(base, size), ...], {"no-map": b"", ...})] -
+    in cells of its own if resmem_cells=(address, size). Written from
+    the specification (v17), not by the code under test."""
     strings, names = bytearray(), {}
     st = bytearray()
 
@@ -1622,9 +1627,40 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
         prop("compatible", b"arm,gic-v3\0")
         prop("reg", reg(0x08000000, 0x10000) + reg(0x080A0000, 0xF60000))
     end()
-    memory(0x40000000, mem_mib << 20)
+    if mem_ranges:
+        begin("memory@%x" % mem_ranges[0][0])
+        prop("reg", b"".join(reg(b, n) for b, n in mem_ranges))
+        prop("device_type", b"memory\0")
+        end()
+    else:
+        memory(0x40000000, mem_mib << 20)
     if more_memory:
         memory(*more_memory)
+    if resmem is not None:
+        ac, sc = resmem_cells or (2, size_cells)
+
+        def rreg(base, size):
+            out = cells(base >> 32, base & 0xFFFFFFFF) if ac == 2 \
+                else cells(base)
+            return out + (cells(size >> 32, size & 0xFFFFFFFF) if sc == 2
+                          else cells(size))
+        begin("reserved-memory")
+        prop("#address-cells", cells(ac))
+        prop("#size-cells", cells(sc))
+        prop("ranges", b"")
+        for name, ranges, more in resmem:
+            begin(name)
+            # Some properties before the range, some after: the reader
+            # must not care where in the node no-map is
+            for k, v in more.items():
+                if k != "no-map":
+                    prop(k, v)
+            if ranges:
+                prop("reg", b"".join(rreg(b, n) for b, n in ranges))
+            if "no-map" in more:
+                prop("no-map", b"")
+            end()
+        end()
     begin("cpus")
     prop("#address-cells", cells(1))
     prop("#size-cells", cells(0))
@@ -1657,7 +1693,8 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     end()
     st.extend(struct.pack(">I", 9))
 
-    reserve = b"\0" * 16
+    reserve = b"".join(struct.pack(">QQ", a, n) for a, n in memreserve) + \
+        b"\0" * 16
     off_struct = 40 + len(reserve)
     off_strings = off_struct + len(st)
     total = off_strings + len(strings)
@@ -1667,45 +1704,107 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
 
 
 _GIC2 = " gic=v2 dist=0x8000000 cpu=0x8010000"
+# virt's 256 MiB, nothing kept back
+_R256 = " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"
 FDT_TREES = [
     ("256 MiB and two cores", make_fdt(256, 2),
      "r=0 mem=256 MiB base=0x40000000 cpus=2" + _GIC2 +
-     " args=- psci=hvc ids=0,1 initrd=-"),
+     " args=- psci=hvc ids=0,1 initrd=-"
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
     ("a gigabyte, four cores, smc and a command line",
      make_fdt(1024, 4, bootargs="selftest=brk quiet", psci="smc"),
      "r=0 mem=1024 MiB base=0x40000000 cpus=4" + _GIC2 +
-     " args=selftest=brk quiet psci=smc ids=0,1,2,3 initrd=-"),
+     " args=selftest=brk quiet psci=smc ids=0,1,2,3 initrd=-"
+     " ranges=0x40000000+0x40000000 top=0x80000000 resv=-"),
     # More cores than are kept: all counted, the first eight's MPIDRs
     # kept, and nothing written past them
     ("nine cores", make_fdt(256, 9),
      "r=0 mem=256 MiB base=0x40000000 cpus=9" + _GIC2 +
-     " args=- psci=hvc ids=0,1,2,3,4,5,6,7 initrd=-"),
+     " args=- psci=hvc ids=0,1,2,3,4,5,6,7 initrd=-"
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
     # One-cell sizes, and memory in two places, the second above 4 GiB
     ("two memory ranges, one-cell sizes, no PSCI",
      make_fdt(512, 1, size_cells=1, more_memory=(0x100000000, 2048 << 20),
               psci=None),
      "r=0 mem=2560 MiB base=0x40000000 cpus=1" + _GIC2 +
-     " args=- psci=- ids=0 initrd=-"),
+     " args=- psci=- ids=0 initrd=-"
+     " ranges=0x40000000+0x20000000,0x100000000+0x80000000 "
+     "top=0x180000000 resv=-"),
     # The redistributors are its second range, where a v2 has its CPU
     # interface
     ("a GICv3", make_fdt(256, 1, gic=3),
      "r=0 mem=256 MiB base=0x40000000 cpus=1 gic=v3 dist=0x8000000 "
-     "cpu=0x80a0000 args=- psci=hvc ids=0 initrd=-"),
+     "cpu=0x80a0000 args=- psci=hvc ids=0 initrd=-"
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
     ("a tree cut short", make_fdt(256, 2)[:-40],
      "r=-1 mem=0 MiB base=0x0 cpus=0 gic=v0 dist=0x0 cpu=0x0 args=- "
-     "psci=- ids= initrd=-"),
+     "psci=- ids= initrd=- ranges=- top=0x0 resv=-"),
     # Where the ramdisk is: one cell each, as QEMU writes it, and two,
     # as U-Boot and a phone's bootloader do - above 4 GiB, where the
     # high word must not be lost
     ("a ramdisk in one-cell numbers", make_fdt(256, 1,
      initrd=(0x48000000, 0x481E8F35, 1)),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
-     " args=- psci=hvc ids=0 initrd=0x48000000-0x481e8f35"),
+     " args=- psci=hvc ids=0 initrd=0x48000000-0x481e8f35"
+     " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"),
     ("a ramdisk in two-cell numbers, above 4 GiB", make_fdt(
      512, 1, more_memory=(0x880000000, 4096 << 20),
      initrd=(0x8A0001234, 0x8A0400000, 2)),
      "r=0 mem=4608 MiB base=0x40000000 cpus=1" + _GIC2 +
-     " args=- psci=hvc ids=0 initrd=0x8a0001234-0x8a0400000"),
+     " args=- psci=hvc ids=0 initrd=0x8a0001234-0x8a0400000"
+     " ranges=0x40000000+0x20000000,0x880000000+0x100000000 "
+     "top=0x980000000 resv=-"),
+    # A phone's memory, the way a Qualcomm bootloader leaves it: RAM in
+    # ranges with holes, the header's /memreserve/, and /reserved-memory
+    # - kept back and mapped, kept back and never mapped (no-map, after
+    # its range or before it), two ranges in one region, a region
+    # switched off, one with only a size (the kernel's to place) and
+    # one in cells of the node's own, not the root's
+    ("a phone's memory", make_fdt(
+        0, 1,
+        mem_ranges=[(0x80000000, 0x3A00000), (0x8B000000, 0x5000000),
+                (0xA0000000, 0x60000000)],
+        memreserve=[(0x9FF00000, 0x100000)],
+        resmem=[("hyp@80000000", [(0x80000000, 0x600000)], {"no-map": b""}),
+                ("splash@5c000000", [(0xE1000000, 0x2300000)], {}),
+                ("modem@8b000000", [(0x8B000000, 0x1E00000),
+                                     (0x8D000000, 0x100000)],
+                 {"no-map": b"", "compatible": b"removed-dma-pool\0"}),
+                ("off@90000000", [(0x90000000, 0x1000)],
+                 {"no-map": b"", "status": b"disabled\0"}),
+                ("on@91000000", [(0x91000000, 0x1000)],
+                 {"status": b"okay\0"}),
+                ("pool", [], {"size": struct.pack(">Q", 0x400000),
+                              "reusable": b""})]),
+     "r=0 mem=1674 MiB base=0x80000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=- ranges=0x80000000+0x3a00000,"
+     "0x8b000000+0x5000000,0xa0000000+0x60000000 top=0x100000000 "
+     "resv=0x9ff00000+0x100000,0x80000000+0x600000!,0xe1000000+0x2300000,"
+     "0x8b000000+0x1e00000!,0x8d000000+0x100000!,0x91000000+0x1000"),
+    ("reserved memory in one-cell numbers", make_fdt(
+        256, 1, resmem_cells=(1, 1),
+        resmem=[("fb@48000000", [(0x48000000, 0x400000)], {"no-map": b""})]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256.replace("resv=-",
+     "resv=0x48000000+0x400000!")),
+    # A region whose size runs past the end of the address space keeps
+    # everything from its start up, not nothing
+    ("a region past the end of the address space", make_fdt(
+        256, 1, memreserve=[(0xFFFFFFFFFFFF0000, 0x20000)],
+        resmem=[("wrap@4f000000", [(0x4F000000, 0xFFFFFFFFFFFFF000)],
+                 {"no-map": b""})]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256.replace("resv=-",
+     "resv=0xffffffffffff0000+0x10000,0x4f000000+0xffffffffb1000000!")),
+    # More than the kernel keeps: the rest counted, never dropped quietly
+    ("seventy regions kept back", make_fdt(
+        256, 1, resmem=[("r@%x" % (0x48000000 + i * 0x10000),
+                         [(0x48000000 + i * 0x10000, 0x1000)], {})
+                        for i in range(70)]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256.replace("resv=-", "resv=" +
+     ",".join("0x%x+0x1000" % (0x48000000 + i * 0x10000)
+              for i in range(64))) + " lost=6"),
 ]
 
 

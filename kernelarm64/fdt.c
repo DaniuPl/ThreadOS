@@ -91,11 +91,34 @@ static int gic_kind(const uint8_t *val, uint32_t len)
     return 0;
 }
 
+/* One more range kept back; past the room it is counted as lost. One
+   that runs past the end of the address space is kept to its end: cut
+   short at the wrap, it would end below its start and keep nothing. */
+static void add_reserved(struct fdt_info *out, uint64_t start, uint64_t size,
+                         int nomap)
+{
+    if (!size)
+        return;
+    if (start + size < start)
+        size = 0 - start;
+    if (out->resv_n == FDT_MAX_RESERVED) {
+        out->resv_lost++;
+        return;
+    }
+    out->resv_start[out->resv_n] = start;
+    out->resv_size[out->resv_n] = size;
+    out->resv_nomap[out->resv_n] = (uint8_t)(nomap != 0);
+    out->resv_n++;
+}
+
 int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
 {
     const uint8_t *b = blob;
     out->mem_base = 0;
     out->mem_total = 0;
+    out->mem_top = 0;
+    out->mem_n = 0;
+    out->resv_n = out->resv_lost = 0;
     out->cpus = 0;
     out->gic_version = 0;
     out->gic_dist = 0;
@@ -123,12 +146,33 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
         return -1;
     const uint8_t *st = b + off_struct, *strs = b + off_strings;
 
+    /* The header's own list of memory to keep back (/memreserve/):
+       pairs of 64-bit numbers, address and size, ended by a pair of
+       zeros - which has to come before the tree ends */
+    uint32_t off_rsv = be32(b + 16);
+    for (;;) {
+        if (off_rsv > total || total - off_rsv < 16)
+            return -1;
+        uint64_t at = cells_value(b + off_rsv, 2);
+        uint64_t size = cells_value(b + off_rsv + 8, 2);
+        off_rsv += 16;
+        if (!at && !size)
+            break;
+        add_reserved(out, at, size, 0);
+    }
+
     /* The root says how many cells an address and a size take in its
        children's 'reg'. These are the specification's defaults. */
     uint32_t addr_cells = 2, size_cells = 1;
     int depth = 0;
     /* The node at depth 2 (a child of the root) now open */
     int in_memory = 0, in_cpus = 0, in_chosen = 0, in_psci = 0, gic = 0;
+    /* /reserved-memory, its children's cells, and the child now open:
+       its range, whether it may be mapped, whether it is switched off */
+    int in_resmem = 0, rm_nomap = 0, rm_off = 0;
+    uint32_t rm_acells = 2, rm_scells = 1;
+    const uint8_t *rm_reg = 0;
+    uint32_t rm_reg_len = 0;
     /* ... and what else it is, by its 'compatible', and its interrupt */
     int kind = DEV_OTHER;
     const uint8_t *irq = 0;
@@ -159,6 +203,9 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 in_cpus = n == 4 && starts_with(name, "cpus");
                 in_chosen = n == 6 && starts_with(name, "chosen");
                 in_psci = n == 4 && starts_with(name, "psci");
+                in_resmem = n == 15 && starts_with(name, "reserved-memory");
+                rm_acells = addr_cells;
+                rm_scells = size_cells;
                 gic = 0;
                 kind = DEV_OTHER;
                 irq = 0;
@@ -167,6 +214,10 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 reg_len = 0;
             } else if (depth == 3 && in_cpus && starts_with(name, "cpu@")) {
                 this_cpu = out->cpus++;
+            } else if (depth == 3 && in_resmem) {
+                rm_reg = 0;
+                rm_reg_len = 0;
+                rm_nomap = rm_off = 0;
             }
         } else if (tok == FDT_END_NODE) {
             if (depth == 2 && in_memory && reg) {
@@ -176,12 +227,33 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                     uint64_t base = cells_value(reg + i, addr_cells);
                     uint64_t size = cells_value(reg + i + 4 * addr_cells,
                                                 size_cells);
-                    if (!found_memory) {
+                    /* More ranges than there is room for are left out:
+                       memory not used, which is safe, unlike memory
+                       used that is not there */
+                    if (!size || out->mem_n == FDT_MAX_MEM ||
+                        base + size < base)
+                        continue;
+                    out->mem_start[out->mem_n] = base;
+                    out->mem_size[out->mem_n] = size;
+                    out->mem_n++;
+                    if (!found_memory || base < out->mem_base)
                         out->mem_base = base;
-                        found_memory = 1;
-                    }
+                    if (base + size > out->mem_top)
+                        out->mem_top = base + size;
+                    found_memory = 1;
                     out->mem_total += size;
                 }
+            }
+            /* A region of /reserved-memory with a place of its own -
+               every range of it. One with only a size is the kernel's
+               to place, and this kernel places none. */
+            if (depth == 3 && in_resmem && rm_reg && !rm_off) {
+                uint32_t pair = 4 * (rm_acells + rm_scells);
+                for (uint32_t i = 0; pair && i + pair <= rm_reg_len;
+                     i += pair)
+                    add_reserved(out, cells_value(rm_reg + i, rm_acells),
+                                 cells_value(rm_reg + i + 4 * rm_acells,
+                                             rm_scells), rm_nomap);
             }
             /* The first interrupt controller: its distributor, then
                a v2's CPU interface or a v3's first redistributor -
@@ -214,7 +286,10 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 }
             }
             if (depth == 2)
-                in_memory = in_cpus = in_chosen = in_psci = gic = 0;
+                in_memory = in_cpus = in_chosen = in_psci = gic =
+                    in_resmem = 0;
+            if (depth == 3)
+                rm_reg = 0;
             if (depth == 3)
                 this_cpu = -1;
             if (depth > 0)
@@ -255,6 +330,24 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 irq = val;
                 irq_len = len;
             }
+            else if (depth == 2 && in_resmem && len == 4 &&
+                     strcmp(pname, "#address-cells") == 0)
+                rm_acells = be32(val);
+            else if (depth == 2 && in_resmem && len == 4 &&
+                     strcmp(pname, "#size-cells") == 0)
+                rm_scells = be32(val);
+            else if (depth == 3 && in_resmem && strcmp(pname, "reg") == 0) {
+                rm_reg = val;
+                rm_reg_len = len;
+            } else if (depth == 3 && in_resmem &&
+                       strcmp(pname, "no-map") == 0)
+                rm_nomap = 1;
+            /* Linux passes over a region whose status is not "okay" */
+            else if (depth == 3 && in_resmem &&
+                     strcmp(pname, "status") == 0)
+                rm_off = !(len >= 3 && memcmp(val, "ok", 2) == 0 &&
+                           (val[2] == 0 || (len >= 5 &&
+                            memcmp(val, "okay", 5) == 0)));
             else if (depth == 2 && in_chosen &&
                      strcmp(pname, "bootargs") == 0 && len > 0 &&
                      val[len - 1] == 0)
@@ -288,7 +381,8 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
         }
         /* A number of cells this kernel cannot hold in 64 bits would
            read as nonsense; better to say the tree does not add up */
-        if (addr_cells > 2 || size_cells > 2)
+        if (addr_cells > 2 || size_cells > 2 || rm_acells > 2 ||
+            rm_scells > 2)
             return -1;
     }
     return 0;

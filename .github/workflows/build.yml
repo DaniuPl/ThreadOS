@@ -77,7 +77,7 @@ jobs:
             acpica-tools qemu-system-gui cmake ninja-build ruby \
             pkg-config gperf libglib2.0-dev libfontconfig-dev \
             libfreetype-dev python3-pil bison python3-cryptography \
-            gcc-aarch64-linux-gnu mkbootimg
+            gcc-aarch64-linux-gnu mkbootimg device-tree-compiler
           # (iasl, from acpica-tools, compiles the batteries t_power
           # gives the machine; qemu-system-gui has QEMU's SDL sound,
           # whose disk driver is t_mic's microphone; t_glib holds
@@ -85,7 +85,9 @@ jobs:
           # and FreeType, and t_images its pictures to Pillow's;
           # t_wpedeps holds libgcrypt and libtasn1 to the cryptography
           # package, which is OpenSSL; t_arm64bootimg holds the phone's
-          # boot image to AOSP's mkbootimg and unpack_bootimg)
+          # boot image to AOSP's mkbootimg and unpack_bootimg, and
+          # t_arm64memmap builds a phone's memory into QEMU's device
+          # tree with dtc)
           python3 -m pip install --user meson
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           # FreeType and fontTools are what the TrueType test compares
@@ -118,7 +120,7 @@ jobs:
       - name: The groups that cover the most ground
         if: github.event_name != 'schedule'
         run: |
-          make test J=2 T=k64core,k64shell,k64proc,k64disk,tfs,arm64boot,arm64image,arm64bootimg,arm64core,arm64threads,arm64mobile,arm64user,arm64libc,arm64net,arm64win,arm64rand,arm64apps,arm64sound,arm64tablet,libc,pthread,sqlite,socket,ipc,glib,images,xml,fontconfig,soup,isa,hostile,netcheck,fsbounds,pcitree,devices,bootsplash,wpedeps,bigprog,fat,aes,wpa,bt,usbdisk,usbnet,sound,xhci,ehci,ttf,uefi,threadboot,http,tls64,net64,desktop64,files,ginstal,stick,power
+          make test J=2 T=k64core,k64shell,k64proc,k64disk,tfs,arm64boot,arm64image,arm64bootimg,arm64memmap,arm64core,arm64threads,arm64mobile,arm64user,arm64libc,arm64net,arm64win,arm64rand,arm64apps,arm64sound,arm64tablet,libc,pthread,sqlite,socket,ipc,glib,images,xml,fontconfig,soup,isa,hostile,netcheck,fsbounds,pcitree,devices,bootsplash,wpedeps,bigprog,fat,aes,wpa,bt,usbdisk,usbnet,sound,xhci,ehci,ttf,uefi,threadboot,http,tls64,net64,desktop64,files,ginstal,stick,power
 
       - name: Everything, once a night
         if: github.event_name == 'schedule'

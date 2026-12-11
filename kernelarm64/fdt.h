@@ -13,9 +13,30 @@
 /* QEMU's virt machine has 32 virtio-mmio slots */
 #define FDT_MAX_VIRTIO 32
 
+/* A phone's bootloader writes its RAM as several ranges, with holes
+   for what is not the kernel's at all */
+#define FDT_MAX_MEM 16
+/* ... and keeps more back in /reserved-memory: the modem's, the DSPs',
+   TrustZone's, the screen the bootloader drew - three or four dozen on
+   a Qualcomm phone */
+#define FDT_MAX_RESERVED 64
+
 struct fdt_info {
-    uint64_t mem_base;       /* where the first memory range starts */
+    uint64_t mem_base;       /* where the lowest memory range starts */
+    uint64_t mem_top;        /* where the highest one ends */
     uint64_t mem_total;      /* every memory range, added up */
+    int mem_n;               /* the ranges, as the tree lists them */
+    uint64_t mem_start[FDT_MAX_MEM], mem_size[FDT_MAX_MEM];
+    /* Memory that is RAM but not the kernel's to hand out: the header's
+       /memreserve/ entries and the regions under /reserved-memory that
+       have a fixed place. no-map ones must not even be mapped - the
+       processor may read ahead into any mapped memory, and on a
+       Qualcomm phone a read of the modem's or TrustZone's memory resets
+       it. 'lost' counts what did not fit, so the kernel can refuse
+       rather than hand out memory it was told not to. */
+    int resv_n, resv_lost;
+    uint64_t resv_start[FDT_MAX_RESERVED], resv_size[FDT_MAX_RESERVED];
+    uint8_t resv_nomap[FDT_MAX_RESERVED];
     int cpus;                /* cores the board says it has */
     uint64_t cpu_id[8];      /* the first eight cores' MPIDRs, in order */
     int psci;                /* how to call the firmware: 1 hvc, 2 smc, 0 none */

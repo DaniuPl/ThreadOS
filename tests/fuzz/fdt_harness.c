@@ -62,6 +62,22 @@ int main(int argc, char **argv)
                (unsigned long long)fi.initrd_end);
     else
         printf(" initrd=-");
+    /* Every range of memory, and every one kept back ("!" for no-map) */
+    printf(" ranges=");
+    for (int i = 0; i < fi.mem_n; i++)
+        printf("%s0x%llx+0x%llx", i ? "," : "",
+               (unsigned long long)fi.mem_start[i],
+               (unsigned long long)fi.mem_size[i]);
+    printf("%s top=0x%llx resv=", fi.mem_n ? "" : "-",
+           (unsigned long long)fi.mem_top);
+    for (int i = 0; i < fi.resv_n; i++)
+        printf("%s0x%llx+0x%llx%s", i ? "," : "",
+               (unsigned long long)fi.resv_start[i],
+               (unsigned long long)fi.resv_size[i],
+               fi.resv_nomap[i] ? "!" : "");
+    printf("%s", fi.resv_n ? "" : "-");
+    if (fi.resv_lost)
+        printf(" lost=%d", fi.resv_lost);
     printf("\n");
     free(tree);
     return 0;

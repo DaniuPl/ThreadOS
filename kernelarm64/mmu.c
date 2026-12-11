@@ -8,8 +8,13 @@
  *
  *   the first gigabyte (flash, the GIC, the UART, other devices) as
  *   Device memory, in 2 MiB blocks, never executable;
- *   RAM, from the device tree, as Normal write-back memory, in 1 GiB
- *   blocks.
+ *   RAM, from the device tree, as Normal write-back memory: in 1 GiB
+ *   blocks where a gigabyte is all RAM, in 2 MiB blocks and 4 KiB pages
+ *   where it is not - around the holes between a phone's memory ranges
+ *   and its no-map regions, which are not mapped at all. The processor
+ *   may read ahead into anything mapped as Normal memory, and on a
+ *   Qualcomm phone a read of the modem's or TrustZone's memory resets
+ *   it.
  *
  * The first 2 MiB block is left out on purpose: address 0 is then not
  * the flash but a fault, and a null pointer is caught instead of read.
@@ -23,12 +28,22 @@
 #include "arm64.h"
 #include "proc.h"
 #include "../kernel/include/pmm.h"
+#include "fdt.h"
 
 extern char __kernel_start[];
 
 #define ENTRIES 512
 static uint64_t l1[ENTRIES] __attribute__((aligned(4096)));
 static uint64_t l2_low[ENTRIES] __attribute__((aligned(4096)));
+/* The finer tables for RAM, built before there is a page allocator to
+   take them from: a gigabyte that is not all RAM takes a level 2 table,
+   and a 2 MiB block that is not, a level 3 one. A phone's regions are
+   mostly whole megabytes, so few blocks need pages. */
+#define L2_POOL 16
+#define L3_POOL 64
+static uint64_t l2_pool[L2_POOL][ENTRIES] __attribute__((aligned(4096)));
+static uint64_t l3_pool[L3_POOL][ENTRIES] __attribute__((aligned(4096)));
+static int l2_used, l3_used;
 
 /* MAIR_EL1 holds eight memory kinds; a descriptor names one by index */
 #define ATTR_DEVICE 0               /* Device-nGnRE */
@@ -37,6 +52,7 @@ static uint64_t l2_low[ENTRIES] __attribute__((aligned(4096)));
 
 #define DESC_BLOCK  0x1UL
 #define DESC_TABLE  0x3UL
+#define DESC_PAGE   0x3UL
 #define ATTRIDX(i)  ((uint64_t)(i) << 2)
 #define SH_INNER    (3UL << 8)
 #define AF          (1UL << 10)     /* accessed: else the first touch faults */
@@ -46,13 +62,78 @@ static uint64_t l2_low[ENTRIES] __attribute__((aligned(4096)));
 #define GIB         (1UL << 30)
 #define MIB2        (1UL << 21)
 
-/* Built once, by the first core; every core then walks the same tables */
-int mmu_build(uint64_t ram_base, uint64_t ram_size)
+#define PAGE4K      4096UL
+
+/* How much of [a, a+len) the memory ranges cover - their union: a tree
+   whose ranges overlap must not make a hole look covered */
+static uint64_t ram_in(const struct fdt_info *fi, uint64_t a, uint64_t len)
 {
-    /* RAM in whole gigabytes, above the first: that is virt's map, and
-       anything else would need finer tables than these */
-    if (ram_size == 0 || (ram_base & (GIB - 1)) || ram_base < GIB ||
-        ram_base + ram_size > ENTRIES * GIB)
+    uint64_t at = a, end = a + len, sum = 0;
+    while (at < end) {
+        uint64_t next = end;
+        int in = 0;
+        for (int i = 0; i < fi->mem_n; i++) {
+            uint64_t lo = fi->mem_start[i], hi = lo + fi->mem_size[i];
+            if (lo <= at && hi > at) {
+                uint64_t stop = hi < end ? hi : end;
+                sum += stop - at;
+                at = stop;
+                in = 1;
+                break;
+            }
+            if (lo > at && lo < next)
+                next = lo;
+        }
+        if (!in)
+            at = next;
+    }
+    return sum;
+}
+
+/* Whether [a, a+len) touches a no-map region; 2 if one holds all of it */
+static int nomap_in(const struct fdt_info *fi, uint64_t a, uint64_t len)
+{
+    int touched = 0;
+    for (int i = 0; i < fi->resv_n; i++) {
+        if (!fi->resv_nomap[i])
+            continue;
+        uint64_t lo = fi->resv_start[i], hi = lo + fi->resv_size[i];
+        if (lo <= a && hi >= a + len)
+            return 2;
+        if (lo < a + len && hi > a)
+            touched = 1;
+    }
+    return touched;
+}
+
+/* All of it RAM to map, none of it, or some */
+enum { MAP_NONE, MAP_ALL, MAP_SOME };
+static int ram_kind(const struct fdt_info *fi, uint64_t a, uint64_t len)
+{
+    uint64_t ram = ram_in(fi, a, len);
+    int nomap = nomap_in(fi, a, len);
+    if (!ram || nomap == 2)
+        return MAP_NONE;
+    if (ram == len && !nomap)
+        return MAP_ALL;
+    return MAP_SOME;
+}
+
+/* Whether all of [a, a+len) is RAM these tables map, to the page */
+int mmu_ram_mapped(const struct fdt_info *fi, uint64_t a, uint64_t len)
+{
+    uint64_t lo = a & ~(PAGE4K - 1);
+    uint64_t hi = (a + len + PAGE4K - 1) & ~(PAGE4K - 1);
+    return len && hi > lo && ram_kind(fi, lo, hi - lo) == MAP_ALL;
+}
+
+/* Built once, by the first core; every core then walks the same tables */
+int mmu_build(const struct fdt_info *fi)
+{
+    /* RAM above the first gigabyte, which is devices, and below where
+       programs' addresses start */
+    if (fi->mem_n == 0 || fi->mem_base < GIB ||
+        fi->mem_top > (uint64_t)USER_L1_FIRST * GIB)
         return -1;
 
     for (unsigned i = 1; i < ENTRIES; i++)
@@ -65,10 +146,40 @@ int mmu_build(uint64_t ram_base, uint64_t ram_size)
        place to jump into. Finer than a gigabyte would need tables of
        2 MiB entries for the kernel's own, which is for later. */
     uint64_t kernel_gb = (uint64_t)(uintptr_t)__kernel_start / GIB;
-    for (uint64_t gb = ram_base / GIB; gb <= (ram_base + ram_size - 1) / GIB;
-         gb++)
-        l1[gb] = gb * GIB | ATTRIDX(ATTR_NORMAL) | SH_INNER | AF | UXN |
-                 (gb == kernel_gb ? 0 : PXN) | DESC_BLOCK;
+    l2_used = l3_used = 0;
+    for (uint64_t gb = fi->mem_base / GIB; gb <= (fi->mem_top - 1) / GIB;
+         gb++) {
+        uint64_t ram = ATTRIDX(ATTR_NORMAL) | SH_INNER | AF | UXN |
+                       (gb == kernel_gb ? 0 : PXN);
+        int kind = ram_kind(fi, gb * GIB, GIB);
+        if (kind == MAP_NONE)
+            continue;
+        if (kind == MAP_ALL) {
+            l1[gb] = gb * GIB | ram | DESC_BLOCK;
+            continue;
+        }
+        if (l2_used == L2_POOL)
+            return -2;
+        uint64_t *l2 = l2_pool[l2_used++];
+        for (unsigned i = 0; i < ENTRIES; i++) {
+            uint64_t at = gb * GIB + i * MIB2;
+            int k2 = ram_kind(fi, at, MIB2);
+            if (k2 == MAP_ALL)
+                l2[i] = at | ram | DESC_BLOCK;
+            if (k2 != MAP_SOME)
+                continue;
+            if (l3_used == L3_POOL)
+                return -2;
+            uint64_t *l3 = l3_pool[l3_used++];
+            for (unsigned j = 0; j < ENTRIES; j++) {
+                uint64_t pg = at + j * PAGE4K;
+                l3[j] = ram_kind(fi, pg, PAGE4K) == MAP_ALL
+                        ? pg | ram | DESC_PAGE : 0;
+            }
+            l2[i] = (uint64_t)(uintptr_t)l3 | DESC_TABLE;
+        }
+        l1[gb] = (uint64_t)(uintptr_t)l2 | DESC_TABLE;
+    }
     return 0;
 }
 
@@ -135,7 +246,6 @@ void mmu_switch_on(void)
  */
 
 
-#define DESC_PAGE   0x3UL
 #define AP_EL0_RW   (1UL << 6)
 #define AP_EL0_RO   (3UL << 6)
 #define NG          (1UL << 11)

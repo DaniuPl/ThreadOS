@@ -99,16 +99,51 @@ static const char *core_name(uint64_t midr)
     return 0;
 }
 
-/* Whether the ramdisk /chosen names can be ThreadOS's to read: inside
-   RAM, ending after it starts, and small enough for the initrd's 32-bit
-   sizes. The tree is the bootloader's word, and a wrong range would
-   otherwise send the page allocator and the scan below into memory
-   that is not there. */
+/* Whether the ramdisk /chosen names can be ThreadOS's to read: in RAM
+   the kernel maps, ending after it starts, and small enough for the
+   initrd's 32-bit sizes. The tree is the bootloader's word, and a wrong
+   range would otherwise send the page allocator and the scan below into
+   memory that is not there. */
 static int ramdisk_sane(const struct fdt_info *fi)
 {
     uint64_t lo = fi->initrd_start, hi = fi->initrd_end;
-    return lo >= fi->mem_base && hi > lo && hi - lo < 0xFFFFFFFFull &&
-           hi <= fi->mem_base + fi->mem_total;
+    return hi > lo && hi - lo < 0xFFFFFFFFull &&
+           mmu_ram_mapped(fi, lo, hi - lo);
+}
+
+/* What the tree says is not the kernel's: the holes between memory
+   ranges and the no-map regions are not RAM to it at all, the other
+   reserved regions are RAM someone else is using. */
+static void hold_back(const struct fdt_info *fi)
+{
+    uint64_t at = fi->mem_base;
+    for (;;) {
+        /* the next range up from at; the list is in the tree's order */
+        uint64_t next = fi->mem_top;
+        int any = 0;
+        for (int i = 0; i < fi->mem_n; i++) {
+            uint64_t lo = fi->mem_start[i], hi = lo + fi->mem_size[i];
+            if (lo <= at && hi > at) {
+                at = hi;
+                any = 1;
+                break;
+            }
+            if (lo > at && lo < next)
+                next = lo;
+        }
+        if (any)
+            continue;
+        if (at >= fi->mem_top)
+            break;
+        pmm_hole(at, next - at);
+        at = next;
+    }
+    for (int i = 0; i < fi->resv_n; i++)
+        if (fi->resv_nomap[i])
+            pmm_hole(fi->resv_start[i], fi->resv_size[i]);
+    for (int i = 0; i < fi->resv_n; i++)
+        if (!fi->resv_nomap[i])
+            pmm_reserve(fi->resv_start[i], fi->resv_size[i]);
 }
 
 /* The ramdisk a bootloader put in RAM and named in /chosen: QEMU's
@@ -358,13 +393,49 @@ static void selftest_abort(void)
     printk("Read address 0x10 without a fault (0x%x)\n", v);
 }
 
+/* The hexadecimal number after a word of the command line that starts
+   with 'key', or 0 */
+static uint64_t word_hex(const char *line, const char *key)
+{
+    size_t n = strlen(key);
+    for (const char *p = line; p && *p;) {
+        while (*p == ' ')
+            p++;
+        if (memcmp(p, key, n) == 0 && p[n] == '0' && p[n + 1] == 'x') {
+            uint64_t v = 0;
+            for (p += n + 2;; p++) {
+                int d = *p >= '0' && *p <= '9' ? *p - '0'
+                      : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : -1;
+                if (d < 0)
+                    return v;
+                v = v << 4 | (uint64_t)d;
+            }
+        }
+        while (*p && *p != ' ')
+            p++;
+    }
+    return 0;
+}
+
+/* peek=0x...: one read of that address, once the tables are the
+   kernel's. A test points it at what a device tree keeps from the
+   kernel - a no-map region, the hole between two memory ranges - where
+   the read has to end in a translation fault; mapped, it would just
+   read back whatever is there. */
+static void selftest_peek(uint64_t a)
+{
+    printk("Reading 0x%lx\n", a);
+    uint64_t v = *(volatile uint64_t *)(uintptr_t)a;
+    printk("Read 0x%lx without a fault (0x%lx)\n", a, v);
+}
+
 /* A 'ret' written into the last page of RAM, made visible to the
    instruction side, and called: outside the kernel's gigabyte RAM may
    not be run (mmu.c), so this has to end in an instruction abort. With
    one gigabyte there is no RAM outside the kernel's to try. */
-static void selftest_xn(uint64_t ram_base, uint64_t ram_size)
+static void selftest_xn(uint64_t ram_top)
 {
-    uint64_t last = ram_base + ram_size - 4096;
+    uint64_t last = ram_top - 4096;
     if (last / (1UL << 30) == (uint64_t)(uintptr_t)selftest_xn / (1UL << 30)) {
         printk("No RAM outside the kernel's gigabyte to try running\n");
         return;
@@ -530,13 +601,43 @@ void kmain(uint64_t x0)
         printk("The device tree does not add up - stopping here.\n");
         arm64_halt();
     }
-    printk("Memory: %lu MiB at 0x%lx\n", fi.mem_total >> 20, fi.mem_base);
+    if (fi.mem_n > 1)
+        printk("Memory: %lu MiB at 0x%lx, in %d ranges up to 0x%lx\n",
+               fi.mem_total >> 20, fi.mem_base, fi.mem_n, fi.mem_top);
+    else
+        printk("Memory: %lu MiB at 0x%lx\n", fi.mem_total >> 20, fi.mem_base);
+    if (fi.resv_n) {
+        uint64_t kept = 0, nomap = 0;
+        for (int i = 0; i < fi.resv_n; i++) {
+            kept += fi.resv_size[i];
+            if (fi.resv_nomap[i])
+                nomap += fi.resv_size[i];
+        }
+        printk("Reserved: %d regions, %lu KiB, %lu KiB of it not mapped\n",
+               fi.resv_n, kept >> 10, nomap >> 10);
+    }
     printk("Cores: %d\n", fi.cpus);
     if (fi.bootargs && fi.bootargs[0])
         printk("Command line: %s\n", fi.bootargs);
 
-    if (mmu_build(fi.mem_base, fi.mem_total) < 0) {
-        printk("Memory this kernel cannot map yet - stopping here.\n");
+    /* A region the tree keeps that this kernel did not keep could be
+       handed out as free pages while the firmware is using it */
+    if (fi.resv_lost) {
+        printk("Reserved: %d more regions than this kernel can keep - "
+               "stopping here.\n", fi.resv_lost);
+        arm64_halt();
+    }
+    uint64_t kernel_end = (uint64_t)(uintptr_t)__kernel_end;
+    if (!mmu_ram_mapped(&fi, at, kernel_end - at) ||
+        !mmu_ram_mapped(&fi, (uint64_t)(uintptr_t)dtb, fdt_size(dtb))) {
+        printk("The kernel or its device tree lies outside the RAM the tree "
+               "lets it map - stopping here.\n");
+        arm64_halt();
+    }
+    int built = mmu_build(&fi);
+    if (built < 0) {
+        printk("Memory this kernel cannot map yet (%s) - stopping here.\n",
+               built == -2 ? "too many holes in it" : "not where it maps RAM");
         arm64_halt();
     }
     mmu_forget(at, (uint64_t)(uintptr_t)__kernel_end);
@@ -548,12 +649,13 @@ void kmain(uint64_t x0)
            (uint32_t)(sctlr >> 2) & 1, (uint32_t)(sctlr >> 12) & 1);
 
     /* Taken: the kernel, wherever it was put, the tree, wherever that
-       is - kmain reads it to the end (bootargs) - and the ramdisk, which
-       must outlive heap_init's first pages. Not the memory below the
-       kernel: a bootloader that put the Image high leaves nothing there
-       the kernel needs. */
-    pmm_init_range(fi.mem_base, fi.mem_total, fi.mem_base);
-    pmm_reserve(at, (uint64_t)(uintptr_t)__kernel_end - at);
+       is - kmain reads it to the end (bootargs) - the ramdisk, which
+       must outlive heap_init's first pages, and what the tree reserves.
+       Not the memory below the kernel: a bootloader that put the Image
+       high leaves nothing there the kernel needs. */
+    pmm_init_range(fi.mem_base, fi.mem_top - fi.mem_base, fi.mem_base);
+    hold_back(&fi);
+    pmm_reserve(at, kernel_end - at);
     pmm_reserve((uint64_t)(uintptr_t)dtb, fdt_size(dtb));
     int ramdisk = fi.initrd_start || fi.initrd_end;
     if (ramdisk && !ramdisk_sane(&fi)) {
@@ -564,9 +666,10 @@ void kmain(uint64_t x0)
     if (ramdisk)
         pmm_reserve(fi.initrd_start, fi.initrd_end - fi.initrd_start);
     printk("Pages: %u free of %u, %u under the device tree and the "
-           "kernel%s\n", pmm_total_frames() - pmm_used_frames(),
+           "kernel%s%s\n", pmm_total_frames() - pmm_used_frames(),
            pmm_total_frames(), pmm_used_frames(),
-           ramdisk ? " and the ramdisk" : "");
+           ramdisk ? " and the ramdisk" : "",
+           fi.resv_n ? " and the reserved regions" : "");
     heap_init();
     printk("Heap: %u KiB\n", heap_total_bytes() / 1024);
     heap_selftest();
@@ -689,7 +792,10 @@ void kmain(uint64_t x0)
     if (has_word(fi.bootargs, "selftest=abort"))
         selftest_abort();
     if (has_word(fi.bootargs, "selftest=xn"))
-        selftest_xn(fi.mem_base, fi.mem_total);
+        selftest_xn(fi.mem_top);
+    uint64_t peek = word_hex(fi.bootargs, "peek=");
+    if (peek)
+        selftest_peek(peek & ~7UL);
     if (has_word(fi.bootargs, "selftest=sleep"))
         selftest_sleep();
 

@@ -12629,3 +12629,50 @@ works and is checked by `make test`.
       reaching core 0 once. On the GICv3 four cores also come up and
       run threads. Without the devices' interrupts in group 1, the
       hand-made one never came, on both GICv3 runs.
+
+- [x] **The memory a phone's device tree describes**
+      The fourth step towards a phone. QEMU's virt machine has one
+      range of RAM and keeps none of it back, so the ARM64 kernel took
+      the first range's start and the total and mapped and handed out
+      everything in between. A phone's tree has several ranges with
+      holes between them. Its firmware also keeps memory: the
+      /memreserve/ list in the tree's header, and the regions under
+      /reserved-memory. Some of those are marked no-map: the modem's,
+      the DSPs', TrustZone's. They must not even be mapped, because
+      the processor may read ahead into anything mapped as Normal
+      memory, and on a Qualcomm phone such a read resets it.
+      kernelarm64/fdt.c now reads every range, the /memreserve/ list,
+      and each /reserved-memory region with a place of its own (every
+      range of its reg, in the node's own cells, with no-map and
+      status). Regions with only a size are the kernel's to place, and
+      this kernel places none. mmu.c maps a gigabyte that is all RAM as
+      one block, as before. A gigabyte that is not takes a level 2
+      table, and a 2 MiB block that is not takes a level 3 one. Holes
+      and no-map regions are left out. The tables come from fixed pools
+      because there is no page allocator yet when they are built. The
+      page allocator spans the lowest address to the highest and marks
+      the holes and no-map regions as not RAM. The other reserved
+      regions are counted as taken. The kernel refuses to go on if more
+      regions are reserved than it can keep, or if it or its tree lies
+      outside the RAM it may map. It also says what it found ("Memory:
+      ... in 2 ranges up to ...", "Reserved: 5 regions, ..."). A new
+      self-test, peek=0x..., reads one address. t_arm64memmap builds
+      QEMU's own tree back with dtc (CI installs device-tree-compiler),
+      adding a second range 256 MiB above the RAM, all of it no-map,
+      and a 64 KiB /memreserve/ range right after the kernel, where the
+      heap would otherwise begin. It also adds a kept 2 MiB "splash"
+      region after that, an 8 MiB no-map region of whole blocks, a
+      12 KiB no-map region of single pages, a disabled region and a
+      size-only pool. The test checks the lines above against the tree,
+      and the page counts to the page. Both kept ranges are filled with
+      a pattern before the kernel starts, and once it is ready (heap
+      made and tested) QMP reads them back unchanged. Reads in both
+      no-map regions and in the hole are translation faults at levels
+      3, 2 and 2, and a read in the disabled region reads. A kernel
+      that ignores the reserved regions fails the page count and finds
+      the heap on the pattern. One that maps all RAM in gigabytes reads
+      both no-map regions and takes an external abort in the hole. The
+      device tree fuzzer has three new trees: a phone's (three ranges,
+      a modem in two ranges, a disabled and a size-only region), one in
+      one-cell numbers, and seventy regions, of which 64 are kept and
+      6 are counted as lost.
