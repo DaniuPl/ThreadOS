@@ -89,6 +89,11 @@ int main(int argc, char **argv)
                (unsigned long long)fi.fb_size, fi.fb_stride, fi.fb_format);
     else
         printf(" fb=-");
+    /* The virtual timer's interrupt */
+    if (fi.vtimer)
+        printf(" vtimer=%u", fi.vtimer);
+    else
+        printf(" vtimer=-");
     printf("\n");
     free(tree);
     return 0;

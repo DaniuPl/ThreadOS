@@ -1560,7 +1560,8 @@ def build_fdt(workdir):
 def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
              bootargs=None, psci="hvc", initrd=None, mem_ranges=None,
              memreserve=(), resmem=None, resmem_cells=None,
-             uart_status=None, screens=(), chosen_cells=None):
+             uart_status=None, screens=(), chosen_cells=None, timers=(),
+             gic_icells=None):
     """A flattened device tree laid out the way QEMU's virt machine lays
     out its own: a UART, an interrupt controller (with a child node of
     its own), a memory node, the cores under /cpus next to a cpu-map
@@ -1573,6 +1574,9 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     carry a status (uart_status); screens=[(parent, base, size, props)]
     are simple-framebuffer nodes at the root ("/") or under /chosen,
     which takes cells of its own with chosen_cells=(address, size).
+    timers=[(props, [specifier, ...])] are arm,armv8-timer nodes, each
+    specifier a tuple of cells - as many as the interrupt controller's
+    #interrupt-cells, which gic_icells writes into its node.
     Written from the specification (v17), not by the code under test."""
     strings, names = bytearray(), {}
     st = bytearray()
@@ -1637,7 +1641,16 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     for parent, base, size, props in screens:
         if parent == "/":
             screen(base, size, props, 2, size_cells)
+    for props, specs in timers:
+        begin("timer")
+        prop("compatible", b"arm,armv8-timer\0arm,armv7-timer\0")
+        for k, v in props.items():
+            prop(k, v)
+        prop("interrupts", b"".join(cells(*s) for s in specs))
+        end()
     begin("intc@8000000")
+    if gic_icells is not None:
+        prop("#interrupt-cells", cells(gic_icells))
     if gic == 2:
         # The name it is known by is not the first in the list
         prop("compatible", b"arm,arm-v8-gic\0arm,cortex-a15-gic\0")
@@ -1743,8 +1756,8 @@ _GIC2 = " gic=v2 dist=0x8000000 cpu=0x8010000"
 _R256 = " ranges=0x40000000+0x10000000 top=0x50000000 resv=-"
 # Every tree but the cut-short one and the screens' has virt's serial
 # port, and none a screen left lit
-_UART = " uart=0x9000000 fb=-"
-_NO_UART = " uart=- fb=-"
+_UART = " uart=0x9000000 fb=- vtimer=-"
+_NO_UART = " uart=- fb=- vtimer=-"
 
 
 def _fb(w, h, stride, fmt):
@@ -1857,7 +1870,7 @@ FDT_TREES = [
                   _fb(1080, 2400, 4320, "a8r8g8b8"))]),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=-" + _R256 +
-     " uart=- fb=1080x2400@0x9c000000+0x9e3400,4320,1"),
+     " uart=- fb=1080x2400@0x9c000000+0x9e3400,4320,1 vtimer=-"),
     # Screens that do not add up, before one that does: disabled, a
     # format it cannot draw, rows past the memory, rows narrower than
     # the pixels, memory past the end of the address space; the one
@@ -1874,7 +1887,7 @@ FDT_TREES = [
         ]),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=-" + _R256 +
-     " uart=0x9000000 fb=640x480@0x50400000+0x96000,1280,4"),
+     " uart=0x9000000 fb=640x480@0x50400000+0x96000,1280,4 vtimer=-"),
     # /chosen in cells of two and one, its screen's reg written in two
     # and two: read as /chosen says, the screen is no size at all - and
     # is not to be taken when /chosen ends, read in the root's cells
@@ -1882,6 +1895,33 @@ FDT_TREES = [
         256, 1, chosen_cells=(2, 1),
         screens=[("/chosen", 0x50400000, 0x96000,
                   dict(_fb(640, 480, 1280, "r5g6b5"), _cells=(2, 2)))]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256 + _UART),
+    # QEMU's timer: secure, non-secure physical, virtual, hypervisor -
+    # PPIs 13, 14, 11 and 10; the virtual one is ID 27
+    ("QEMU's timer", make_fdt(256, 1, timers=[({}, [
+        (1, 13, 0x104), (1, 14, 0x104), (1, 11, 0x104), (1, 10, 0x104)])]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=-" + _R256 +
+     " uart=0x9000000 fb=- vtimer=27"),
+    # An older Qualcomm phone's: PPIs 1, 2, 3 and 0, the virtual one ID
+    # 19 - written in four cells, a GICv3 that splits PPIs between
+    # clusters taking a fourth
+    ("a Qualcomm phone's timer, in four cells", make_fdt(
+        256, 1, gic=3, gic_icells=4, timers=[({}, [
+            (1, 1, 0xF08, 0), (1, 2, 0xF08, 0), (1, 3, 0xF08, 0),
+            (1, 0, 0xF08, 0)])]),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1 gic=v3 dist=0x8000000 "
+     "cpu=0x80a0000 args=- psci=hvc ids=0 initrd=-" + _R256 +
+     " uart=0x9000000 fb=- vtimer=19"),
+    # Timers that name no virtual timer: one switched off, then one
+    # whose third interrupt is a shared one (an SPI), which no core's
+    # timer can be; the one after them is not read
+    ("timers that name no virtual timer", make_fdt(256, 1, timers=[
+        ({"status": b"disabled\0"}, [(1, 1, 4), (1, 2, 4), (1, 3, 4),
+                                     (1, 0, 4)]),
+        ({}, [(1, 1, 4), (1, 2, 4), (0, 5, 4), (1, 0, 4)]),
+        ({}, [(1, 13, 4), (1, 14, 4), (1, 11, 4), (1, 10, 4)])]),
      "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=hvc ids=0 initrd=-" + _R256 + _UART),
 ]

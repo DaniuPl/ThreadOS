@@ -12739,3 +12739,44 @@ works and is checked by `make test`.
       /chosen's end, in the root's cells, and taken. Each screen is now
       judged once. Like Linux (of_n_addr_cells), /chosen with no cells
       of its own takes the root's, not the specification's two and one.
+
+- [x] **The timer's interrupt, as the device tree gives it**
+      The sixth step towards a phone. The ARM64 kernel preempts with
+      each core's virtual timer, and listened for it on ID 27, the
+      number QEMU and Arm's base system requirements give it. Which
+      private interrupt the timer raises is the board's wiring, though:
+      older Qualcomm phones put it at PPI 3, ID 19. There the kernel
+      would never have heard a tick. Waiting for the first one with
+      wfi, it would have sat on its first screen saying nothing more.
+      kernelarm64/fdt.c now reads the arm,armv8-timer node and takes
+      the third of its interrupts, the virtual timer's in Linux's order
+      (secure, non-secure physical, virtual, hypervisor). It reads them
+      in the first interrupt controller's #interrupt-cells: three, or
+      four where a GICv3 splits PPIs between clusters. It takes only a
+      private one (type 1), and passes over a disabled node. timer.c
+      enables that number on every core, and 27 only where the tree
+      names none, which the kernel then says. The first core now waits
+      at most three seconds for its first tick, spinning rather than in
+      wfi, since nothing would wake it. Without a tick it says whether
+      the timer fired and which of the core's own interrupts are
+      pending at the GIC, which is the number the tree should have
+      given (gic_private_pending, banked GICD_ISPENDR0 on a v2, the
+      redistributor's on a v3). It then stops the timer and goes on to
+      the end without threads, as it already did without an interrupt
+      controller. t_arm64timer compiles QEMU's own trees (GICv2 and
+      GICv3) back with dtc and changes the timer's numbers. QEMU's own
+      give interrupt 27, a hundred ticks in a second by the counter,
+      and the other core woken. With only the virtual timer's number
+      right (1, 2, 11, 0) the kernel still ticks. With a Qualcomm
+      phone's (1, 2, 3, 0), on both controllers, it listens on 19,
+      says "no interrupt 19 in 3000 ms; the timer fired; pending at
+      the interrupt controller: 27", and reaches the end. With no timer
+      node it takes 27, says so, and ticks. A kernel that always takes
+      27 ticks on the Qualcomm trees as if nothing were wrong. One that
+      waits without a bound never reaches the end. One that takes the
+      physical timer's entry hears nothing even on QEMU's own tree. The
+      device tree fuzzer prints the virtual timer
+      for each tree and has three new ones: QEMU's timer (27), a
+      Qualcomm phone's in four cells on a GICv3 (19), and timers that
+      name none (one disabled, one whose third interrupt is an SPI).
+      Each check, removed from fdt.c, fails one of them.

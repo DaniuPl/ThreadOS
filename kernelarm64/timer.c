@@ -3,9 +3,11 @@
  * A counter (CNTVCT_EL0) runs at a fixed rate the firmware states in
  * CNTFRQ_EL0, and the same on every core. Each core has a comparator:
  * when the counter passes CNTV_CVAL_EL0, the virtual timer raises its
- * private interrupt, ID 27 (PPI 11, the number Arm's own base system
- * requirements give it). Every core runs its own, which is what lets
- * every core be preempted.
+ * private interrupt. Which one is the board's wiring: ID 27 (PPI 11)
+ * where it follows Arm's base system requirements, as QEMU does, ID
+ * 19 (PPI 3) on older Qualcomm phones - so the number is the device
+ * tree's (timer_use_irq), and 27 only where the tree names none.
+ * Every core runs its own, which is what lets every core be preempted.
  *
  * The next deadline is the last one plus the interval, not "now" plus
  * the interval: a tick handled late does not push every later tick
@@ -19,6 +21,26 @@
 #define VTIMER_INTID 27
 
 static uint64_t interval;
+static unsigned vtimer_intid = VTIMER_INTID;
+
+/* Set once, by the first core, before any core starts its timer */
+void timer_use_irq(unsigned intid)
+{
+    if (intid)
+        vtimer_intid = intid;
+}
+
+unsigned timer_irq(void)
+{
+    return vtimer_intid;
+}
+
+/* A timer whose interrupt never arrives is better off: left on, it
+   would hold its line asserted for good */
+void timer_stop(void)
+{
+    write_sysreg(cntv_ctl_el0, 0);
+}
 
 uint64_t counter_now(void)
 {
@@ -50,7 +72,7 @@ void timer_start(unsigned hz)
     /* A program may read the counter (EL0VCTEN) - the C library's
        start-up seeds from it - but not set the timers */
     write_sysreg(cntkctl_el1, (read_sysreg(cntkctl_el1) & ~0x3FFUL) | 2);
-    gic_enable(VTIMER_INTID, tick);
+    gic_enable(vtimer_intid, tick);
 }
 
 /* The first core's ticks: the one clock everything is measured by */

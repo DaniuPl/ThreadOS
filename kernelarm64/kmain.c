@@ -460,6 +460,44 @@ static int overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m)
     return n && m && a < b + m && b < a + n;
 }
 
+/* The first core's timer, started and timed: a hundred ticks by the
+   counter. Not by waiting for interrupts alone - were the tree's
+   number for the timer not the one it raises, none would come to wake
+   the core, and a phone would sit on its first screen saying nothing.
+   So the first tick has three seconds; without it, the kernel says
+   what the timer did and which of the core's own interrupts are
+   pending, which is the number the tree should have given. */
+static int first_ticks(void)
+{
+    uint64_t start = counter_now(), wait = 3 * timer_freq();
+    timer_start(HZ);
+    irq_enable();
+    while (timer_ticks() == 0 && counter_now() - start < wait)
+        __asm__ volatile("yield");
+    if (timer_ticks() == 0) {
+        int fired = (read_sysreg(cntv_ctl_el0) >> 2) & 1;
+        uint32_t pending = gic_private_pending();
+        timer_stop();
+        printk("Timer: no interrupt %u in %lu ms; the timer %s; pending "
+               "at the interrupt controller:", timer_irq(),
+               (counter_now() - start) * 1000 / timer_freq(),
+               fired ? "fired" : "did not fire");
+        int any = 0;
+        for (unsigned id = 16; id < 32; id++)
+            if (pending >> id & 1) {
+                printk(" %u", id);
+                any = 1;
+            }
+        printk(any ? "\n" : " none\n");
+        return 0;
+    }
+    while (timer_ticks() < HZ)
+        __asm__ volatile("wfi");
+    uint64_t ms = (counter_now() - start) * 1000 / timer_freq();
+    printk("Timer: %u ticks took %lu ms by the counter\n", HZ, ms);
+    return 1;
+}
+
 /* peek=0x...: one read of that address, once the tables are the
    kernel's. A test points it at what a device tree keeps from the
    kernel - a no-map region, the hole between two memory ranges - where
@@ -892,6 +930,7 @@ void kmain(uint64_t x0)
 
     sched_init();
     int gic = gic_init(fi.gic_version, fi.gic_dist, fi.gic_cpu);
+    int ticking = 0;
     if (gic < 0) {
         if (gic == -2)
             printk("Interrupt controller: GICv3 at 0x%lx, but no "
@@ -900,7 +939,6 @@ void kmain(uint64_t x0)
         else
             printk("No interrupt controller this kernel knows - so no "
                    "timer.\n");
-        printk("No timer, so no threads and no other cores.\n");
     } else {
         if (fi.gic_version == 3)
             printk("Interrupt controller: GICv3, distributor 0x%lx, "
@@ -908,15 +946,15 @@ void kmain(uint64_t x0)
         else
             printk("Interrupt controller: GICv2, distributor 0x%lx, "
                    "CPU interface 0x%lx\n", fi.gic_dist, fi.gic_cpu);
-        printk("Timer: a %lu Hz counter, %u ticks a second\n",
-               timer_freq(), HZ);
-        uint64_t start = counter_now();
-        timer_start(HZ);
-        irq_enable();
-        while (timer_ticks() < HZ)
-            __asm__ volatile("wfi");
-        uint64_t ms = (counter_now() - start) * 1000 / timer_freq();
-        printk("Timer: %u ticks took %lu ms by the counter\n", HZ, ms);
+        timer_use_irq(fi.vtimer);
+        printk("Timer: a %lu Hz counter, %u ticks a second, interrupt %u%s\n",
+               timer_freq(), HZ, timer_irq(),
+               fi.vtimer ? "" : " (the tree names no timer)");
+        ticking = first_ticks();
+    }
+    if (!ticking) {
+        printk("No timer, so no threads and no other cores.\n");
+    } else {
         if (has_word(fi.bootargs, "selftest=spi"))
             gic_selftest_spi();
         boot_splash_update(50, "Waking the cores");

@@ -75,8 +75,12 @@ void gic_init_cpu(void);
 void gic_enable(unsigned intid, void (*handler)(void));
 void gic_irq(void);
 void gic_selftest_spi(void);
+uint32_t gic_private_pending(void);
 
 /* timer.c - per core */
+void timer_use_irq(unsigned intid);
+unsigned timer_irq(void);
+void timer_stop(void);
 void timer_start(unsigned hz);
 uint64_t timer_ticks(void);
 uint64_t timer_freq(void);

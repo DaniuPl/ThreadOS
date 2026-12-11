@@ -78,7 +78,7 @@ static int list_has(const uint8_t *val, uint32_t len, const char *want)
 }
 
 /* The other devices this kernel looks for in the tree */
-enum { DEV_OTHER, DEV_FWCFG, DEV_PL031, DEV_VIRTIO, DEV_PL011 };
+enum { DEV_OTHER, DEV_FWCFG, DEV_PL031, DEV_VIRTIO, DEV_PL011, DEV_TIMER };
 
 /* A "status" value that leaves the node in use: "okay", or the older
    "ok"; anything else ("disabled", "fail") takes it out */
@@ -155,6 +155,7 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
     out->fwcfg = 0;
     out->rtc = 0;
     out->uart = 0;
+    out->vtimer = 0;
     out->fb_base = out->fb_size = 0;
     out->fb_w = out->fb_h = out->fb_stride = 0;
     out->fb_format = 0;
@@ -215,6 +216,11 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
     int fbn_simple = 0, fbn_off = 0, fbn_fmt = 0;
     const uint8_t *irq = 0;
     uint32_t irq_len = 0;
+    /* The generic timer's interrupts, and how many cells the first
+       interrupt controller's specifiers take (#interrupt-cells of the
+       node open, until it turns out to be that controller) */
+    const uint8_t *tmr_irq = 0;
+    uint32_t tmr_irq_len = 0, node_icells = 0, gic_icells = 0;
     const uint8_t *reg = 0;
     uint32_t reg_len = 0;
     int found_memory = 0;
@@ -249,6 +255,7 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 gic = 0;
                 kind = DEV_OTHER;
                 dev_off = 0;
+                node_icells = 0;
                 irq = 0;
                 irq_len = 0;
                 reg = 0;
@@ -309,6 +316,7 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                 if (pair && reg_len >= pair) {
                     out->gic_version = gic;
                     out->gic_dist = cells_value(reg, addr_cells);
+                    gic_icells = node_icells;
                     if (reg_len >= 2 * pair)
                         out->gic_cpu = cells_value(reg + pair, addr_cells);
                 }
@@ -360,6 +368,11 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                         be32(irq + 4) + (be32(irq) == 0 ? 32 : 16);
                     out->virtio_n++;
                 }
+            }
+            if (depth == 2 && kind == DEV_TIMER && !dev_off && irq &&
+                !tmr_irq) {
+                tmr_irq = irq;
+                tmr_irq_len = irq_len;
             }
             if (depth == 2)
                 in_memory = in_cpus = in_chosen = in_psci = gic =
@@ -422,11 +435,15 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                        : list_has(val, len, "arm,pl031")      ? DEV_PL031
                        : list_has(val, len, "virtio,mmio")    ? DEV_VIRTIO
                        : list_has(val, len, "arm,pl011")      ? DEV_PL011
+                       : list_has(val, len, "arm,armv8-timer") ||
+                         list_has(val, len, "arm,armv7-timer") ? DEV_TIMER
                                                               : DEV_OTHER;
             } else if (depth == 2 && strcmp(pname, "interrupts") == 0) {
                 irq = val;
                 irq_len = len;
-            }
+            } else if (depth == 2 && len == 4 &&
+                       strcmp(pname, "#interrupt-cells") == 0)
+                node_icells = be32(val);
             else if (depth == 2 && in_resmem && len == 4 &&
                      strcmp(pname, "#address-cells") == 0)
                 rm_acells = be32(val);
@@ -488,6 +505,16 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
         if (addr_cells > 2 || size_cells > 2 || rm_acells > 2 ||
             rm_scells > 2)
             return -1;
+    }
+    /* The virtual timer, the third of the timer's interrupts: <type
+       number flags> as the GIC's binding writes them, with a fourth
+       cell where a GICv3 splits its PPIs between clusters. Only a
+       private one (type 1) can be a core's timer. */
+    uint32_t ic = gic_icells ? gic_icells : 3;
+    if (tmr_irq && (ic == 3 || ic == 4) && tmr_irq_len >= 3 * 4 * ic) {
+        const uint8_t *v = tmr_irq + 2 * 4 * ic;
+        if (be32(v) == 1 && be32(v + 4) < 16)
+            out->vtimer = be32(v + 4) + 16;
     }
     return 0;
 }

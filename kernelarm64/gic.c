@@ -57,6 +57,7 @@
 #define GICR_SGI        0x10000
 #define GICR_IGROUPR0   0x080
 #define GICR_ISENABLER0 0x100
+#define GICR_ISPENDR0   0x200
 #define GICR_IPRIORITYR 0x400
 #define TYPER_LAST      (1u << 4)       /* the last redistributor */
 #define TYPER_VLPIS     (1u << 1)       /* two more frames: 256 KiB each */
@@ -213,6 +214,20 @@ void gic_init_cpu(void)
     icc_write(ICC_CTLR_EL1, 0);         /* EOI both drops and finishes */
     icc_write(ICC_IGRPEN1_EL1, 1);
     __asm__ volatile("isb");
+}
+
+/* This core's own interrupts (IDs 0 to 31) that are pending, a bit
+   each - asserted ones too that are not enabled, which is what tells a
+   timer raising another number than the one the tree gave */
+uint32_t gic_private_pending(void)
+{
+    if (!gicd)
+        return 0;
+    if (version == 3) {
+        uintptr_t rd = my_redistributor();
+        return rd ? r32(rd + GICR_SGI, GICR_ISPENDR0) : 0;
+    }
+    return r32(gicd, GICD_ISPENDR);   /* the first word is banked per core */
 }
 
 void gic_enable(unsigned intid, void (*handler)(void))

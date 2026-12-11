@@ -52,6 +52,12 @@ struct fdt_info {
     uint64_t fwcfg;          /* QEMU's fw_cfg (qemu,fw-cfg-mmio), or 0 */
     uint64_t rtc;            /* a PL031 real-time clock (arm,pl031), or 0 */
     uint64_t uart;           /* a PL011 serial port (arm,pl011), or 0 */
+    /* The generic timer's virtual timer (arm,armv8-timer): the GIC's
+       ID for it, from the third of the node's interrupts - Linux's
+       order is secure physical, non-secure physical, virtual,
+       hypervisor. QEMU puts it at PPI 11 (27), older Qualcomm phones
+       at PPI 3 (19). 0 when the tree names none. */
+    uint32_t vtimer;
     /* A screen the bootloader left lit (simple-framebuffer, as a child
        of the root or of /chosen): where its memory is, how large, the
        bytes from one row to the next, and its pixels' layout - FB_*,
