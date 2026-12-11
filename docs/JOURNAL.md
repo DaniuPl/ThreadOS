@@ -12507,3 +12507,22 @@ works and is checked by `make test`.
       wanted every one back - which only the lost frames gave it. It
       now lets the first run keep the two regions' pages, and nothing
       more, and wants everything back from a second run.
+
+- [x] **A test for Now Playing in the phone's shade**
+      The shade's Now Playing card (kernelarm64/mobile.c: np_card) came
+      with Weft telling the system what it plays, and had no test of
+      its own: t_webmedia checks the PC's island, t_arm64media the
+      phone's speaker, neither the card. t_arm64nowplay gives Weft on
+      the phone thirty seconds of a 1000 Hz tone, started by a tap, and
+      pulls the shade down over it. Before anything plays there is no
+      card: the notifications' heading in its place and nothing white
+      where the button would be. As it plays the card is there - "Now
+      Playing" and the page's title read off the screen, a white circle
+      with pause's two bars found by their pixels, the heading moved
+      down for it. A tap on the circle pauses the page: Weft says it
+      paused, the speaker's file has the tone before and nothing a
+      second after, and the circle has play's triangle while the shade
+      stays open; a second tap brings the tone back and the bars. From
+      home a tap on the rest of the card shows Weft's window again,
+      and when the tone ends the card goes and the heading is back.
+      It passed the first time, on the Weft already built.
