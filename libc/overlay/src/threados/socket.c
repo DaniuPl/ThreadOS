@@ -137,6 +137,17 @@ static void unlock(void)
 	__atomic_store_n(&sock_lock, 0, __ATOMIC_RELEASE);
 }
 
+/* Held across a fork, so that the child's copy is not taken while
+   another thread is half way through the table (syscall.c,
+   fork_whole) */
+NET_HIDDEN void __tos_net_atfork(int before)
+{
+	if (before)
+		lock();
+	else
+		unlock();
+}
+
 static struct sk *sock_of(long fd)
 {
 	if (fd < SOCK_BASE || fd >= SOCK_BASE + SOCKS)

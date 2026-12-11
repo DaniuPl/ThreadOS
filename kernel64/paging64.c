@@ -671,11 +671,17 @@ int paging64_handle_cow(uint64_t virt)
         return 0;
     }
     memcpy(phys_ptr(fresh), phys_ptr(old), PAGE_SIZE);
-    pmm_free_frame((uint32_t)old);              /* one owner fewer */
 
     pt[i] = (uint64_t)fresh | PTE_PRESENT | flags;
     tables_unlock();
     invalidate(virt);
+    /* One owner fewer - only now that no core of ours reads the old frame
+       any longer. Given up before the shootdown, the other side of the
+       fork found itself alone, took the frame back writable and wrote to
+       it, while our other threads still read it through what their
+       translation buffers remembered: the parent read the child's memory
+       (t_forkrace, peek). */
+    pmm_free_frame((uint32_t)old);
     return 1;
 
 not_ours:

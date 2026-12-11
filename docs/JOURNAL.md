@@ -12383,3 +12383,68 @@ works and is checked by `make test`.
       t_arm64media passes whole: the video's colours and its end, MSE,
       the page's sound and Web Audio out of the speaker at 1000 and
       440 Hz, and full screen.
+
+- [x] **A program's other threads while one of them forks: four races
+      under Weft's start**
+      (kernel64/isr64.c, kernel/tlb.c, kernel64/paging64.c,
+      kernelarm64/mmu.c, libc/overlay/src/threados/syscall.c,
+      libc/overlay/src/threados/socket.c, libc/tests/forkrace.c,
+      scripts/tests/t_forkrace.py)
+      Weft died now and then as it started, in musl's malloc, with a
+      heap that could not be. It starts its helpers with posix_spawn
+      from a program already running a dozen threads on every core, and
+      a stress program doing the same - threads at malloc and free, the
+      main one forking and spawning - died the same way about one run
+      in three. It was four things, each now one mode of forkrace:
+      touch: a page made on first touch. Two cores read the same fresh
+      page; the one that lost found it present by the time its handler
+      looked and handed it to the locked path, which says "present, so
+      not absence" and killed the program. A write was always forgiven
+      (it looks like a page split a moment ago); a read was not. The
+      fault is now repeated. The fault message also prints the whole
+      address now: the mapping area lies above 4 GiB, and its low half
+      alone pointed into the kernel's image and sent the hunt the wrong
+      way.
+      count: the shootdown that takes write permission away at a fork
+      counted cores up to smp_started(), which counts the woken cores -
+      numbered from 1. The highest core was never asked, kept writing
+      through its old translation into the frame that became the
+      child's, and the thread lost its own writes.
+      peek: a page split for the parent gave up its old frame before the
+      shootdown. The child, alone with the frame then, took it back
+      writable and wrote to it while the parent's other threads still
+      read it through their TLBs: the parent read the child's memory.
+      The frame goes now after the shootdown. Proving this one took a
+      writer thread in the parent: ThreadOS starts a forked child on its
+      parent's core, so the child and a parent that writes itself never
+      ran at once.
+      spawn: the C library's own lock (and the socket table's), held by
+      another thread at the moment of the fork, stayed held in the child
+      for good. posix_spawn's child resets every signal handler before
+      its exec, through that lock, and hung - and its parent with it,
+      waiting for the exec. A fork is now made with both locks held,
+      sockets' first, and each side lets go of its copy.
+      forkrace is plain C and passes on Linux against glibc first; on
+      ThreadOS each mode fails without its change - touch within a few
+      dozen pages, count and peek within a few forks, spawn hangs (the
+      program's watchdog ends it after 30 s and says at which child) -
+      and passes with it, on four cores, and spawn on one. The threads
+      have to have run on more than one core, count's on the highest,
+      and peek's child at the same time as the parent's writer.
+      On ARM64 the same program found another: two threads writing to
+      one page shared since a fork - the second, waiting for the lock
+      while the first split the page, found it writable and took that
+      for a fault, and the program ended. That is now a repeated write.
+      The ARM64 split also freed the old frame before its TLB broadcast,
+      as the PC's did; it now frees it after. QEMU's broadcast completes
+      too quickly for peek to catch that one on ARM64, but it is the
+      same mistake peek catches on the PC. The spawn hang shows on
+      ARM64 too with the old library. t_forkrace runs every mode on the
+      ARM64 kernel as well, when it is built.
+      A race in fork's copying of the tables (another thread taking a
+      shared page back as its own between the copy reading the entry
+      and counting the child as an owner) was looked at and left: the
+      forking core answers no shootdown while it copies, so a thread
+      that takes a page back then waits on its own shootdown until the
+      copy is done - one try per thread per fork - and no test could
+      make it happen.

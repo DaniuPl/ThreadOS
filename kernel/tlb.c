@@ -175,7 +175,13 @@ static void shootdown(uintptr_t space, uintptr_t addr, int kernel)
             write_cr3(read_cr3());
     }
 
-    int cores = smp_started();
+    /* smp_started() counts the cores that were woken, and those are
+       numbered from 1 - the boot core is 0. Counted up to it alone,
+       the highest core was never asked: a thread there kept writing
+       through a translation a fork had just taken away, into the frame
+       that went on to be the child's, and the program lost its own
+       writes. */
+    int cores = smp_started() + 1;
     uint32_t mask = 0;
     for (int i = 0; i < cores && i < SMP_CORES; i++) {
         if (i == me)

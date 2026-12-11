@@ -100,8 +100,17 @@ static int demand_page_nolock(uint64_t addr)
         return 0;
     if (in_mmap && task64_mmap_find(addr, &first, &remaining, &write))
         return 0;                   /* a file - that one reaches for the disk */
+    /* The processor found nothing here, yet the page is there now:
+       another thread of the program touched it on another core in
+       between and brought it. The instruction is to be repeated, not
+       judged - handed on, it reached the locked path's "present, so
+       not absence" and a fresh page shared by two threads killed the
+       program (malloc's new group, touched by both at once). An access
+       the page does not allow faults again, as present this time. */
+    if (paging64_lookup(page))
+        return 1;
     if (!paging64_entry_empty(page))
-        return 0;                   /* present, or on the disk - not ours */
+        return 0;                   /* on the disk - not ours */
 
     uint32_t frame = pmm_alloc_user_frame();
     if (!frame)
@@ -154,8 +163,12 @@ int isr64_page_in(uint64_t addr)
        program is concerned nothing happened beyond a moment's delay. */
     if (paging64_swap_in(paging64_current_space(), addr))
         return 1;
+    /* Present now, though absent when the processor looked (every
+       caller comes here on absence): another core brought it in the
+       meantime. Repeating the access is the answer - one the page does
+       not allow faults again as present, and is judged then. */
     if (paging64_lookup(page))
-        return 0;           /* it is there - whatever stopped it, not absence */
+        return 1;
 
     /* A page of a file mapped into memory.
      *
@@ -389,11 +402,21 @@ static void isr64_dispatch(struct regs *r)
             user_fault_addr = r->int_no == 14 ? read_cr2() : r->rip;
 
             vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
-            printk("[kernel] exception %u (%s) in a program: err=%x, "
-                   "rip=%x, address=%x\n",
-                   (uint32_t)r->int_no, exception_names[r->int_no],
-                   (uint32_t)r->err_code, (uint32_t)r->rip,
-                   (uint32_t)user_fault_addr);
+            /* (the address whole: the mapping area lies above 4 GiB,
+               and its low half alone points into the kernel's image) */
+            if (user_fault_addr >> 32)
+                printk("[kernel] exception %u (%s) in a program: err=%x, "
+                       "rip=%x, address=%x:%x\n",
+                       (uint32_t)r->int_no, exception_names[r->int_no],
+                       (uint32_t)r->err_code, (uint32_t)r->rip,
+                       (uint32_t)(user_fault_addr >> 32),
+                       (uint32_t)user_fault_addr);
+            else
+                printk("[kernel] exception %u (%s) in a program: err=%x, "
+                       "rip=%x, address=%x\n",
+                       (uint32_t)r->int_no, exception_names[r->int_no],
+                       (uint32_t)r->err_code, (uint32_t)r->rip,
+                       (uint32_t)user_fault_addr);
             vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
             task64_kill_fault(exception_names[r->int_no], user_fault_addr);
         }

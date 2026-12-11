@@ -582,6 +582,12 @@ $(BUILD)/user64/pthreadtest.elf: libc/tests/pthreadtest.c $(LIBC64) libc/libc64.
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/pthreadtest.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/pthreadtest.o) -o $@
 
+# A program's threads at work while one of them forks (t_forkrace)
+$(BUILD)/user64/forkrace.elf: libc/tests/forkrace.c $(LIBC64) libc/libc64.ld \
+                              | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/forkrace.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/forkrace.o) -o $@
+
 # Long paths and directory listings through the C library (t_paths)
 $(BUILD)/user64/pathtest.elf: libc/tests/pathtest.c $(LIBC64) libc/libc64.ld \
                               | $(BUILD)/user64 $(BUILD)/libc64
@@ -892,6 +898,7 @@ $(BUILD)/user64/js.elf: apps/js/js.c $(BUILD)/libc64/prelude.h $(QJS_OBJS) \
 
 USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/pthreadtest.elf $(BUILD)/user64/sqlite3.elf \
+               $(BUILD)/user64/forkrace.elf \
                $(BUILD)/user64/pathtest.elf $(BUILD)/user64/fswalk.elf \
                $(BUILD)/user64/fswrite.elf $(BUILD)/user64/permtest.elf \
                $(BUILD)/user64/bigmap.elf \
@@ -2355,6 +2362,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    syscalls=$(BUILD)/user64/syscalls.elf \
 	    libctest=$(BUILD)/user64/libctest.elf \
 	    pthreadtest=$(BUILD)/user64/pthreadtest.elf \
+	    forkrace=$(BUILD)/user64/forkrace.elf \
 	    pathtest=$(BUILD)/user64/pathtest.elf \
 	    fswalk=$(BUILD)/user64/fswalk.elf \
 	    fswrite=$(BUILD)/user64/fswrite.elf \
@@ -2717,7 +2725,7 @@ libcarm64: $(LIBCARM)
 # Programs against it: libc/libcarm64.ld is libc/libc64.ld at the ARM64
 # kernel's program address. The test programs of libc/tests are the
 # PC's, unchanged - the point of them is that they print the same.
-MUSLARM_PROGS := libctest pthreadtest ipctest nettest wintest randtest \
+MUSLARM_PROGS := libctest pthreadtest forkrace ipctest nettest wintest randtest \
                  sigtest notetest sndtest pulook pudemo
 MUSLARM_ELFS  := $(patsubst %,$(BUILD)/arm64/libc/%.elf,$(MUSLARM_PROGS))
 LIBCARM_CFLAGS := -std=gnu11 -O2 -march=armv8-a -mno-outline-atomics \

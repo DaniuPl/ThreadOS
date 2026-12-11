@@ -65,6 +65,8 @@ int __tos_net_owns(long n, long fd);
 __attribute__((__visibility__("hidden")))
 long __tos_net(long n, long a, long b, long c, long d, long e, long f);
 __attribute__((__visibility__("hidden")))
+void __tos_net_atfork(int before);
+__attribute__((__visibility__("hidden")))
 long __tos_open_virtual(const char *path);
 __attribute__((__visibility__("hidden")))
 long __tos_open_dir(const char *path);
@@ -198,6 +200,25 @@ static void lock(void)
 static void unlock(void)
 {
 	__atomic_store_n(&shim_lock, 0, __ATOMIC_RELEASE);
+}
+
+/* A fork copies the program as it is at one moment, and a lock of the
+   overlay's that another thread held at that moment would stay held in
+   the child for good: no thread is left there to let go of it. The
+   child's first mmap or sigaction - and posix_spawn's child resets
+   every signal that has a handler before its exec - then waited on it
+   forever, and its parent with it, reading the pipe the exec was to
+   close. So the fork is made with both locks in hand (the sockets'
+   first, the order the two are ever nested in), and each side lets go
+   of its own copy. */
+static long fork_whole(void)
+{
+	__tos_net_atfork(1);
+	lock();
+	long pid = tos(T_FORK, 0, 0, 0, 0);
+	unlock();
+	__tos_net_atfork(0);
+	return pid;
 }
 
 /* kernel64/syscall64.h's struct fdinfo2_64 and struct stat64k */
@@ -1475,7 +1496,7 @@ static long do_wait4(int pid, int *status, int opts)
 __attribute__((__visibility__("hidden")))
 long __tos_clone_process(int (*func)(void *), void *arg)
 {
-	long pid = tos(T_FORK, 0, 0, 0, 0);
+	long pid = fork_whole();
 	if (pid == 0)
 		tos(T_EXIT_GROUP, func(arg) & 0xff, 0, 0, 0);
 	return pid < 0 ? -EAGAIN : pid;
@@ -1693,7 +1714,7 @@ static long do_pipe2(int *fds, long flags)
 
 static long do_fork(void)
 {
-	long r = tos(T_FORK, 0, 0, 0, 0);
+	long r = fork_whole();
 	return r < 0 ? -EAGAIN : r;
 }
 

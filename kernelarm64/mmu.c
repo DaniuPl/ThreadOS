@@ -285,8 +285,15 @@ int uspace_fork(uint64_t *from, uint64_t *to)
 int uspace_cow(uint64_t *t, uint64_t va)
 {
     uint64_t *pte = pte_of(t, va, 0);
-    if (!pte || !(*pte & 1) || !(*pte & SW_COW))
+    if (!pte || !(*pte & 1))
         return 0;
+    /* Writable already: another thread of the program wrote to the same
+       shared page on another core and split it while this one waited
+       for the lock (proc_cow). The write is to be repeated, not judged -
+       taken for a fault, it ended the program, whose threads had only
+       written to one page at once (t_forkrace, count). */
+    if (!(*pte & SW_COW))
+        return (*pte & AP_MASK) == AP_EL0_RW;
     uint64_t e = *pte;
     uint32_t old = (uint32_t)(e & ADDR_MASK);
     if (pmm_frame_refs(old) == 1) {
@@ -301,7 +308,13 @@ int uspace_cow(uint64_t *t, uint64_t va)
         for (int i = 0; i < 512; i++)
             dst[i] = src[i];
         *pte = (e & ~(AP_MASK | SW_COW | ADDR_MASK)) | fresh | AP_EL0_RW;
+        /* The old frame goes only once no core holds it in its TLB: the
+           other side of the fork, found alone with it, takes it back
+           writable, while this program's other threads would still be
+           reading it - the child's memory (t_forkrace, peek) */
+        tlb_forget(va);
         pmm_free_frame(old);
+        return 1;
     }
     tlb_forget(va);
     return 1;
