@@ -3,8 +3,10 @@
  * A region is a contiguous block of physical frames from the PMM,
  * allocated on the first use of a given key. Every process can map it
  * into its own space (proc64_shm in kernel64/proc64.c), so different
- * processes see the same memory. Regions live until the system stops -
- * cleaning up a process passes their frames by (shm_is_shared).
+ * processes see the same memory. Regions live until the system stops:
+ * every mapping holds an owner of each frame of its own and gives it
+ * back as the process ends, and the owner the allocation made is never
+ * given back.
  */
 
 #include <stdint.h>

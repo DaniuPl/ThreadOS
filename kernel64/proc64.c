@@ -636,11 +636,23 @@ uint64_t proc64_shm(int key, uint64_t size)
     if (!phys)
         return 0;
 
-    for (uint64_t i = 0; i < pages; i++)
-        if (paging64_map(base + i * PAGE_SIZE,
-                         (uint64_t)phys + i * PAGE_SIZE,
-                         PG_USER | PG_WRITE) < 0)
+    /* Mapped as memfd's pages are (kernel64/ipchost64.h): PG_FILE, so a
+       fork shares them rather than giving each side a copy of its own on
+       its first write, and an owner more for every mapping, which the
+       end of the process gives back. Mapped as a program's own page, the
+       region came apart at the first write after a fork, and the end of
+       the first process to map it handed its frames back to the pool
+       while the region still named them: the next program to come got
+       them as its own (t_shm64). */
+    for (uint64_t i = 0; i < pages; i++) {
+        uint32_t frame = phys + (uint32_t)(i * PAGE_SIZE);
+        pmm_frame_ref(frame);
+        if (paging64_map(base + i * PAGE_SIZE, frame,
+                         PG_USER | PG_WRITE | PG_FILE) < 0) {
+            pmm_free_frame(frame);
             return 0;
+        }
+    }
 
     task64_set_mmap_next(end);
     return base;

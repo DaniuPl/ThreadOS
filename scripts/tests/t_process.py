@@ -9,8 +9,10 @@ anonymous mappings and memory shared with another process.
 After EVERY program the kernel shell says how many frames were taken
 before it started and after it ended. A process that has finished is to
 give everything back - that is the only assertion that catches a memory
-leak, because the program itself will say nothing about it. At the end
-'mem' is asked as well, and has to agree.
+leak, because the program itself will say nothing about it. Everything
+but a region of shared memory, which outlives whoever made it: the
+first run that makes one keeps its pages, and a second run nothing. At
+the end 'mem' is asked as well, and has to agree.
 
 Everything is read from the serial port: GRUB gives the kernel a
 framebuffer, so the VGA character memory says nothing.
@@ -112,19 +114,31 @@ def main():
         check(f"no frames leaked after the mappings ({leak})", kept)
 
         # Shared memory between processes: the writer starts the reader,
-        # a separate process, which reads the same memory
+        # a separate process, which reads the same memory. The first run
+        # makes two regions (keys 7 and 42, a page each), and a region
+        # lives until the system stops (kernel/shm.c): its two frames
+        # stay, and nothing else may. Once they were given back as the
+        # writer ended - and went on to be the next program's memory
+        # while the regions still named them (t_shm64).
         out, code, leak, kept = run("shmwrite64")
         check("shared memory: another process reads the written value",
               "[shmread64] value=12345" in out and code == 0)
-
+        m = re.search(r"(\d+) -> (\d+)", leak)
+        check(f"after the shared memory only its two regions stay ({leak})",
+              m is not None and int(m.group(2)) <= int(m.group(1)) + 2)
+        # The second run finds both regions made and keeps nothing
+        out, code, leak, kept = run("shmwrite64")
+        check("shared memory, a second time: the same value",
+              "[shmread64] value=12345" in out and code == 0)
         check(f"no frames leaked after the shared memory ({leak})", kept)
 
-        # And 'mem' agrees with the bills above
+        # And 'mem' agrees with the bills above: everything came back but
+        # the regions' two pages
         used_after = frames()
-        check(f"'mem' agrees: nothing was left behind"
+        check(f"'mem' agrees: nothing was left behind but the regions"
               f" ({used_before} -> {used_after})",
               used_before is not None and used_after is not None
-              and used_after <= used_before)
+              and used_after <= used_before + 2)
     finally:
         q.close()
         for f in (disk, slog):

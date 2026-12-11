@@ -588,6 +588,12 @@ $(BUILD)/user64/forkrace.elf: libc/tests/forkrace.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/forkrace.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/forkrace.o) -o $@
 
+# A program's threads at work while its pages go to disk (t_swaprace)
+$(BUILD)/user64/swaprace.elf: libc/tests/swaprace.c $(LIBC64) libc/libc64.ld \
+                              | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/swaprace.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/swaprace.o) -o $@
+
 # Long paths and directory listings through the C library (t_paths)
 $(BUILD)/user64/pathtest.elf: libc/tests/pathtest.c $(LIBC64) libc/libc64.ld \
                               | $(BUILD)/user64 $(BUILD)/libc64
@@ -898,7 +904,7 @@ $(BUILD)/user64/js.elf: apps/js/js.c $(BUILD)/libc64/prelude.h $(QJS_OBJS) \
 
 USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/pthreadtest.elf $(BUILD)/user64/sqlite3.elf \
-               $(BUILD)/user64/forkrace.elf \
+               $(BUILD)/user64/forkrace.elf $(BUILD)/user64/swaprace.elf \
                $(BUILD)/user64/pathtest.elf $(BUILD)/user64/fswalk.elf \
                $(BUILD)/user64/fswrite.elf $(BUILD)/user64/permtest.elf \
                $(BUILD)/user64/bigmap.elf \
@@ -2363,6 +2369,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    libctest=$(BUILD)/user64/libctest.elf \
 	    pthreadtest=$(BUILD)/user64/pthreadtest.elf \
 	    forkrace=$(BUILD)/user64/forkrace.elf \
+	    swaprace=$(BUILD)/user64/swaprace.elf \
 	    pathtest=$(BUILD)/user64/pathtest.elf \
 	    fswalk=$(BUILD)/user64/fswalk.elf \
 	    fswrite=$(BUILD)/user64/fswrite.elf \

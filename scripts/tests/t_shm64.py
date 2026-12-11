@@ -13,6 +13,17 @@ but a coincidence.
 
 The road goes both ways: the writer writes a pattern, the reader reads
 it and writes back into the same place, and the writer sees the answer.
+The writer forks the reader off, and both roads have to go through the
+region after the fork too: the writer writes one more word after it,
+and only then does the answer come back. The region was once mapped as
+the program's own memory, so the writer's first write after the fork
+gave it a copy of its own, and neither word got across.
+
+A region lives until the system stops, whoever mapped it. Mapped as the
+program's own, its frames went back to the pool with the first process
+to end, and the next program got them as its own memory; so a program
+here takes every free frame there is and writes over each, and the
+region still has to hold what the writer wrote.
 """
 
 import os
@@ -54,6 +65,7 @@ def main():
             q.wait_serial("thread64>", timeout=60)
             out = q.command("run shmwrite64", "done, exit code",
                               timeout=40)
+            print(out)
 
             check("the writer got a region of shared memory",
                   "[shmwrite64] I wrote 12345" in out)
@@ -61,6 +73,10 @@ def main():
                   "[shmread64] value=12345" in out)
             check("the reader confirms it is the same memory",
                   "two processes, one memory" in out)
+            check("the writer wrote one more word after its fork",
+                  "[shmwrite64] after the fork I wrote 12347" in out)
+            check("the reader sees the word written after the fork",
+                  "[shmread64] after the fork=12347" in out)
             check("the reader's answer comes back to the writer the same way",
                   "the reader answered through the same memory" in out)
             check("both processes finished with no error",
@@ -79,6 +95,29 @@ def main():
             # bytes at two different addresses - that is the point.
             check("each sees the same memory at ITS OWN address",
                   len(addresses) == 2 and addresses[0] != addresses[1])
+
+            # Every process that mapped the region has ended. A program
+            # asking for more than the machine has takes every free
+            # frame, writes to each and is stopped when there is none
+            # left (there is no swap file here); a frame of the region's
+            # that had gone back to the pool went to it as well
+            hog = q.command("run swaptest64 200", "done, exit code",
+                            timeout=120)
+            check("a program took every free frame there was and was "
+                  "stopped for it",
+                  "[swaptest64] writing 200 MiB" in hog
+                  and "pages came back whole" not in hog)
+            print(hog)
+            again = q.command("run shmread64", "done, exit code", timeout=40)
+            print(again)
+            check("the region still holds what the writer wrote before",
+                  "[shmread64] value=12345" in again)
+            out = q.command("run shmwrite64", "done, exit code", timeout=40)
+            print(out)
+            check("and both roads still go through it",
+                  "[shmread64] after the fork=12347" in out
+                  and "the reader answered through the same memory" in out
+                  and "done, exit code 0" in out and "WRONG" not in out)
         finally:
             q.close()
     finally:

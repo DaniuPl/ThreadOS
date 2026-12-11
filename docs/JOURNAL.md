@@ -12448,3 +12448,62 @@ works and is checked by `make test`.
       that takes a page back then waits on its own shootdown until the
       copy is done - one try per thread per fork - and no test could
       make it happen.
+
+- [x] **Pages to disk while the program's other threads run; shared
+      memory across a fork and after its owners end**
+      (kernel64/task64.c, kernel64/paging64.c, kernel64/proc64.c,
+      kernel/shm.c, libc/tests/swaprace.c, scripts/tests/t_swaprace.py,
+      user64/shmwrite64.c, user64/shmread64.c, scripts/tests/t_shm64.py)
+      Two more places that, like fork, had been written for one thread
+      at a time.
+      Swap. A page fault that needs a fresh page is served without the
+      big kernel lock, and when memory was short each such fault asked
+      for pages to be sent to disk - so threads of one program faulting
+      at once swept the same page tables side by side. A program of
+      four threads writing more memory than was free died within a few
+      dozen pages, on a table of its pages written over as data (err 15,
+      reserved bits). Pages are now sent to disk only by a core holding
+      the lock; a fault without it falls back to the locked path, which
+      already tried again there.
+      And the order of taking one page: it was copied to disk while the
+      program's other cores could still write it, its frame freed, and
+      only at the end of the batch did those cores forget it. Writes
+      after the copy were lost and went into a frame already free. The
+      entry now becomes the swapped one first (a compare-and-exchange,
+      so the processor's own dirty and accessed bits are not undone),
+      the cores forget the batch, and then the frames are written and
+      freed; a thread touching one meanwhile waits for the lock.
+      libc/tests/swaprace.c shows both. Four threads write all of an
+      area larger than free memory, each page carrying its number and a
+      stamp checked at every read: without the lock it died at once,
+      every time. The order needed a second mode, "hot": in the first,
+      every batch's flush makes the cores forget everything, so a page
+      being written is always marked used again and never taken. In hot
+      four writers own eight pages each and write nothing else, while
+      the program again, as another process, sweeps more than is free:
+      all their pages are in use, the sweep that clears the marks is
+      followed at once by the one that takes, and a page is taken while
+      written. With the lock but the old order it lost 791 of 865
+      million writes; with both, none of 936 million. Each mode passes
+      on Linux against glibc first, and the test checks that the threads
+      ran on several cores and that thousands of pages went to disk and
+      back.
+      Shared memory (the old SYS64_SHM regions, by key). Its pages were
+      mapped as the program's own. A fork made them copy-on-write, so
+      the first write after it gave the writer a copy of its own and
+      neither side heard the other again. And a mapping held no owner of
+      its own: the end of the first process to map a region gave the
+      region's frames back to the pool while the region still named
+      them, and the next program got them as its memory. They are now
+      mapped as memfd's are - PG_FILE, shared by a fork - and every
+      mapping holds an owner of its own, given back with the process;
+      the region's own owner never is. t_shm64 has the writer write one
+      more word after its fork, which the reader waits for, and after
+      both have ended a program takes every free frame and writes to
+      it; the region must still hold the writer's value. Without the
+      change the reader waited in vain and the region held the other
+      program's byte; with either half alone, the other half's check
+      fails. t_process had counted the frames after shmwrite64 and
+      wanted every one back - which only the lost frames gave it. It
+      now lets the first run keep the two regions' pages, and nothing
+      more, and wants everything back from a second run.

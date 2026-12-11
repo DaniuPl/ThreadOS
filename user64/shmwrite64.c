@@ -49,6 +49,7 @@ void _start(void)
 
     p[0] = PATTERN;
     p[2] = 0;                        /* room for the reader's answer */
+    p[3] = 0;                        /* what comes after the fork */
     report("[shmwrite64] the region at address ", (uint64_t)(uintptr_t)p);
     report("[shmwrite64] I wrote ", PATTERN);
 
@@ -61,7 +62,13 @@ void _start(void)
         print("[shmwrite64] there is no 'shmread64'\n");
         sys_exit(1);
     }
+    /* A word written after the fork, while the reader waits for it. A
+       fork gives each side a copy of the program's own pages at its
+       first write; shared memory is not the program's own, and both
+       roads still have to go through it afterwards */
     if (pid > 0) {
+        p[3] = PATTERN + 2;
+        report("[shmwrite64] after the fork I wrote ", PATTERN + 2);
         int code = 0;
         sys_wait(&code);
     }

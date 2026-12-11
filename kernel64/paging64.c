@@ -813,20 +813,42 @@ static int clock_pd, clock_pt;
  * We walk only the program's gigabyte (PAGING64_USER_PDPT). Kernel
  * memory does not go to disk - and even if it did, there would be
  * nobody to bring it back, because it is brought back by the page
- * fault handler. */
+ * fault handler.
+ *
+ * The program's other threads go on running meanwhile, on other cores,
+ * writing through what their translation buffers remember of the
+ * pages. So a page is taken in three steps, and a batch at a time:
+ * its entry becomes the swapped one, every core running the space
+ * forgets the batch, and only then are the frames written out and
+ * freed. Copied while still reachable, a page went on being written
+ * after the copy - the thread found its own writes gone when the page
+ * came back - and freed before the cores forgot it, it was written
+ * into as somebody else's new page (t_swaprace, hot). A thread that touches
+ * a page of the batch in the meantime waits for the big kernel lock in
+ * the fault handler, which the caller holds (task64_reclaim_page), and
+ * finds the page on the disk by then. */
+#define RECLAIM_BATCH 32
+
 int paging64_reclaim_pages(uint64_t space, int want)
 {
     if (!space || space == (uint64_t)(uintptr_t)pml4)
         return 0;
+    if (want > RECLAIM_BATCH)
+        want = RECLAIM_BATCH;
 
     uint64_t *top = (uint64_t *)(uintptr_t)space;
-    int freed = 0;
+    struct {
+        uint64_t *pte;
+        uint64_t was;
+        int slot;
+    } taken[RECLAIM_BATCH];
+    int count = 0;
 
     /* Two sweeps: the first clears the "accessed" bits, the second
        takes. The hand goes round every directory of the program's,
        the mapping area's too (user_pd). */
-    for (int pass = 0; pass < 2 && freed < want; pass++) {
-        for (int n = 0; n < USER_PDS * 512 && freed < want; n++) {
+    for (int pass = 0; pass < 2 && count < want; pass++) {
+        for (int n = 0; n < USER_PDS * 512 && count < want; n++) {
             int at = (clock_pd + n) % (USER_PDS * 512);
             uint64_t base;
             uint64_t *pd = user_pd(top, at / 512, &base);
@@ -842,7 +864,7 @@ int paging64_reclaim_pages(uint64_t space, int want)
                every search would sweep again over pages that went to
                disk long ago */
             int start = (n == 0) ? clock_pt : 0;
-            for (int k = 0; k < 512 && freed < want; k++) {
+            for (int k = 0; k < 512 && count < want; k++) {
                 int j = (start + k) % 512;
                 uint64_t w = pt[j];
                 if (!(w & PTE_PRESENT) || !(w & PG_USER) || (w & PG_COW))
@@ -856,35 +878,59 @@ int paging64_reclaim_pages(uint64_t space, int want)
                 if (shm_is_shared((uint32_t)frame) ||
                     pmm_frame_refs((uint32_t)frame) != 1)
                     continue;
+                /* In one locked instruction, both: a processor of the
+                   program's sets the dirty bit in the same word as it
+                   writes, and a plain store would undo that */
                 if (w & PTE_ACCESSED) {
-                    pt[j] = w & ~(uint64_t)PTE_ACCESSED;   /* second chance */
+                    __atomic_fetch_and(&pt[j], ~(uint64_t)PTE_ACCESSED,
+                                       __ATOMIC_RELAXED);  /* second chance */
                     continue;
                 }
 
                 int slot = swap_alloc_slot();
                 if (slot < 0)
-                    goto end;              /* the swap file is full */
-                if (swap_write(slot, phys_ptr(frame)) < 0) {
-                    swap_free_slot(slot);
-                    goto end;
+                    goto out;              /* the swap file is full */
+                if (!__atomic_compare_exchange_n(&pt[j], &w,
+                                                 swap_pte(slot, w), 0,
+                                                 __ATOMIC_SEQ_CST,
+                                                 __ATOMIC_SEQ_CST)) {
+                    swap_free_slot(slot);  /* touched since it was read */
+                    continue;
                 }
-                pt[j] = swap_pte(slot, w);
-                pmm_free_frame((uint32_t)frame);
+                taken[count].pte = &pt[j];
+                taken[count].was = w;
+                taken[count].slot = slot;
+                count++;
                 clock_pd = at;
                 clock_pt = j + 1;
-                freed++;
             }
         }
         /* After the first sweep all the bits are cleared - the second
            sweep will find victims, if there is anything to take at
            all */
     }
-end:
-    /* Many entries changed at once and the frames behind them are gone
-       - throwing the whole cache away is cheaper than naming them one
-       by one, and it has to reach every core running this space. */
-    if (freed)
-        tlb_flush_space((uintptr_t)space);
+out:
+    if (!count)
+        return 0;
+    /* Many entries changed at once - throwing the whole cache away is
+       cheaper than naming them one by one, and it has to reach every
+       core running this space. Once it returns, nobody writes to these
+       frames any more and their contents are final. */
+    tlb_flush_space((uintptr_t)space);
+
+    int freed = 0;
+    for (int v = 0; v < count; v++) {
+        uint32_t frame = (uint32_t)(taken[v].was & ADDR_MASK);
+        if (swap_write(taken[v].slot, phys_ptr(frame)) < 0) {
+            /* The page stays in memory, its entry as it was: whoever
+               wanted it since is still waiting for the big lock */
+            *taken[v].pte = taken[v].was;
+            swap_free_slot(taken[v].slot);
+            continue;
+        }
+        pmm_free_frame(frame);
+        freed++;
+    }
     return freed;
 }
 

@@ -1566,11 +1566,25 @@ void task64_set_cwd(int slot) { if (current) current->cwd = slot; }
  *
  * Everything runs with interrupts off, and that is not merely caution
  * about the task list: between clearing a page entry and writing the
- * page to disk nobody may get the CPU. */
+ * page to disk nobody may get the CPU.
+ *
+ * And only by a core holding the big kernel lock. A page fault that
+ * needs a fresh page is served without it (isr64.c), so two threads of
+ * one program out of memory at once came here together, two sweeps
+ * over the same tables side by side: one page could be taken by both
+ * and its frame freed twice, to go on as two things at once. The
+ * program died on a table of its pages written over as data
+ * (t_swaprace). The lock also keeps a fork, an unmap or an exit from
+ * changing the tables under the sweep, and it is what a thread
+ * touching a page on its way out waits for. Who comes without it is
+ * told no: the fault handler then tries again with the lock, and
+ * anything else finds memory short as it would have without swap. */
 int task64_reclaim_page(void)
 {
     static struct task64 *cursor;
     if (!current)                    /* the scheduler has not started yet */
+        return 0;
+    if (!biglock_held())
         return 0;
 
     irqflags_t flags = irq_save();
