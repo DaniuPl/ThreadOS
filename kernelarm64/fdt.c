@@ -183,17 +183,15 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                     out->mem_total += size;
                 }
             }
-            /* The first interrupt controller: v2 has its distributor
-               and its CPU interface as the first two ranges; v3 only
-               the distributor matters here */
+            /* The first interrupt controller: its distributor, then
+               a v2's CPU interface or a v3's first redistributor -
+               both are the second range */
             if (depth == 2 && gic && reg && !out->gic_version) {
                 uint32_t pair = 4 * (addr_cells + size_cells);
                 if (pair && reg_len >= pair) {
                     out->gic_version = gic;
                     out->gic_dist = cells_value(reg, addr_cells);
-                    /* On a v3 the second range is the redistributors,
-                       which are something else entirely */
-                    if (gic == 2 && reg_len >= 2 * pair)
+                    if (reg_len >= 2 * pair)
                         out->gic_cpu = cells_value(reg + pair, addr_cells);
                 }
             }

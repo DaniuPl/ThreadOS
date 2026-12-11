@@ -21,7 +21,8 @@ struct fdt_info {
     int psci;                /* how to call the firmware: 1 hvc, 2 smc, 0 none */
     int gic_version;         /* the interrupt controller: 2, 3, 0 = none */
     uint64_t gic_dist;       /* its distributor */
-    uint64_t gic_cpu;        /* its CPU interface (v2) */
+    uint64_t gic_cpu;        /* its CPU interface (v2), or its first
+                                redistributor (v3) */
     const char *bootargs;    /* /chosen/bootargs, inside the tree; or 0 */
     /* /chosen/linux,initrd-start and -end: where a bootloader that
        speaks Linux's protocol put the ramdisk (end not included); 0, 0

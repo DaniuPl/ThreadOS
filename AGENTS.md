@@ -23,7 +23,7 @@ shared code and answered by `kernel64/compat64.c`.
 A second kernel for ARM64 (`bootarm64/` + `kernelarm64/`, QEMU's `virt`
 machine, built with clang) is at its sixth stage: it boots, reads the
 device tree, catches exceptions, runs with the MMU on, takes timer
-interrupts through a GICv2, preempts kernel threads and runs them on
+interrupts through a GICv2 or a GICv3, preempts kernel threads and runs them on
 every core it wakes through PSCI, runs programs from its initrd at EL0
 in address spaces of their own (`kernelarm64/proc.c`, the PC's system
 call numbers) - freestanding ones in `userarm64/`, and musl programs:

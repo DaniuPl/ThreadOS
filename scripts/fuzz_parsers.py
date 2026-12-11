@@ -1686,10 +1686,11 @@ FDT_TREES = [
               psci=None),
      "r=0 mem=2560 MiB base=0x40000000 cpus=1" + _GIC2 +
      " args=- psci=- ids=0 initrd=-"),
-    # The redistributors are its second range: not a CPU interface
+    # The redistributors are its second range, where a v2 has its CPU
+    # interface
     ("a GICv3", make_fdt(256, 1, gic=3),
      "r=0 mem=256 MiB base=0x40000000 cpus=1 gic=v3 dist=0x8000000 "
-     "cpu=0x0 args=- psci=hvc ids=0 initrd=-"),
+     "cpu=0x80a0000 args=- psci=hvc ids=0 initrd=-"),
     ("a tree cut short", make_fdt(256, 2)[:-40],
      "r=-1 mem=0 MiB base=0x0 cpus=0 gic=v0 dist=0x0 cpu=0x0 args=- "
      "psci=- ids= initrd=-"),

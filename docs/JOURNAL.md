@@ -12599,3 +12599,33 @@ works and is checked by `make test`.
       tree fuzzer's trees have a ramdisk in one-cell numbers, as QEMU
       writes them, and in two-cell numbers above 4 GiB, as a phone's
       bootloader does.
+
+- [x] **The ARM64 kernel on a GICv3**
+      The third step towards a phone. QEMU's virt machine has a GICv2
+      by default. Every phone of the last ten years, Qualcomm's
+      included, has a GICv3, and on one the kernel used to say "not
+      supported yet" and ran with no timer, no threads and no other
+      cores. kernelarm64/gic.c now drives both. A v3 keeps each core's
+      own interrupts in a redistributor of its own: they lie one after
+      another, each saying whose it is. The CPU interface is system
+      registers (ICC_*) instead of memory. Devices' interrupts are
+      routed to a core by its affinity. Every core wakes its
+      redistributor and puts its own interrupts and the devices' in
+      group 1, the one that comes as an IRQ; a GIC that is the
+      kernel's alone starts them in group 0, which comes as an FIQ.
+      The device tree's second range is now the v3's first
+      redistributor, where a v2 has its CPU interface. boot.S, coming
+      down from EL2, lets EL1 use the system registers (ICC_SRE_EL2).
+      QEMU allows that use anyway, so that one line cannot be tested
+      here. A new self-test, selftest=spi, makes ID 47 pending by
+      hand, an ID none of virt's devices has. It must reach the first
+      core through everything a device's interrupt goes through. The
+      timer alone proves only a core's own interrupts, and the drivers
+      that use device interrupts also poll, so a lost one would only
+      make them slow. t_arm64core used to check that a GICv3 was
+      declined. It now runs the same checks on both versions, from
+      EL1 and from EL2: the controller where virt has it, a hundred
+      timer interrupts in a second, and the hand-made interrupt
+      reaching core 0 once. On the GICv3 four cores also come up and
+      run threads. Without the devices' interrupts in group 1, the
+      hand-made one never came, on both GICv3 runs.

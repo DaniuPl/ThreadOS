@@ -19,14 +19,21 @@ Each of them is asked to do the one thing that proves it is there:
   a sleep before the scheduler (selftest=sleep): with no thread yet to
   put to sleep, a driver set up at start-up waits by the counter, as
   long as it asked, and the kernel goes on
-  the GIC and the timer: the controller is found where QEMU's virt puts
-  it (distributor 0x08000000, CPU interface 0x08010000), and a hundred
-  timer interrupts take a second by the core's own counter - both from
-  EL1 and from EL2. (From EL2 this proves the timer works after the way
-  down, not that boot.S clears the counter offset: QEMU resets it to 0
-  anyway, so leaving that out passes here. A real board may differ.)
-  a GICv3 machine is recognised from the device tree and declined in
-  words, not driven through a GICv2's registers
+  the GIC and the timer, on both versions of the controller: a GICv2
+  where QEMU's virt puts it by default (distributor 0x08000000, CPU
+  interface 0x08010000), and a GICv3 - what phones have - with its
+  redistributors at 0x080A0000 and its CPU interface in system
+  registers. A hundred timer interrupts take a second by the core's
+  own counter, and a device's interrupt made pending by hand
+  (selftest=spi) reaches the first core once. On the GICv3 four cores
+  run threads, each through a redistributor of its own. All of it both
+  from EL1 and from EL2. (From EL2 this proves the timer and the GICv3
+  work after the way down, not everything boot.S does on it: QEMU
+  resets the counter offset to 0 anyway, and its GICv3 lets EL1 use the
+  system registers whatever ICC_SRE_EL2 says, so leaving either out
+  passes here. A real board may differ. Without the GICv3's devices'
+  interrupts put in group 1, the one that comes as an IRQ, the hand-made
+  one never came.)
 
 Needs qemu-system-aarch64 and the image from `make kernelarm64`.
 """
@@ -52,22 +59,41 @@ def main():
         print("SKIPPED: " + why)
         return 0
 
-    for machine, el in (("virt", 1), ("virt,virtualization=on", 2)):
-        said = arm64_boot(machine)
-        what = "from EL%d" % el
+    found = {2: "Interrupt controller: GICv2, distributor 0x8000000, "
+                "CPU interface 0x8010000",
+             3: "Interrupt controller: GICv3, distributor 0x8000000, "
+                "redistributors 0x80a0000"}
+    for gic, el in ((2, 1), (2, 2), (3, 1), (3, 2)):
+        machine = "virt" + (",gic-version=3" if gic == 3 else "") + \
+            (",virtualization=on" if el == 2 else "")
+        cores = 4 if gic == 3 else 1
+        said = arm64_boot(machine, cores=cores, append="selftest=spi")
+        what = "GICv%d, from EL%d" % (gic, el)
         check("[%s] the MMU is on, with the caches ('%s')"
               % (what, said_line(said, "MMU on")),
               "MMU on: " in said and "(SCTLR M1 C1 I1)" in said)
         check("[%s] the GIC is found where virt has it ('%s')"
               % (what, said_line(said, "Interrupt controller")),
-              "Interrupt controller: GICv2, distributor 0x8000000, "
-              "CPU interface 0x8010000" in said)
+              found[gic] in said.splitlines())
         ms = timer_ms(said)
         # Never less than the hundred intervals; more only by how late
         # the last interrupt was answered
         check("[%s] a hundred timer interrupts take a second by the "
               "counter (%s ms)" % (what, ms),
               ms is not None and 1000 <= ms <= 1200)
+        check("[%s] a device's interrupt, made pending by hand, reaches "
+              "the first core once ('%s')"
+              % (what, said_line(said, "Interrupt controller: ID")),
+              "Interrupt controller: ID 47, made pending by hand, reached "
+              "core 0 once" in said.splitlines())
+        if cores > 1:
+            check("[%s] the other three cores come up and run threads, "
+                  "each through its own redistributor ('%s'; '%s')"
+                  % (what, said_line(said, "Cores online"),
+                     said_line(said, "Threads ran on")),
+                  re.search(r"^Cores online: 4 \(started through PSCI, "
+                            r"(hvc|smc)\)$", said, re.M) is not None and
+                  "Threads ran on cores: 0 1 2 3" in said.splitlines())
         check("[%s] and the kernel goes on to the end" % what,
               ARM64_READY in said)
 
@@ -118,13 +144,6 @@ def main():
           "Data abort" not in said)
     check("and the kernel goes on to the end after it",
           ARM64_READY in said)
-
-    said = arm64_boot("virt,gic-version=3")
-    check("a GICv3 is recognised and declined in words ('%s')"
-          % said_line(said, "Interrupt controller"),
-          "Interrupt controller: GICv3 at 0x8000000 - not supported yet, "
-          "so no timer." in said)
-    check("and the kernel still gets to the end", ARM64_READY in said)
 
     return summary()
 

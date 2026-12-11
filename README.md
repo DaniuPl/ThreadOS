@@ -56,16 +56,17 @@ removed; its tests now run on this one.
 
 The ARM64 kernel (`bootarm64/`, `kernelarm64/`, for QEMU's `virt`
 machine) boots, reads the device tree, catches exceptions, runs with the
-MMU on, takes timer interrupts through a GICv2 and runs preemptive kernel
-threads on every core it wakes through PSCI. Given a phone's devices it
-is ThreadOS mobile: a screen (QEMU's ramfb, which it sets up at 720x1280
-through fw_cfg), a touchscreen (virtio-input over virtio-mmio), the time
-(PL031) and the initrd with the fonts (through fw_cfg), and on them a
-first shell - a lock screen, home, and the About, Clock and Draw apps -
-drawn by the PC's own graphics, fonts and mark. Of `kernel/` it builds
-`string.c`, `heap.c`, the graphics (`gfx.c`, `ttf.c`, `uitext.c`,
-`mark.c`, `aurora.c`), `fonts.c`, `initrd.c` and `locale.c`; the rest
-follows as shared code stops assuming x86.
+MMU on, takes timer interrupts through a GICv2 or a GICv3 and runs
+preemptive kernel threads on every core it wakes through PSCI. Given a
+phone's devices it is ThreadOS mobile: a screen (QEMU's ramfb, which it
+sets up at 720x1280 through fw_cfg), a touchscreen (virtio-input over
+virtio-mmio), the time (PL031) and the initrd with the fonts (through
+fw_cfg), and on them a first shell - a lock screen, home, and the
+About, Clock and Draw apps - drawn by the PC's own graphics, fonts and
+mark. Of `kernel/` it builds `string.c`, `heap.c`, the graphics
+(`gfx.c`, `ttf.c`, `uitext.c`, `mark.c`, `aurora.c`), `fonts.c`,
+`initrd.c` and `locale.c`; the rest follows as shared code stops
+assuming x86.
 
 **Boot paths (64-bit).**
 

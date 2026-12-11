@@ -71,6 +71,7 @@ int gic_init(int version, uint64_t dist, uint64_t cpu);
 void gic_init_cpu(void);
 void gic_enable(unsigned intid, void (*handler)(void));
 void gic_irq(void);
+void gic_selftest_spi(void);
 
 /* timer.c - per core */
 void timer_start(unsigned hz);

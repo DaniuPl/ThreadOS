@@ -43,6 +43,20 @@
     mov     x1, #3                      /* EL1 may read the counter and timer */
     msr     cnthctl_el2, x1
     msr     cntvoff_el2, xzr
+    /* With a GICv3 (ID_AA64PFR0_EL1.GIC), EL1 may use its CPU interface
+       as system registers only if EL2 says so: ICC_SRE_EL2's SRE and
+       Enable. Without them EL1's first ICC_ access traps to here.
+       QEMU's GICv3 allows it whatever this says, so only a real board
+       can show it missing. */
+    mrs     x1, id_aa64pfr0_el1
+    ubfx    x1, x1, #24, #4
+    cbz     x1, 8f
+    mrs     x1, S3_4_C12_C9_5           /* ICC_SRE_EL2 */
+    orr     x1, x1, #1                  /* SRE */
+    orr     x1, x1, #8                  /* Enable */
+    msr     S3_4_C12_C9_5, x1
+    isb
+8:
     ldr     x1, =0x30D00800             /* SCTLR_EL1: the RES1 bits, MMU off */
     msr     sctlr_el1, x1
     mov     x1, #0x3C5                  /* EL1h, every exception masked */

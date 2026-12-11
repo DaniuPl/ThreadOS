@@ -694,17 +694,23 @@ void kmain(uint64_t x0)
         selftest_sleep();
 
     sched_init();
-    if (gic_init(fi.gic_version, fi.gic_dist, fi.gic_cpu) < 0) {
-        if (fi.gic_version == 3)
-            printk("Interrupt controller: GICv3 at 0x%lx - not supported "
-                   "yet, so no timer.\n", fi.gic_dist);
+    int gic = gic_init(fi.gic_version, fi.gic_dist, fi.gic_cpu);
+    if (gic < 0) {
+        if (gic == -2)
+            printk("Interrupt controller: GICv3 at 0x%lx, but no "
+                   "redistributor at 0x%lx is this core's - so no "
+                   "timer.\n", fi.gic_dist, fi.gic_cpu);
         else
             printk("No interrupt controller this kernel knows - so no "
                    "timer.\n");
         printk("No timer, so no threads and no other cores.\n");
     } else {
-        printk("Interrupt controller: GICv2, distributor 0x%lx, "
-               "CPU interface 0x%lx\n", fi.gic_dist, fi.gic_cpu);
+        if (fi.gic_version == 3)
+            printk("Interrupt controller: GICv3, distributor 0x%lx, "
+                   "redistributors 0x%lx\n", fi.gic_dist, fi.gic_cpu);
+        else
+            printk("Interrupt controller: GICv2, distributor 0x%lx, "
+                   "CPU interface 0x%lx\n", fi.gic_dist, fi.gic_cpu);
         printk("Timer: a %lu Hz counter, %u ticks a second\n",
                timer_freq(), HZ);
         uint64_t start = counter_now();
@@ -714,6 +720,8 @@ void kmain(uint64_t x0)
             __asm__ volatile("wfi");
         uint64_t ms = (counter_now() - start) * 1000 / timer_freq();
         printk("Timer: %u ticks took %lu ms by the counter\n", HZ, ms);
+        if (has_word(fi.bootargs, "selftest=spi"))
+            gic_selftest_spi();
         boot_splash_update(50, "Waking the cores");
 
         smp_start(&fi);
