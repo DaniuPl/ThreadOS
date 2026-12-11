@@ -8,9 +8,10 @@
  * A count of owners per 4 KiB page, 0 for a free one: a page shared
  * after fork, copied on the first write, and the pages of shared memory
  * mapped by several programs have more than one, and go back only with
- * the last (pmm_frame_ref). Taken from the start: the device tree, the
- * gap below the kernel, the kernel image with its .bss - all of it up
- * to first_free. The interface speaks 32-bit addresses, so only RAM
+ * the last (pmm_frame_ref). Taken from the start: what lies below
+ * first_free, and then whatever pmm_reserve is told is in use - the
+ * kernel with its .bss, the device tree and the ramdisk, wherever the
+ * bootloader put each. The interface speaks 32-bit addresses, so only RAM
  * below 4 GiB is handed out; on virt that is the first three gigabytes,
  * which is more than this kernel will want for a long time.
  *

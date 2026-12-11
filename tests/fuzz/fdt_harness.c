@@ -57,6 +57,11 @@ int main(int argc, char **argv)
            args, fi.psci == 1 ? "hvc" : fi.psci == 2 ? "smc" : "-");
     for (int i = 0; i < fi.cpus && i < 8; i++)
         printf("%s%llx", i ? "," : "", (unsigned long long)fi.cpu_id[i]);
+    if (fi.initrd_start || fi.initrd_end)
+        printf(" initrd=0x%llx-0x%llx", (unsigned long long)fi.initrd_start,
+               (unsigned long long)fi.initrd_end);
+    else
+        printf(" initrd=-");
     printf("\n");
     free(tree);
     return 0;

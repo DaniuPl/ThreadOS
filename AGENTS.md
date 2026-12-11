@@ -51,7 +51,10 @@ builds `string.c`, `heap.c`, `gfx.c`, `ttf.c`, `uitext.c`, `mark.c`,
 `tcp.c`, `dhcp.c` and `random.c` (`SHAREDARM` in the `Makefile`), on `kernel/include/io.h` and `spinlock.h`, which have an
 AArch64 branch next to the x86 one, and `kernelarm64/video.c` in place
 of the PC's video layer; the rest follows as shared code stops assuming
-x86. Its tests are `arm64boot`, `arm64core`, `arm64threads`,
+x86. Its tests are `arm64boot`, `arm64image` (the kernel as a Linux
+Image, run where a bootloader puts it), `arm64bootimg` (the boot image
+`fastboot boot` takes, and the ramdisk named in `/chosen`),
+`arm64core`, `arm64threads`,
 `arm64mobile`, `arm64user`, `arm64libc`, `arm64net`, `arm64win`,
 `arm64rand`, `arm64libs`, `arm64soup`, `arm64apps`, `arm64sound`,
 `arm64weft` (Weft on the phone), `arm64gst` (GStreamer, which plays
@@ -70,7 +73,8 @@ there is built and tested on both.
 ```sh
 make -j8                      # kernel + initrd (build/threados64.bin, build/initrd64.img)
 make efi                      # threadboot, the UEFI loader (build/BOOTX64.EFI; clang + lld)
-make kernelarm64              # ARM64 kernel for QEMU virt (build/threados-arm64.elf; clang + lld; musl by aarch64-linux-gnu-gcc)
+make kernelarm64              # ARM64 kernel for QEMU virt (build/threados-arm64.elf; clang + lld; musl by aarch64-linux-gnu-gcc),
+                              # the same as a Linux arm64 Image (.img) and a phone's boot.img (build/threados-boot.img)
 make arm64-libs               # WebKit's libraries for aarch64, into build/aarch64 (an hour; g++-aarch64-linux-gnu)
 make weft-arm64               # Weft for aarch64: build/aarch64/weft.tapp (hours)
 make webkit                   # Weft on WebKit's WPE port: build/weft.tapp (hours; not in the default build)

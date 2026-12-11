@@ -101,6 +101,7 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
     out->gic_dist = 0;
     out->gic_cpu = 0;
     out->bootargs = 0;
+    out->initrd_start = out->initrd_end = 0;
     out->psci = 0;
     out->fwcfg = 0;
     out->rtc = 0;
@@ -260,6 +261,14 @@ int fdt_scan(const void *blob, uint32_t room, struct fdt_info *out)
                      strcmp(pname, "bootargs") == 0 && len > 0 &&
                      val[len - 1] == 0)
                 out->bootargs = (const char *)val;
+            /* One cell or two, whichever the bootloader wrote: Linux
+               takes both, and QEMU writes one where U-Boot writes two */
+            else if (depth == 2 && in_chosen && (len == 4 || len == 8) &&
+                     strcmp(pname, "linux,initrd-start") == 0)
+                out->initrd_start = cells_value(val, len / 4);
+            else if (depth == 2 && in_chosen && (len == 4 || len == 8) &&
+                     strcmp(pname, "linux,initrd-end") == 0)
+                out->initrd_end = cells_value(val, len / 4);
             else if (depth == 2 && in_psci && strcmp(pname, "method") == 0 &&
                      len == 4 && val[3] == 0)
                 out->psci = memcmp(val, "hvc", 3) == 0   ? 1

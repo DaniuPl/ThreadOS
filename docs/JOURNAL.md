@@ -12562,3 +12562,40 @@ works and is checked by `make test`.
       checked the old rule, which held back every page up to the
       kernel's end. It now wants exactly the tree's pages (QEMU's
       dumpdtb gives their number) and the kernel's.
+
+- [x] **A boot image for fastboot, and the ramdisk the bootloader names**
+      The second step towards booting ThreadOS on a phone. `fastboot
+      boot` does not take a kernel file. It takes an Android boot
+      image: a header page, then the kernel and a ramdisk, each from a
+      page boundary. `make kernelarm64` now packs one,
+      build/threados-boot.img, from the Image and the initrd, with
+      scripts/mkbootimg.py. That script writes headers 0 to 4 field for
+      field as AOSP's mkbootimg does. Version 4 is for phones that came
+      with Android 11 or later. Version 2, with BOOTIMG_DTB, is for
+      older ones, whose boot image carries the device tree. The
+      bootloader puts the ramdisk in RAM and names its place in
+      /chosen (linux,initrd-start and -end). The ARM64 kernel used to
+      read its initrd only through QEMU's fw_cfg, so it now reads that
+      place too. It checks that the place is in RAM, holds back its
+      pages before the heap takes its first, and looks for the image by
+      its magic. On a phone with a version 4 image the vendor's ramdisk
+      comes first, byte for byte, and a boot configuration may follow.
+      The first place whose whole listing checks out is taken, and it
+      is copied to an aligned place if it is not on one.
+      t_arm64bootimg holds scripts/mkbootimg.py to AOSP's mkbootimg (the
+      distribution's package, which CI now installs) for every header
+      version. The test uses a command line long enough to spill into
+      the old headers' second field, a device tree for version 2, and
+      set versions and patch levels. AOSP's unpack_bootimg then reads
+      the build's boot image back to the Image and the initrd, byte for
+      byte. QEMU boots those two parts as Linux. The kernel takes the
+      ramdisk; exactly the kernel's, the tree's and the ramdisk's pages
+      are held back; and hello runs from it at EL0. The same ramdisk is
+      then given behind 12345 bytes of a vendor's cpio archive, which
+      holds a false "TIRD" start, and before a boot configuration. It is
+      found 12345 bytes in, and hello runs again. A ramdisk with no
+      image is reported, and the kernel still gets to the end. A kernel
+      that does not read /chosen fails six of those checks. The device
+      tree fuzzer's trees have a ramdisk in one-cell numbers, as QEMU
+      writes them, and in two-cell numbers above 4 GiB, as a phone's
+      bootloader does.

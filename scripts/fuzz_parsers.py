@@ -1558,12 +1558,13 @@ def build_fdt(workdir):
 
 
 def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
-             bootargs=None, psci="hvc"):
+             bootargs=None, psci="hvc", initrd=None):
     """A flattened device tree laid out the way QEMU's virt machine lays
     out its own: a UART, an interrupt controller (with a child node of
     its own), a memory node, the cores under /cpus next to a cpu-map
-    that is not a core, and /chosen. Written from the specification
-    (v17), not by the code under test."""
+    that is not a core, and /chosen - with, given initrd=(start, end,
+    cells), where a bootloader put the ramdisk. Written from the
+    specification (v17), not by the code under test."""
     strings, names = bytearray(), {}
     st = bytearray()
 
@@ -1646,6 +1647,11 @@ def make_fdt(mem_mib, cores, size_cells=2, more_memory=None, gic=2,
     begin("chosen")
     if bootargs is not None:
         prop("bootargs", bootargs.encode() + b"\0")
+    if initrd:
+        start, stop, n = initrd
+        word = (lambda v: cells(v >> 32, v & 0xFFFFFFFF)) if n == 2 else cells
+        prop("linux,initrd-start", word(start))
+        prop("linux,initrd-end", word(stop))
     prop("stdout-path", b"/pl011@9000000\0")
     end()
     end()
@@ -1664,29 +1670,41 @@ _GIC2 = " gic=v2 dist=0x8000000 cpu=0x8010000"
 FDT_TREES = [
     ("256 MiB and two cores", make_fdt(256, 2),
      "r=0 mem=256 MiB base=0x40000000 cpus=2" + _GIC2 +
-     " args=- psci=hvc ids=0,1"),
+     " args=- psci=hvc ids=0,1 initrd=-"),
     ("a gigabyte, four cores, smc and a command line",
      make_fdt(1024, 4, bootargs="selftest=brk quiet", psci="smc"),
      "r=0 mem=1024 MiB base=0x40000000 cpus=4" + _GIC2 +
-     " args=selftest=brk quiet psci=smc ids=0,1,2,3"),
+     " args=selftest=brk quiet psci=smc ids=0,1,2,3 initrd=-"),
     # More cores than are kept: all counted, the first eight's MPIDRs
     # kept, and nothing written past them
     ("nine cores", make_fdt(256, 9),
      "r=0 mem=256 MiB base=0x40000000 cpus=9" + _GIC2 +
-     " args=- psci=hvc ids=0,1,2,3,4,5,6,7"),
+     " args=- psci=hvc ids=0,1,2,3,4,5,6,7 initrd=-"),
     # One-cell sizes, and memory in two places, the second above 4 GiB
     ("two memory ranges, one-cell sizes, no PSCI",
      make_fdt(512, 1, size_cells=1, more_memory=(0x100000000, 2048 << 20),
               psci=None),
      "r=0 mem=2560 MiB base=0x40000000 cpus=1" + _GIC2 +
-     " args=- psci=- ids=0"),
+     " args=- psci=- ids=0 initrd=-"),
     # The redistributors are its second range: not a CPU interface
     ("a GICv3", make_fdt(256, 1, gic=3),
      "r=0 mem=256 MiB base=0x40000000 cpus=1 gic=v3 dist=0x8000000 "
-     "cpu=0x0 args=- psci=hvc ids=0"),
+     "cpu=0x0 args=- psci=hvc ids=0 initrd=-"),
     ("a tree cut short", make_fdt(256, 2)[:-40],
      "r=-1 mem=0 MiB base=0x0 cpus=0 gic=v0 dist=0x0 cpu=0x0 args=- "
-     "psci=- ids="),
+     "psci=- ids= initrd=-"),
+    # Where the ramdisk is: one cell each, as QEMU writes it, and two,
+    # as U-Boot and a phone's bootloader do - above 4 GiB, where the
+    # high word must not be lost
+    ("a ramdisk in one-cell numbers", make_fdt(256, 1,
+     initrd=(0x48000000, 0x481E8F35, 1)),
+     "r=0 mem=256 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=0x48000000-0x481e8f35"),
+    ("a ramdisk in two-cell numbers, above 4 GiB", make_fdt(
+     512, 1, more_memory=(0x880000000, 4096 << 20),
+     initrd=(0x8A0001234, 0x8A0400000, 2)),
+     "r=0 mem=4608 MiB base=0x40000000 cpus=1" + _GIC2 +
+     " args=- psci=hvc ids=0 initrd=0x8a0001234-0x8a0400000"),
 ]
 
 

@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg
 
 all: kernel64
 
@@ -2775,7 +2775,8 @@ $(BUILD)/arm64/libc/%.elf: libc/tests/%.c $(MUSLARM_STAMP) libc/libcarm64.ld \
 	$(call LIBCARM_LINK,$(@:.elf=.o)) -o $@
 
 # The phone's initrd: the fonts and the programs. QEMU hands it over
-# through fw_cfg (-fw_cfg name=opt/threados/initrd,file=...).
+# through fw_cfg (-fw_cfg name=opt/threados/initrd,file=...) or as
+# -initrd; a phone's bootloader as the boot image's ramdisk.
 INITRDARM := $(BUILD)/initrd-arm64.img
 $(INITRDARM): scripts/mkinitrd.py fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf \
               third_party/cacert/cacert.pem $(USERARM_ELFS) $(MUSLARM_ELFS)
@@ -2785,8 +2786,27 @@ $(INITRDARM): scripts/mkinitrd.py fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf \
 	    $(foreach p,$(USERARM),$(p)=$(BUILD)/arm64/user/$(p).elf) \
 	    $(foreach p,$(MUSLARM_PROGS),$(p)=$(BUILD)/arm64/libc/$(p).elf)
 
-kernelarm64: $(KERNELARM) $(IMAGEARM) $(INITRDARM)
-	@echo "Done: $(KERNELARM) (AArch64, QEMU virt), $(IMAGEARM), $(INITRDARM)"
+# What a phone's bootloader boots: the Image and the initrd in an
+# Android boot image. `fastboot boot build/threados-boot.img` starts it
+# once from RAM and writes nothing to the phone. Header version 4 is for
+# phones that came with Android 11 or later, whose own vendor_boot
+# partition supplies the device tree; BOOTIMG_HEADER=2 with
+# BOOTIMG_DTB=<the phone's .dtb> is for older ones, whose boot image
+# carries the tree.
+BOOTIMG := $(BUILD)/threados-boot.img
+BOOTIMG_HEADER ?= 4
+BOOTIMG_CMDLINE ?=
+BOOTIMG_DTB ?=
+$(BOOTIMG): $(IMAGEARM) $(INITRDARM) scripts/mkbootimg.py Makefile
+	python3 scripts/mkbootimg.py --kernel $(IMAGEARM) \
+	    --ramdisk $(INITRDARM) --header_version $(BOOTIMG_HEADER) \
+	    --cmdline "$(BOOTIMG_CMDLINE)" \
+	    $(if $(BOOTIMG_DTB),--dtb $(BOOTIMG_DTB)) -o $@
+
+bootimg: $(BOOTIMG)
+
+kernelarm64: $(KERNELARM) $(IMAGEARM) $(INITRDARM) $(BOOTIMG)
+	@echo "Done: $(KERNELARM) (AArch64, QEMU virt), $(IMAGEARM), $(INITRDARM), $(BOOTIMG)"
 
 # The ARM64 kernel's programs that stand on the libraries - and Weft -
 # are the PC's rules built for aarch64 (TARGET, above), into a build

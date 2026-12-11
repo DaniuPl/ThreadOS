@@ -23,6 +23,10 @@ struct fdt_info {
     uint64_t gic_dist;       /* its distributor */
     uint64_t gic_cpu;        /* its CPU interface (v2) */
     const char *bootargs;    /* /chosen/bootargs, inside the tree; or 0 */
+    /* /chosen/linux,initrd-start and -end: where a bootloader that
+       speaks Linux's protocol put the ramdisk (end not included); 0, 0
+       when it put none */
+    uint64_t initrd_start, initrd_end;
     uint64_t fwcfg;          /* QEMU's fw_cfg (qemu,fw-cfg-mmio), or 0 */
     uint64_t rtc;            /* a PL031 real-time clock (arm,pl031), or 0 */
     int virtio_n;            /* virtio-mmio transports (virtio,mmio) */

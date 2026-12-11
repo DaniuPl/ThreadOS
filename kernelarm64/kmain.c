@@ -99,6 +99,61 @@ static const char *core_name(uint64_t midr)
     return 0;
 }
 
+/* Whether the ramdisk /chosen names can be ThreadOS's to read: inside
+   RAM, ending after it starts, and small enough for the initrd's 32-bit
+   sizes. The tree is the bootloader's word, and a wrong range would
+   otherwise send the page allocator and the scan below into memory
+   that is not there. */
+static int ramdisk_sane(const struct fdt_info *fi)
+{
+    uint64_t lo = fi->initrd_start, hi = fi->initrd_end;
+    return lo >= fi->mem_base && hi > lo && hi - lo < 0xFFFFFFFFull &&
+           hi <= fi->mem_base + fi->mem_total;
+}
+
+/* The ramdisk a bootloader put in RAM and named in /chosen: QEMU's
+   -initrd, a phone's boot.img (scripts/mkbootimg.py). It is not always
+   ThreadOS's alone. A phone with a version 4 boot image has its
+   bootloader put the vendor's ramdisk (from the vendor_boot partition)
+   first and the boot image's right after it, byte for byte, and may
+   append its boot configuration at the end. So the image is looked for
+   by its magic, and the first place it checks out as one (kernel/
+   initrd.c reads its whole listing) is taken. It is checked where it
+   lies - the MMU is on, so an odd address only costs time - and then,
+   if that place is not 8-byte aligned, copied to fresh pages, so that
+   no program, font or package inside it is read at an odd address. */
+static void take_ramdisk(const struct fdt_info *fi)
+{
+    const uint8_t *p = (const uint8_t *)(uintptr_t)fi->initrd_start;
+    uint32_t len = (uint32_t)(fi->initrd_end - fi->initrd_start);
+    for (uint32_t off = 0; off + 8 <= len; off++) {
+        if (p[off] != 'T' || p[off + 1] != 'I' || p[off + 2] != 'R' ||
+            p[off + 3] != 'D' || initrd_use(p + off, len - off) != 0)
+            continue;
+        uint32_t size = len - off;
+        if ((uintptr_t)(p + off) % 8) {
+            uint8_t *copy = (uint8_t *)(uintptr_t)pmm_alloc_contiguous(
+                (size + PAGE_SIZE - 1) / PAGE_SIZE);
+            if (copy) {
+                memcpy(copy, p + off, size);
+                initrd_use(copy, size);
+            } else {
+                printk("initrd: no room to move it to an aligned place; "
+                       "read where it is\n");
+            }
+        }
+        printk("initrd: %u files, %u bytes, from the bootloader (at 0x%lx",
+               initrd_file_count(), size, fi->initrd_start);
+        if (off)
+            printk(", %u bytes in", off);
+        printk(")\n");
+        fonts_init();
+        return;
+    }
+    printk("initrd: the bootloader's ramdisk (%u bytes at 0x%lx) holds "
+           "no ThreadOS image\n", len, fi->initrd_start);
+}
+
 /* Application packages (.tapp, scripts/mktapp.py): what the PC's loader
    hands over as modules, QEMU hands over as fw_cfg files under
    opt/threados/apps/ (-fw_cfg name=opt/threados/apps/weft,file=...).
@@ -492,19 +547,31 @@ void kmain(uint64_t x0)
            "(SCTLR M%u C%u I%u)\n", (uint32_t)(sctlr & 1),
            (uint32_t)(sctlr >> 2) & 1, (uint32_t)(sctlr >> 12) & 1);
 
-    /* Taken: the kernel, wherever it was put, and the tree, wherever
-       that is - kmain reads it to the end (bootargs). Not the memory
-       below the kernel: a bootloader that put the Image high leaves
-       nothing there the kernel needs. */
+    /* Taken: the kernel, wherever it was put, the tree, wherever that
+       is - kmain reads it to the end (bootargs) - and the ramdisk, which
+       must outlive heap_init's first pages. Not the memory below the
+       kernel: a bootloader that put the Image high leaves nothing there
+       the kernel needs. */
     pmm_init_range(fi.mem_base, fi.mem_total, fi.mem_base);
     pmm_reserve(at, (uint64_t)(uintptr_t)__kernel_end - at);
     pmm_reserve((uint64_t)(uintptr_t)dtb, fdt_size(dtb));
+    int ramdisk = fi.initrd_start || fi.initrd_end;
+    if (ramdisk && !ramdisk_sane(&fi)) {
+        printk("initrd: /chosen names 0x%lx-0x%lx, which is not in RAM; "
+               "passed over\n", fi.initrd_start, fi.initrd_end);
+        ramdisk = 0;
+    }
+    if (ramdisk)
+        pmm_reserve(fi.initrd_start, fi.initrd_end - fi.initrd_start);
     printk("Pages: %u free of %u, %u under the device tree and the "
-           "kernel\n", pmm_total_frames() - pmm_used_frames(),
-           pmm_total_frames(), pmm_used_frames());
+           "kernel%s\n", pmm_total_frames() - pmm_used_frames(),
+           pmm_total_frames(), pmm_used_frames(),
+           ramdisk ? " and the ramdisk" : "");
     heap_init();
     printk("Heap: %u KiB\n", heap_total_bytes() / 1024);
     heap_selftest();
+    if (ramdisk)
+        take_ramdisk(&fi);
 
     /* --- a phone's devices, where the machine has them ------------- */
     static struct mobile_info mi;
@@ -548,7 +615,8 @@ void kmain(uint64_t x0)
         }
         uint16_t item;
         uint32_t size;
-        if (fwcfg_find("opt/threados/initrd", &item, &size) == 0) {
+        if (!initrd_image(0) &&
+            fwcfg_find("opt/threados/initrd", &item, &size) == 0) {
             void *image = (void *)(uintptr_t)pmm_alloc_contiguous(
                 (size + PAGE_SIZE - 1) / PAGE_SIZE);
             if (image && fwcfg_read(item, image, size) == 0 &&
