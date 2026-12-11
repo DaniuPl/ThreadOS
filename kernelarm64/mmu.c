@@ -72,6 +72,23 @@ int mmu_build(uint64_t ram_base, uint64_t ram_size)
     return 0;
 }
 
+/* The first core, once, before its caches go on: everything it wrote
+   with them off - the addresses boot.S moved, the .bss it cleared, the
+   tables above, its stack - went straight to memory, while the caches
+   may still hold the same lines as the bootloader left them, cleaned
+   but valid. Read through the caches those would be the old bytes. So
+   they are dropped, not written back: there is nothing newer in them.
+   Only here: a later core doing this would drop what the first one
+   wrote through its caches since. QEMU keeps no caches, so no test can
+   tell; a phone does. */
+void mmu_forget(uint64_t start, uint64_t end)
+{
+    uint64_t line = 4UL << ((read_sysreg(ctr_el0) >> 16) & 0xF);
+    for (uint64_t a = start & ~(line - 1); a < end; a += line)
+        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
 /* Each core has its own MMU registers, so each core does this */
 void mmu_switch_on(void)
 {

@@ -4078,16 +4078,17 @@ def noarm64():
 
 
 def arm64_boot(machine="virt", cpu="cortex-a72", mib=256, cores=1,
-               append=None, timeout=30, initrd=None, extra=()):
+               append=None, timeout=30, initrd=None, extra=(), load=None):
     """Runs the ARM64 kernel until it says it is ready or that it is
     stopping (or the time is up) and returns everything it said, with
     the carriage returns taken out. 'initrd' is handed over through
-    fw_cfg, as the phone's is."""
+    fw_cfg, as the phone's is. 'load' is QEMU's words for the kernel,
+    when not -kernel with the ELF file."""
     log = tempfile.mktemp(suffix=".log")
     cmd = ["qemu-system-aarch64", "-machine", machine, "-cpu", cpu,
            "-m", str(mib), "-smp", str(cores), "-display", "none",
-           "-no-reboot", "-monitor", "none", "-serial", "file:" + log,
-           "-kernel", ARM64_IMAGE]
+           "-no-reboot", "-monitor", "none", "-serial", "file:" + log] + \
+        list(load or ["-kernel", ARM64_IMAGE])
     if append:
         cmd += ["-append", append]
     if initrd:

@@ -64,8 +64,11 @@
 
 /* Written by boot.S before it left EL2, if it was there */
 extern uint32_t boot_el;
-/* The end of the kernel's image and .bss, from the linker script */
-extern char __kernel_end[];
+/* The kernel's image and .bss, from the linker script - where they are
+   now, the code being position-independent */
+extern char __kernel_start[], __kernel_end[];
+/* How far from where it was linked the kernel was put (boot.S) */
+extern int64_t kernel_moved;
 
 /* Where QEMU's virt machine puts the device tree for a kernel that is
    not Linux: the very start of RAM */
@@ -438,18 +441,26 @@ void kmain(uint64_t x0)
                (uint32_t)(midr >> 24) & 0xFF, (uint32_t)(midr >> 4) & 0xFFF,
                (uint32_t)midr);
 
-    /* The start of RAM first, because that is where QEMU documents it
-       for this kind of kernel; x0 only after that, because x0 might be
-       anything, and an address with no memory behind it is an abort. */
+    /* Where the kernel runs: where QEMU loads the ELF file, or where a
+       bootloader put the Image - anywhere, boot.S having moved what
+       has to move */
+    uint64_t at = (uint64_t)(uintptr_t)__kernel_start;
+    printk("Kernel: at 0x%lx, linked at 0x%lx\n", at,
+           at - (uint64_t)kernel_moved);
+
+    /* x0 first: a bootloader that starts Linux - a phone's, or QEMU's
+       given the Image - puts the tree's address there, and on a phone
+       the start of QEMU's RAM may be no memory at all, an abort with
+       nothing on the screen yet to say so. QEMU starting an ELF file
+       leaves x0 at 0 and the tree at the start of RAM. */
     const void *dtb = 0;
     const char *where = "";
-    if (fdt_valid((const void *)VIRT_RAM_START)) {
-        dtb = (const void *)VIRT_RAM_START;
-        where = "the start of RAM";
-    } else if (x0 && (x0 & 7) == 0 && x0 >= VIRT_RAM_START &&
-               fdt_valid((const void *)x0)) {
+    if (x0 && (x0 & 7) == 0 && fdt_valid((const void *)x0)) {
         dtb = (const void *)x0;
         where = "x0";
+    } else if (!x0 && fdt_valid((const void *)VIRT_RAM_START)) {
+        dtb = (const void *)VIRT_RAM_START;
+        where = "the start of RAM";
     }
     if (!dtb) {
         printk("No device tree - nothing more can be known about this "
@@ -473,6 +484,7 @@ void kmain(uint64_t x0)
         printk("Memory this kernel cannot map yet - stopping here.\n");
         arm64_halt();
     }
+    mmu_forget(at, (uint64_t)(uintptr_t)__kernel_end);
     mmu_switch_on();
     uart_lock_output();
     uint64_t sctlr = read_sysreg(sctlr_el1);
@@ -480,8 +492,13 @@ void kmain(uint64_t x0)
            "(SCTLR M%u C%u I%u)\n", (uint32_t)(sctlr & 1),
            (uint32_t)(sctlr >> 2) & 1, (uint32_t)(sctlr >> 12) & 1);
 
-    pmm_init_range(fi.mem_base, fi.mem_total,
-                   (uint64_t)(uintptr_t)__kernel_end);
+    /* Taken: the kernel, wherever it was put, and the tree, wherever
+       that is - kmain reads it to the end (bootargs). Not the memory
+       below the kernel: a bootloader that put the Image high leaves
+       nothing there the kernel needs. */
+    pmm_init_range(fi.mem_base, fi.mem_total, fi.mem_base);
+    pmm_reserve(at, (uint64_t)(uintptr_t)__kernel_end - at);
+    pmm_reserve((uint64_t)(uintptr_t)dtb, fdt_size(dtb));
     printk("Pages: %u free of %u, %u under the device tree and the "
            "kernel\n", pmm_total_frames() - pmm_used_frames(),
            pmm_total_frames(), pmm_used_frames());

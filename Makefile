@@ -2617,8 +2617,12 @@ efi: $(EFI_OUT)
 # builds it because one clang targets every architecture, while the gcc
 # on a PC targets only its own - the reason it builds threadboot too.
 KERNELARM := $(BUILD)/threados-arm64.elf
+# Position-independent (boot.S, linker.ld): a phone's bootloader puts
+# the kernel where it has room. Hidden, so that nothing goes through a
+# GOT: everything is in the one image.
 CFLAGSARM := --target=aarch64-none-elf -std=gnu11 -ffreestanding \
-             -fno-stack-protector -fno-pic -mgeneral-regs-only \
+             -fno-stack-protector -fPIE -fvisibility=hidden \
+             -mgeneral-regs-only \
              -mstrict-align -Wall -Wextra -Wshadow -O2 -g
 # What of kernel/ the phone's screens are drawn with - the PC's own
 # graphics, fonts and mark - and the initrd that brings the fonts
@@ -2658,7 +2662,15 @@ $(BUILD)/arm64/mark.o: $(LOGO_HDR)
 $(BUILD)/arm64/mark.o: CFLAGSARM += -I$(BUILD)/gen
 
 $(KERNELARM): $(OBJSARM) kernelarm64/linker.ld
-	ld.lld -nostdlib -static -T kernelarm64/linker.ld $(OBJSARM) -o $@
+	ld.lld -nostdlib -static -pie --no-dynamic-linker -z text -z norelro \
+	    -T kernelarm64/linker.ld $(OBJSARM) -o $@
+
+# The same kernel as a Linux arm64 Image, the form a phone's bootloader
+# (and QEMU, without the ELF) loads: the bytes from its first to the end
+# of its data, the header at the start saying how much .bss follows
+IMAGEARM := $(BUILD)/threados-arm64.img
+$(IMAGEARM): $(KERNELARM)
+	aarch64-linux-gnu-objcopy -O binary $< $@
 
 # Programs for the ARM64 kernel (userarm64/): freestanding, at EL0, on
 # the system calls of kernelarm64/proc.c. Linked at 256 GiB, where the
@@ -2773,8 +2785,8 @@ $(INITRDARM): scripts/mkinitrd.py fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf \
 	    $(foreach p,$(USERARM),$(p)=$(BUILD)/arm64/user/$(p).elf) \
 	    $(foreach p,$(MUSLARM_PROGS),$(p)=$(BUILD)/arm64/libc/$(p).elf)
 
-kernelarm64: $(KERNELARM) $(INITRDARM)
-	@echo "Done: $(KERNELARM) (AArch64, QEMU virt), $(INITRDARM)"
+kernelarm64: $(KERNELARM) $(IMAGEARM) $(INITRDARM)
+	@echo "Done: $(KERNELARM) (AArch64, QEMU virt), $(IMAGEARM), $(INITRDARM)"
 
 # The ARM64 kernel's programs that stand on the libraries - and Weft -
 # are the PC's rules built for aarch64 (TARGET, above), into a build

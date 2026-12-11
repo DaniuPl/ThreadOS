@@ -63,6 +63,7 @@ void exceptions_init(void);
 
 /* mmu.c: the tables, built once; then each core switches its MMU on */
 int mmu_build(uint64_t ram_base, uint64_t ram_size);
+void mmu_forget(uint64_t start, uint64_t end);
 void mmu_switch_on(void);
 
 /* gic.c */
@@ -79,6 +80,7 @@ uint64_t counter_now(void);
 
 /* pmm.c - the page allocator behind kernel/include/pmm.h */
 void pmm_init_range(uint64_t ram_base, uint64_t ram_size, uint64_t first_free);
+void pmm_reserve(uint64_t start, uint64_t size);
 
 /* smp.c */
 struct fdt_info;

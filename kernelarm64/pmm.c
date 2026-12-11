@@ -66,6 +66,21 @@ void pmm_init_range(uint64_t ram_base, uint64_t ram_size, uint64_t first_free)
     used = reserved < frames ? (uint32_t)reserved : frames;
 }
 
+/* Pages something else is in, wherever they are: the device tree a
+   bootloader put above the kernel, which the kernel goes on reading */
+void pmm_reserve(uint64_t start, uint64_t size)
+{
+    if (!size || start + size <= base)
+        return;
+    uint64_t first = start > base ? (start - base) / PAGE_SIZE : 0;
+    uint64_t end = (start + size - base + PAGE_SIZE - 1) / PAGE_SIZE;
+    for (uint64_t i = first; i < end && i < frames; i++)
+        if (!taken((uint32_t)i)) {
+            mark((uint32_t)i, 1);
+            used++;
+        }
+}
+
 uint32_t pmm_alloc_contiguous(uint32_t n)
 {
     if (!n)

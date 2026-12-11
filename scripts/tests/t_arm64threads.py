@@ -5,10 +5,13 @@ and every core.
 Three machines - one core; two cores woken through PSCI's hvc; four
 cores started in EL2, so PSCI's call is smc - and on each:
 
-  the pages: as many as the RAM QEMU was given. Between the 256 MiB
-  and the 1 GiB machine the free pages must differ by exactly the 768
-  MiB between them, 196608 pages - a count from the wrong range, or
-  pages lost to the allocator, would not
+  the pages: as many as the RAM QEMU was given, every one free but
+  the device tree's (as big as QEMU's own copy of it says) and the
+  kernel's with its .bss (as the ELF file says) - the gap QEMU leaves
+  between them is memory like any other. Between the 256 MiB and the
+  1 GiB machine the free pages must differ by exactly the 768 MiB
+  between them, 196608 pages - a count from the wrong range, or pages
+  lost to the allocator, would not
   the heap (kernel/heap.c, the x86 kernels' own): 2000 blocks of many
   sizes, each filled with its own byte and read back, none overlapping,
   and nothing left in use when all are freed
@@ -25,7 +28,10 @@ Needs qemu-system-aarch64 and the image from `make kernelarm64`.
 
 import os
 import re
+import struct
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
@@ -37,6 +43,24 @@ MACHINES = [
     ("virt", "cortex-a72", 256, 2, "hvc"),
     ("virt,virtualization=on", "cortex-a53", 1024, 4, "smc"),
 ]
+
+
+def tree_pages(machine, cpu, mib, cores):
+    """The pages of the device tree QEMU makes for this machine, from
+    QEMU's own copy of it (dumpdtb): its header's total size"""
+    path = tempfile.mktemp(suffix=".dtb")
+    subprocess.run(["qemu-system-aarch64", "-machine",
+                    machine + ",dumpdtb=" + path, "-cpu", cpu, "-m",
+                    str(mib), "-smp", str(cores), "-display", "none"],
+                   capture_output=True)
+    try:
+        size, = struct.unpack_from(">I", open(path, "rb").read(), 4)
+    except (OSError, struct.error):
+        return None
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+    return (size + 4095) // 4096
 
 
 def free_pages(said):
@@ -51,11 +75,11 @@ def main():
         print("SKIPPED: " + why)
         return 0
 
-    # Everything from the start of RAM (the device tree, the gap below
-    # the kernel) to the end of the kernel's .bss must never be handed
-    # out: counted here from the ELF file, not from the kernel
+    # The kernel, .bss and all, must never be handed out: counted here
+    # from the ELF file, not from the kernel. It is loaded where it was
+    # linked, 2 MiB into RAM.
     end = arm64_image_end()
-    under = (end - 0x40000000 + 4095) // 4096 if end else None
+    kernel = (end - 0x40200000 + 4095) // 4096 if end else None
 
     pages = {}
     for machine, cpu, mib, cores, conduit in MACHINES:
@@ -63,11 +87,14 @@ def main():
         said = arm64_boot(machine, cpu, mib, cores)
 
         free, total, reserved = free_pages(said)
+        tree = tree_pages(machine, cpu, mib, cores)
+        under = kernel + tree if kernel and tree else None
         pages[mib] = free
         check("[%s] the page count is the RAM's (%s pages of 4 KiB)"
               % (what, total), total == mib * 256)
-        check("[%s] the pages up to the kernel's end are kept back (%s, "
-              "the ELF file says %s)" % (what, reserved, under),
+        check("[%s] the device tree's pages and the kernel's are kept "
+              "back, no more (%s; QEMU's tree %s, the ELF file %s)"
+              % (what, reserved, tree, kernel),
               reserved == under and free == total - reserved)
         check("[%s] the heap hands out 2000 blocks without overlap or loss "
               "('%s')" % (what, said_line(said, "Heap: 2000")),

@@ -12526,3 +12526,39 @@ works and is checked by `make test`.
       home a tap on the rest of the card shows Weft's window again,
       and when the tone ends the card goes and the heading is back.
       It passed the first time, on the Weft already built.
+
+- [x] **The ARM64 kernel as a Linux Image, run wherever it is put**
+      First step towards booting ThreadOS on a phone with fastboot. A
+      phone's bootloader starts an arm64 Linux "Image": a flat file
+      with a 64-byte header, loaded at a 2 MiB boundary in RAM that
+      the bootloader chooses, with the device tree's address in x0.
+      Until now the kernel was an ELF file linked for 0x40200000 that
+      took its tree from the start of QEMU's RAM. Now
+      `make kernelarm64` also writes build/threados-arm64.img. Its
+      first bytes are that header: a branch, the image's size
+      including .bss, flags for little-endian, 4 KiB pages and any
+      2 MiB boundary, and "ARM\x64". The kernel is built
+      position-independent (-fPIE, linked -pie into 1464 relative
+      relocations), and boot.S applies those relocations before any C
+      runs, using the distance from where it was linked to where it
+      is. The tree comes from x0 first. The start of RAM is used only
+      when x0 is 0, as it is when QEMU loads the ELF file itself.
+      Moving the kernel also moved two assumptions. The page
+      allocator used to hold back everything below the kernel's end;
+      it now holds back the kernel's range and the tree's, which may
+      lie anywhere. And on real hardware a cache line read before the
+      MMU came on can hide what the loader wrote, so core 0
+      invalidates the kernel's range before turning the MMU on. QEMU
+      has no such caches, so that step is not tested.
+      t_arm64image checks the header with `file` and against the ELF
+      file's span, then boots the image twice. QEMU's loader puts it
+      at 0x48000000: four cores come up through PSCI, threads run on
+      all of them, and fewer than 2048 pages are held back. A copy
+      whose header asks for text_offset 0x80000 loads below the link
+      address, 0x40080000; the kernel finds the tree in x0, reads its
+      command line, and runs hello from the initrd at EL0 with that
+      line's arguments. A kernel built with the relocation store
+      replaced by a nop fails six of those checks. t_arm64threads
+      checked the old rule, which held back every page up to the
+      kernel's end. It now wants exactly the tree's pages (QEMU's
+      dumpdtb gives their number) and the kernel's.
