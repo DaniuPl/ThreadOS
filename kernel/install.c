@@ -29,6 +29,7 @@
 #include "include/fat.h"
 #include "include/part.h"
 #include "include/blk.h"
+#include "include/swap.h"
 #include "include/mb2.h"
 #include "include/initrd.h"
 #include "include/printk.h"
@@ -348,8 +349,12 @@ static int step_wipe(int n)
     switch (n) {
     case 0:
         /* the live system may be running on this very disk (a blank
-           one it formatted when it started): it writes back what it
-           has now, and nothing after, or the table goes under it */
+           one it formatted when it started): its swap file's pages
+           come back into memory - or, when they do not fit, nothing is
+           written at all - and the file system writes back what it has
+           now, and nothing after, or the table goes under it */
+        if (swap_let_go(blk_current(), 0, blk_sectors()) < 0)
+            return INST_SWAP_FULL;
         fs_let_go(blk_current());
         return gpt_make(plan.esp_mib) < 0 ? -1 : 0;
     case 1: {
@@ -579,6 +584,13 @@ int install_do(void)
 {
     for (int n = 0; n < (int)plan.info.steps; n++) {
         int rc = install_step(n);
+        if (rc == INST_SWAP_FULL) {
+            printk("install: programs' memory lies in the swap file on this "
+                   "disk, and it does not\n         fit back into RAM - "
+                   "close a program or two and try again.\n"
+                   "         The disk is as it was: nothing was written.\n");
+            return -1;
+        }
         if (rc < 0) {
             printk("install: I cannot write %s\n", install_step_name(n));
             return -1;

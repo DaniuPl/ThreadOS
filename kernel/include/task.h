@@ -58,5 +58,9 @@ int *task_fs_note(void);
 /* Evicts one unused page of some process to disk.
    1 = a frame was freed. The PMM calls this when memory runs out. */
 int task_reclaim_page(void);
+/* Brings back into memory every page that lies in the swap file (the
+   file is about to be written over): how many came back, -1 when one
+   did not */
+int task_swap_in_all(void);
 
 #endif

@@ -44,6 +44,7 @@
 #include "include/task.h"
 #include "include/kmutex.h"
 #include "include/biglock.h"
+#include "include/swap.h"
 #include "include/io.h"
 #include "../kernel64/task64.h"
 
@@ -248,6 +249,11 @@ int fs_ready(void)
     return be != 0;
 }
 
+int fs_disk(void)
+{
+    return be ? be_disk : -1;
+}
+
 /* The stretch 'partition' (0: the whole disk) covers, for a format.
    TFS4 is found by its partition's GPT type, so a partition must be in
    a GPT table, and becomes of our type before it is formatted. */
@@ -280,25 +286,48 @@ static int format_where(int partition, uint32_t *base, uint32_t *sectors)
     return 1;
 }
 
+/* The swap file's pages travel by sector numbers (kernel/swap.c), so a
+   format that lands on them is a format of programs' memory: they come
+   back into memory first - or, when they do not fit, nothing is
+   formatted. The new file system gets a swap file of its own after,
+   unless the old one is still in use somewhere else. */
+static int swap_away(uint64_t base, uint64_t sectors)
+{
+    if (swap_let_go(blk_current(), base, sectors) == 0)
+        return 1;
+    printk("[ !! ] The swap file lies there, and the pages in it do not fit "
+           "in memory - nothing was formatted\n");
+    return 0;
+}
+
 int fs_format_now(int partition)
 {
     uint32_t base, sectors;
     in();
-    if (!format_where(partition, &base, &sectors))
+    if (!format_where(partition, &base, &sectors) ||
+        !swap_away(base, sectors))
         return out(0);
     leave();
     if (!tfs4_format(base, sectors) || !tfs4_mount())
         return out(0);
-    return out(use(&tfs4_backend));
+    int ok = out(use(&tfs4_backend));
+    swap_init();
+    return ok;
 }
 
 int fs_format_tfs3(int partition)
 {
     in();
+    /* where TFS3 puts itself is tfs3_format's own business: the whole
+       disk is what may be written */
+    if (!swap_away(0, blk_sectors()))
+        return out(0);
     leave();
     if (!tfs3_format(partition))
         return out(0);
-    return out(use(&tfs3_backend));
+    int ok = out(use(&tfs3_backend));
+    swap_init();
+    return ok;
 }
 
 /* --- paths --- */

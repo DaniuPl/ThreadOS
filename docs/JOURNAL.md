@@ -13034,3 +13034,121 @@ works and is checked by `make test`.
       swap, the installer, USB, FAT, the desktop and the cores pass
       (1347 checks), and so do six ARM64 groups, whose network code
       includes kernel/include/task.h.
+- [x] **The swap file and the installer: the pages come back before the
+      disk is written over, and a fork keeps them**
+      (kernel/swap.c, include/swap.h, fs.c, include/fs.h, install.c,
+      include/install.h, pmm.c, include/pmm.h, locale.c,
+      include/task.h, kernel64/paging64.c, paging64.h, task64.c,
+      task64.h, compat64.c, user/ginstal.c, user64/compat64.h,
+      user64/swaptest64.c, scripts/tests/t_swapinstall.py new,
+      t_swap64.py, scripts/run_tests.py)
+      A machine started off the stick with a blank disk formats that
+      disk for itself and keeps its swap file there. The file is
+      reserved through the file system once, but its pages travel as
+      raw sectors, by numbers worked out then - and on whichever disk
+      the block layer was pointed at. Two ways of losing programs'
+      memory followed. Installing over the whole disk wrote the
+      partition table, the EFI partition and the new file system over
+      the swap file's sectors with pages still in it: a page read back
+      after that was a piece of the new EFI partition, and a program
+      holding 62 MiB printed only numbers, its strings gone. Installing
+      onto another disk left the block layer pointed at that disk, so
+      every page that went out afterwards went into the new EFI
+      partition, and every page that came back came from it.
+      The swap file now names its disk - the file system's, when the
+      file is made - and reads and writes only there. Before anything
+      writes over sectors the file lies in (the installer's first step
+      on the whole disk, a format), swap_let_go brings every page in it
+      back into memory and turns swapping off. When the pages do not
+      fit, with 8 MiB to spare for whoever writes the disk, nothing is
+      written at all and the installer says why: at the console, and in
+      its window ("Programs' memory lies in this disk's swap file, and
+      there is not enough free RAM to take it back. Close a program or
+      restart, then try again. Nothing was written.", in Polish too),
+      where it used to say only the step it stopped at. An empty swap
+      file is given up however full memory is. A format gives the new
+      file system a swap file of its own.
+      Bringing every page back is the first time the kernel reads pages
+      in for programs other than the one that faulted, and it sleeps on
+      the disk while it does; a page fault inside a file system call is
+      served without the big kernel lock as well. So a slot is no longer
+      a number handed out and taken back without a lock. It counts the
+      entries naming it, knows whether its write is still under way,
+      and has a generation that the entry carries beside the slot: a
+      slot freed and taken again cannot pass for the one an entry named
+      when it was read. A page coming back is read into a frame of its
+      own first and put into its entry only if the entry still says
+      what it said, in one exchange; whoever loses frees the frame. A
+      thread reaching for a page whose write has not finished waits for
+      the write. A page the disk refuses stays in its frame, which the
+      slot keeps, instead of being put back into an entry that may be
+      gone by the time the write returns. The sweep for pages to evict
+      kept a pointer to the task it stopped at past that task's end; it
+      is let go of when the task is reaped.
+      And fork: copying the tables passed over pages lying in the swap
+      file, so the child's first touch of one brought a page of zeros.
+      The child's entry names the same slot now, and whichever of the
+      two touches the page first reads it into a frame of its own.
+      Tests. t_swapinstall (new) runs four UEFI machines off a stick;
+      the live system formats a blank 800 MiB disk and keeps its 16 MiB
+      swap file there, and swaptest64 holds memory filled with a
+      pattern of its page and place, every word of which it checks when
+      the test creates the file it waits for. The whole disk with memory
+      too full: the installer says why and writes nothing, the disk
+      keeps its file system and no table, and the program's pages come
+      back whole. With room: the 3,039 pages in the swap file come back
+      before the table is written, the swap file is made again on the
+      new partition, the program reads every word back, and a program
+      pushing 35,552 pages through it afterwards leaves the EFI
+      partition's four files byte for byte (mtools) and the new file
+      system clean (e2fsck -fn). Onto the other disk: the pages come back whole from
+      the first disk, the second disk's files are byte for byte, and
+      both file systems are clean. Through the window: started at its
+      shell in Polish, with memory full, 'install' takes the screen and
+      the refusal is read off it, and the disk is untouched. The shell's
+      'format' over the whole disk: refused while memory is full, the
+      file system left as it was (a file written before is still
+      there); with room, the 3,135 pages come back before the disk is
+      formatted, the new file system has a swap file of its own, the
+      program reads every word back, and a program swapping after it
+      leaves the disk clean for e2fsck. t_swap64
+      gets a fork: a parent with 11,520 pages, 2,268 of them evicted,
+      forks; the child and then the parent read every word back, and
+      the swap file ends empty. On the old kernel t_swapinstall fails 25
+      to 30 checks. The whole disk 12: no refusal, the disk written
+      over, 1,498 of the second program's pages wrong, the first
+      program's memory gone and the installed files missing - the pages
+      went out into the new EFI partition. The other disk 3 to 8: the
+      program's memory read from the wrong disk, and then the machine
+      stopped dead, in two ways. In two of four runs the sweep for pages
+      to evict started from the holder, which had ended: unlinked from
+      the list, it never came round again, and the sweep went round
+      with interrupts off forever (gdb: t = t->next, the pointer the
+      reaping now clears). In the other two, and in one run of the
+      whole group, the second program stopped on a fault it could never
+      get past - a fault of its own, not the swap file's, which the next
+      entry is about. The window 5: the disk wiped behind it. The format
+      5: no refusal, the file system gone, no pages brought back, no
+      swap file of its own - the old file went on taking pages, into
+      what were now the new file system's free blocks, and mkfs, which
+      writes no data blocks, had left the pages where they were by
+      luck. The fork case fails with the child's pages of zeros.
+      The 43 groups that touch swap, memory, processes, the disks, the
+      file systems, the installer, the stick, USB, FAT, the shell and
+      the desktop pass (1,072 checks), and so does the install from
+      the disc, with a disc built from the same tree (isoinstall: 25
+      checks), and the three ARM64 groups that show locale.c's strings
+      (arm64boot, arm64mobile, arm64apps: 95 checks). One failed once
+      on the way: t_power waited for the start of ACPICA's line and
+      read the line at once, and on a loaded machine the port had
+      brought it only as far as "power butt" - the battery it checks
+      for comes at the end. It waits for the line's newline now, and
+      passes three runs side by side.
+      Noticed, not changed: TFS3, which a running system is on only
+      until its next start, still reads and writes the disk the block
+      layer points at, as the swap file did; a frame allocator asked for
+      a run of frames evicts programs' pages until the run appears, and
+      the installer's screen alone fills the 16 MiB swap file when
+      memory is full; and the shell's 'disk' test writes the last
+      sector of a disk with no table, which on a disk that is all TFS4
+      is a block of the file system.

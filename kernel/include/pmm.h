@@ -39,6 +39,9 @@ uint32_t pmm_frame_refs(uint32_t addr);
 
 uint32_t pmm_total_frames(void);
 uint32_t pmm_used_frames(void);
+/* Frames a program's pages can still get without anything going out to
+   the swap file */
+uint32_t pmm_user_frames_free(void);
 uint32_t pmm_ram_kib(void);    /* all detected RAM in KiB */
 
 /* The address just past the last managed frame - how far the direct

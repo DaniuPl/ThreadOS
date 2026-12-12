@@ -29,6 +29,7 @@
 #include "../kernel/include/smp.h"
 #include "../kernel/include/biglock.h"
 #include "../kernel/include/heap.h"
+#include "../kernel/include/pmm.h"
 #include "../kernel/include/pit.h"
 #include "../kernel/include/printk.h"
 #include "../kernel/include/string.h"
@@ -707,6 +708,12 @@ int task64_foreground(int root)
     return best;
 }
 
+/* Where the last sweep for a page to evict stopped (task64_reclaim_page):
+   a task, so it is let go of when that task is reaped - kept past its
+   end, it was a pointer into freed memory for the next sweep to start
+   from */
+static struct task64 *reclaim_cursor;
+
 /* Reaps finished threads - never the one on whose stack we stand */
 static void reap_zombies(void)
 {
@@ -715,6 +722,8 @@ static void reap_zombies(void)
         if (t->next->state == TASK_ZOMBIE) {
             struct task64 *z = t->next;
             t->next = z->next;
+            if (z == reclaim_cursor)
+                reclaim_cursor = 0;
             fpu64_free(z->fpu);
             kfree(z->stack);
             task_free(z);
@@ -1608,33 +1617,129 @@ void task64_set_cwd(int slot) { if (current) current->cwd = slot; }
  * anything else finds memory short as it would have without swap. */
 int task64_reclaim_page(void)
 {
-    static struct task64 *cursor;
     if (!current)                    /* the scheduler has not started yet */
         return 0;
     if (!biglock_held())
         return 0;
 
     irqflags_t flags = irq_save();
-    struct task64 *start = (cursor && cursor->state != TASK_ZOMBIE)
-                               ? cursor : current;
+    struct task64 *start = (reclaim_cursor &&
+                            reclaim_cursor->state != TASK_ZOMBIE)
+                               ? reclaim_cursor : current;
     struct task64 *t = start;
     int given_back = 0;
 
     do {
         t = t->next;
+        if (!t->space || t->state == TASK_ZOMBIE)
+            continue;
         /* In batches: sweeping the page tables alone costs more than
            writing one page, so it does not pay to walk them from
-           scratch for every missing frame */
-        if (t->space && t->state != TASK_ZOMBIE &&
-            paging64_reclaim_pages(t->space, 32)) {
-            cursor = t;
-            given_back = 1;
+           scratch for every missing frame. Once a page is taken the
+           call has slept on the disk, and this task may have ended
+           meanwhile: the walk stops there, and the next one starts
+           from it only if it is still on the list. */
+        reclaim_cursor = t;
+        int r = paging64_reclaim_pages(t->space, 32);
+        if (r) {
+            given_back = r > 0;
             break;
         }
     } while (t != start);
 
     irq_restore(flags);
     return given_back;
+}
+
+/* --- Emptying the swap file ------------------------------------------
+ *
+ * The disk the swap file lies on is about to be written over (the
+ * installer, a format): every page in it comes back into memory first
+ * (kernel/swap.c, swap_let_go). The pages belong to every program
+ * there is, and bringing one back sleeps on the disk - long enough for
+ * its program to end and the next one to begin. So nothing is held
+ * across a sleep: the programs are gone through by their numbers, and
+ * each space is looked for on the list again before its tables are
+ * read and after the page is read. The big lock, held between the
+ * sleeps, keeps a space from being freed while that is done. */
+
+/* The space of the first live task numbered above 'after', and that
+   number in *id; 0 when there is none */
+static uint64_t space_after(int after, int *id)
+{
+    uint64_t found = 0;
+    int best = 0;
+    irqflags_t flags = irq_save();
+    spin_lock(&lock);
+    struct task64 *t = current;
+    do {
+        if (t->space && t->state != TASK_ZOMBIE && t->id > after &&
+            (!found || t->id < best)) {
+            found = t->space;
+            best = t->id;
+        }
+        t = t->next;
+    } while (t != current);
+    spin_unlock(&lock);
+    irq_restore(flags);
+    *id = best;
+    return found;
+}
+
+static int space_alive(uint64_t space)
+{
+    irqflags_t flags = irq_save();
+    spin_lock(&lock);
+    int alive = space_in_use(space, 0);
+    spin_unlock(&lock);
+    irq_restore(flags);
+    return alive;
+}
+
+int task64_swap_in_all(void)
+{
+    if (!current || !biglock_held())
+        return -1;
+    int back = 0;
+    /* A fork in the meantime gives a child entries naming the slots of
+       a space already gone through - another round finds them */
+    for (int round = 0; round < 8; round++) {
+        int found = 0, id = 0;
+        uint64_t space;
+        while ((space = space_after(id, &id)) != 0) {
+            uint64_t virt = 0;
+            int failed = 0;
+            while (space_alive(space) &&
+                   paging64_next_swapped(space, &virt)) {
+                found++;
+                uint64_t was;
+                uint32_t frame;
+                int r = paging64_swap_fetch(space, virt, &was, &frame);
+                if (r == -1)
+                    return -1;          /* no frame to bring it into */
+                if (r == -2) {
+                    /* The slot did not give it: brought back by its
+                       own program meanwhile, unmapped - or a disk that
+                       will not read. The entry is read again. */
+                    if (++failed > 3)
+                        return -1;
+                    continue;
+                }
+                if (r == 1) {
+                    if (!space_alive(space)) {
+                        pmm_free_frame(frame);
+                        break;
+                    }
+                    back += paging64_swap_settle(space, virt, was, frame);
+                }
+                failed = 0;
+                virt += PAGE_SIZE;
+            }
+        }
+        if (!found)
+            return back;
+    }
+    return -1;
 }
 
 int task64_level(void)       { return current ? current->level : USER_ADMIN; }

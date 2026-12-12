@@ -145,6 +145,7 @@ static struct install_info info;
 static int state = S_LOOK;
 static int step;                  /* the next step to take */
 static int failed_at = -1;
+static int failed_swap;           /* ...because the swap file would not empty */
 static int entry_made;            /* the last step put ThreadOS in the boot menu */
 static char typed[12];
 static int tlen;
@@ -587,6 +588,20 @@ static void draw(int win)
 
     /* S_FAIL */
     say_l(win, PAD, rowy(0), "It did not work", C_RED);
+    if (failed_swap) {
+        /* Not a broken disk, and not something a retry mends: memory
+           has to be freed first, and saying how is the whole help */
+        say_l(win, PAD, rowy(2),
+              "Programs' memory lies in this disk's swap file,", C_TEXT);
+        say_l(win, PAD, rowy(3),
+              "and there is not enough free RAM to take it back.", C_TEXT);
+        say_l(win, PAD, rowy(5),
+              "Close a program or restart, then try again.", C_TEXT);
+        say_l(win, PAD, rowy(6), "Nothing was written.", C_TEXT);
+        draw_bar(win, failed_at, (int)info.steps);
+        button(win, "Look again", C_BLUE);
+        return;
+    }
     say_l(win, PAD, rowy(2), "I stopped at:", C_TEXT);
     say(win, PAD, rowy(3), step_name(failed_at), C_TEXT);
     say_l(win, PAD, rowy(5), "Nothing beyond what is above was", C_TEXT);
@@ -604,6 +619,7 @@ static void look(int mode, int disk)
     state = S_LOOK;
     step = 0;
     failed_at = -1;
+    failed_swap = 0;
     tlen = 0;
     typed[0] = '\0';
     note[0] = '\0';
@@ -624,6 +640,7 @@ static void one_step(void)
     }
     if (rc < 0) {
         failed_at = step;
+        failed_swap = rc == INST_SWAP_FULL;
         state = S_FAIL;
         return;
     }

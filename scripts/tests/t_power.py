@@ -110,15 +110,25 @@ def compile_ssdt(work, name, asl):
 
 
 def acpica_up(q):
-    """The line ACPICA's start ends with, or '' if it never came"""
+    """The line ACPICA's start ends with, or '' if it never came.
+
+    The port reaches the log a byte at a time, so the line's start can
+    be there while the end - what it found - is still on its way: on a
+    loaded machine a read landed in the middle of "power button". The
+    line counts once its newline is in."""
     try:
         q.wait_serial("[ OK ] ACPI: the firmware's AML runs", timeout=120)
     except Exception:
         return ""
-    for line in q.serial().splitlines():
-        if "the firmware's AML runs" in line:
-            return line
-    return ""
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        out = q.serial()
+        at = out.find("[ OK ] ACPI: the firmware's AML runs")
+        end = out.find("\n", at)
+        if end >= 0:
+            return out[at:end]
+        time.sleep(0.2)
+    return out[at:]
 
 
 def battery_line(q):

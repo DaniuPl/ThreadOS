@@ -144,11 +144,29 @@ void *paging64_phys_view(uint64_t phys, uint64_t len);
 /* --- Swapping pages out to disk -----------------------------------
  *
  * Throws at most 'want' program pages out of the given space; returns
- * how many it managed to hand over. Swap_in fetches back the one the
- * program has just tried to touch (1 = it is back, the instruction can
- * be repeated). */
+ * how many frames it freed, 0 when it took nothing, and -1 when it took
+ * pages but the disk kept none of them - after anything was taken the
+ * call has slept, and the space may be gone by its end. Swap_in
+ * fetches back the one the program has just tried to touch (1 = it is
+ * back, the instruction can be repeated). */
 int paging64_reclaim_pages(uint64_t space, int want);
 int paging64_swap_in(uint64_t space, uint64_t virt);
+
+/* The two halves of swap_in, for bringing back the pages of a space
+   that is not the caller's own (task64_swap_in_all). Fetch reads the
+   page at 'virt' into a new frame - 1, with the entry it was read for
+   in 'was'; 0 when the entry names no page on the disk; -1 when there
+   is no frame; -2 when the slot did not give the page. It sleeps; the
+   space has to be alive when it is called. Settle puts the frame in
+   if the entry still says 'was' (1), else frees it (0); the space has
+   to be alive then too. */
+int paging64_swap_fetch(uint64_t space, uint64_t virt, uint64_t *was,
+                        uint32_t *frame);
+int paging64_swap_settle(uint64_t space, uint64_t virt, uint64_t was,
+                         uint32_t frame);
+/* The first page at or above *virt that lies on the disk: 1, its
+   address in *virt; 0 when there is none */
+int paging64_next_swapped(uint64_t space, uint64_t *virt);
 
 /* How far the identity mapping of memory reaches */
 uint64_t paging64_identity_top(void);

@@ -287,6 +287,12 @@ static inline int32_t sys_install_look(int32_t mode, int32_t disk,
                                 (int64_t)(uintptr_t)out, disk);
 }
 
+/* What a step answers: 0 = done, 1 = nothing to do, -1 = it did not
+   work, -2 = the password first, INST_SWAP_FULL = the disk holds the
+   running system's swap file and the pages in it do not fit back into
+   memory - nothing was written (kernel/include/install.h). */
+#define INST_SWAP_FULL (-3)
+
 static inline int32_t sys_install_step(int32_t n)
 {
     return (int32_t)syscall64(SYS64_INSTALL_STEP, n, 0);

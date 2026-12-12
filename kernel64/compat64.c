@@ -101,6 +101,11 @@ int task_reclaim_page(void)
     return task64_reclaim_page();
 }
 
+int task_swap_in_all(void)
+{
+    return task64_swap_in_all();
+}
+
 /* --- The desktop ---------------------------------------------------
  *
  * The desktop starts applications by name and takes over the keyboard.

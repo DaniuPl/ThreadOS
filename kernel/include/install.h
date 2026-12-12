@@ -108,7 +108,10 @@ const char *install_step_name(int n);
 
 /* One step (0 .. steps-1) of the way install_look() was last asked
    about. 0 = done, 1 = there was nothing to do (the fallback name
-   belongs to somebody), -1 = it did not work. */
+   belongs to somebody), -1 = it did not work, INST_SWAP_FULL = the
+   disk holds the running system's swap file, and the pages in it do
+   not fit back into memory: nothing was written. */
+#define INST_SWAP_FULL (-3)
 int install_step(int n);
 
 /* Writes a new kernel (0), initrd (1) or loader (2) over the installed

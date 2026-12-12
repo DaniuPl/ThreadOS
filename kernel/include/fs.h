@@ -44,11 +44,15 @@ void fs_set_errno(int e);
    no disk or it is somebody else's. */
 int fs_init(void);
 int fs_ready(void);
+/* The disk the file system in use is on (blk's numbering); -1 with none */
+int fs_disk(void);
 /* Formats with TFS4 because somebody asked in so many words: 0 for the
    whole disk, or a partition number counted from one - a GPT one, which
    becomes of ThreadOS's type, and the rest of the table and every other
    partition are left exactly as they were. Startup never does this to
-   a disk that has anything on it - see fs_init. */
+   a disk that has anything on it - see fs_init. The swap file, when it
+   lies there, is emptied first and made again on the new file system;
+   when its pages do not fit in memory, nothing is formatted (0). */
 int fs_format_now(int partition);
 /* The file system in use, if it is on 'disk' (blk's numbering), written
    back and let go of: that disk is about to be written over as a whole */

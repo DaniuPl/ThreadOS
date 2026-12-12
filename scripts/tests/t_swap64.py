@@ -39,6 +39,19 @@ RAM_MIB = 128
 # How far beyond the free memory the program reaches: every page of it
 # has to go out to the swap file (8 MiB) and back, with room to spare
 OVER_MIB = 5
+# How far beyond the free memory the program that forks reaches: that
+# much of it lies in the swap file at the fork, and the child, bringing
+# those pages in, pushes about as many of its own out - twice it has to
+# fit the swap file
+FORK_OVER_MIB = 3
+
+
+def swap_stat(q):
+    """(evicted, fetched, pages in the swap file) from 'mem'"""
+    m = re.search(r"Swap: (\d+)/\d+ pages on disk "
+                  r"\(evicted (\d+), fetched (\d+)\)",
+                  q.command("mem", "thread64>", timeout=20))
+    return (int(m.group(2)), int(m.group(3)), int(m.group(1))) if m else None
 
 
 def main():
@@ -119,6 +132,36 @@ def main():
                 time.sleep(1.0)
             check("a second attempt on the same machine passes too",
                   second.count("pages came back whole") == 2)
+
+            # A fork with pages in the swap file. The copy of the page
+            # tables shares every present page with the child; one that
+            # lies on the disk has no frame to share, and when the copy
+            # passed over it the child found a fresh page of zeros
+            # there. Both read everything back, the child first.
+            m = re.search(r"\((\d+) KiB free\)",
+                          q.command("mem", "thread64>", timeout=20))
+            free_kib = int(m.group(1)) if m else RAM_MIB * 1024
+            evicted = swap_stat(q)
+            request = free_kib // 1024 + FORK_OVER_MIB
+            out = q.command("run swaptest64 %d fork" % request,
+                            "[swaptest64] done", timeout=300)
+            said = dict(re.findall(r"\[swaptest64 (child|parent)\] ([^\n]*)",
+                                   out))
+            check("the child of a program with pages in the swap file "
+                  "reads back all of its parent's memory (%s)"
+                  % said.get("child", "-"),
+                  said.get("child", "").startswith("all"))
+            check("and the parent all of its own after the child (%s)"
+                  % said.get("parent", "-"),
+                  said.get("parent", "").startswith("all"))
+            after = swap_stat(q)
+            check("the parent's pages lay in the swap file (%s evicted)"
+                  % ((after[0] - evicted[0]) if after and evicted else "-"),
+                  after is not None and evicted is not None and
+                  after[0] - evicted[0] >= FORK_OVER_MIB * 256)
+            check("and with both gone the swap file is empty again (%s)"
+                  % (after[2] if after else "-"),
+                  after is not None and after[2] == 0)
         finally:
             q.close()
     finally:

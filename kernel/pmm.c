@@ -328,6 +328,22 @@ uint32_t pmm_frame_refs(uint32_t addr)
 }
 
 uint32_t pmm_total_frames(void) { return total_frames; }
+
+/* What user_raw would hand out before it runs dry: everything above
+   the low gigabyte, and of the low one what the kernel's reserve
+   leaves */
+uint32_t pmm_user_frames_free(void)
+{
+    irqflags_t flags = spin_lock_irq(&lock);
+    uint32_t top = (uint32_t)(managed_top / PAGE_SIZE);
+    uint32_t low_free = low_total - low_used;
+    uint32_t n = low_free;
+    if (top > LOW_FRAMES)
+        n = (total_frames - low_total) - (used_frames - low_used) +
+            (low_free > LOW_RESERVE ? low_free - LOW_RESERVE : 0);
+    spin_unlock_irq(&lock, flags);
+    return n;
+}
 uint32_t pmm_used_frames(void)  { return used_frames; }
 uint32_t pmm_ram_kib(void)      { return ram_kib; }
 uint64_t pmm_managed_top(void)  { return managed_top; }

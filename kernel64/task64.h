@@ -144,6 +144,10 @@ int task64_id_current(void);
 /* The task's virtual console (inherited from the parent) */
 /* Handing pages out to disk when the PMM has no free frames left */
 int task64_reclaim_page(void);
+/* Every page of every program that lies in the swap file brought back
+   into memory (with the big lock held, and no new ones going out):
+   how many came back, or -1 when one did not */
+int task64_swap_in_all(void);
 
 int task64_vc(void);
 
