@@ -88,8 +88,11 @@ uint64_t paging64_lookup(uint64_t virt);
    flush to disk (the "dirty" bit set by the processor) */
 int paging64_file_dirty(uint64_t virt);
 
-/* Clears the "dirty" bit - called after a page has been flushed to
-   the file */
+/* Takes the "dirty" bit off a page before it is copied to the file,
+   and says whether it was set (paging64.c says why before, not after) */
+int paging64_file_take_dirty(uint64_t virt);
+
+/* Clears the "dirty" bit of a page that is not to go back to its file */
 void paging64_file_clean(uint64_t virt);
 
 /* Is the whole range the program's to read (paging64_user_range) or to

@@ -18,6 +18,10 @@ Along the way we check four things that are easy to get wrong:
   4. A writable mapping after a fork is SHARED, not copied on write. Both
      processes write into one file, so a private copy in the child would
      mean its writes never go beyond its own memory.
+  5. A write another thread makes while msync is sending the page back
+     reaches the file. msync used to copy the page first and clear its
+     dirty bit after: a write that came after the copy left the page
+     looking clean, and it never reached the disk.
 
 Run on its own or through scripts/run_tests.py, which starts all the
 groups in parallel.
@@ -31,7 +35,62 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, make_iso64, no64
+from ptest import check, summary, make_iso64, no64, Ext2Image
+
+
+def race(iso):
+    """Two cores: one thread calls msync, another writes the page once
+    while it runs (user64/msyncrace64.c)"""
+    slog = tempfile.mktemp(suffix=".log")
+    disk = tempfile.mktemp(suffix=".img")
+    with open(disk, "wb") as fh:
+        fh.truncate(DISK_SIZE)
+    try:
+        q = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog, disk=disk,
+                 sata=True, cpus=2, qemu="qemu-system-x86_64")
+        try:
+            q.wait_serial("thread64>", timeout=90)
+            q.wait_serial("TFS ready", timeout=30)
+            made = q.command("run mkmap64 race.txt 4", "exit code",
+                             timeout=60, line=True)
+            check("a one-page file to race on",
+                  "[mkmap64] wrote 4096 B of the pattern" in made)
+            # runw: its threads may run on any core, and it does not wait
+            seen = len(q.serial())
+            q.type_line("runw msyncrace64 race.txt")
+            out = q.wait_after(seen, "[msyncrace64] the mapping holds", 600,
+                               line=True)
+            q.wait_after(seen, "process 'msyncrace64' has ended", 60)
+        finally:
+            q.close()
+
+        m = re.search(r"rounds (\d+), written during msync (\d+), "
+                      r"after its copy (\d+) \(from another core (\d+)\), "
+                      r"lost (\d+)", out)
+        held = re.search(r"the mapping holds 0x([0-9a-f]{16})", out)
+        rounds, during, late, apart, lost = \
+            (int(x) for x in m.groups()) if m else (0, 0, 0, 0, -1)
+        # A write before the copy goes out with it whatever the order;
+        # only one that comes after the copy, while msync is still in the
+        # kernel, can be lost - without those, from a core of their own,
+        # the check below says nothing
+        check("writes from another core landed after msync had copied the "
+              "page (%d of %d rounds, %d during msync, at least 20)"
+              % (apart, rounds, during), apart >= 20)
+        check("none of them was lost (%d lost)" % lost, lost == 0)
+        # The disk read by Linux, after the kernel sent back what the
+        # process left: the last write, not the one msync saw
+        data = Ext2Image(disk).read("/race.txt")
+        want = int(held.group(1), 16) if held else None
+        got = int.from_bytes(data[:8], "little") if data else None
+        check("the file on the disk holds what the mapping held (%s, %s)"
+              % (hex(got) if got is not None else None,
+                 hex(want) if want is not None else None),
+              want is not None and got == want)
+    finally:
+        for f in (slog, disk):
+            if os.path.exists(f):
+                os.unlink(f)
 
 
 def main():
@@ -128,6 +187,8 @@ def main():
                       "reached the disk as the process ended" in po2)
             finally:
                 q2.close()
+
+            race(iso)
         finally:
             shutil.rmtree(d, ignore_errors=True)
             for f in (iso, slog, slog2, disk):

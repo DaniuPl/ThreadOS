@@ -13450,3 +13450,35 @@ works and is checked by `make test`.
       installed onto, so after an alongside install 'disks' names that
       disk as the one in use, and 'format' with no number would go to
       it.
+
+- [x] **msync takes a page's dirty bit before it copies the page, not
+      after** (kernel64/proc64.c, kernel64/paging64.c,
+      user64/msyncrace64.c, scripts/tests/t_mmapwrite.py)
+      msync copied each dirty page of a writable mapping to the file
+      and only then cleared the page's dirty bit. The bit was already
+      set by the write that made the page dirty, so a write another
+      thread made after the copy changed nothing in it, and the clear
+      then erased the only record of that write: the page looked clean,
+      the next msync skipped it, and the kernel did not send it at the
+      process's end either. The write never reached the file.
+      msync now takes the bit first, atomically (the processor sets bits
+      in the same word from another core), and shoots the entry down
+      from every core's TLB, where a copy that still said dirty would
+      let a write through without a walk. Only then are the bytes
+      copied. A write after that sets the bit again, and the next msync
+      sends it. The frame is looked up after the bit is taken, since the
+      check of the file's blocks before it can sleep.
+      msyncrace64 has a second thread, on another core, write a word of
+      the page once while the main thread's msync runs, at delays spread
+      over the length of one msync. A round whose file still holds the
+      old word after msync returned, with the new one in the mapping,
+      had its write land after the copy. A second msync must then send
+      it. mmapwrite runs it on a machine of two cores until 20 such late
+      writes have come from another core, and compares the file Linux
+      reads off the disk with the mapping. On the kernel before this
+      change the first late write is lost, in the third round of the
+      run, and the disk keeps the old word: 3 checks fail. With it, 20
+      late writes in 878 rounds (in 2887 with PTEST_SERIAL_CUT=1), none
+      lost. mmapwrite, mmap, bigmap, shm64, swap64, swaprace, tfs4sync,
+      tfs4cores, forkrace, threads, smp and faults pass with it (245
+      checks, four groups at a time).

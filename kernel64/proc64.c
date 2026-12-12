@@ -730,7 +730,9 @@ uint64_t proc64_mmap_file(const char *name, uint64_t *size_out,
  * The rest of the walk mirrors the fill on a page fault - the same
  * block numbers, worked out when the mapping was set up, written
  * through the file system's memory (fs_block_store) so that read()
- * sees them too.
+ * sees them too. The dirty bit comes off before the copy, not after it:
+ * a write another thread makes while the page goes out sets it again,
+ * and the next msync - or the one at the process's end - sends that.
  *
  * Returns the number of pages flushed.
  */
@@ -753,11 +755,7 @@ uint64_t proc64_msync(void)
         for (uint64_t va = start; va < end; va += PAGE_SIZE) {
             if (!paging64_file_dirty(va))
                 continue;
-            uint64_t frame = paging64_lookup(va) & ~0xFFFULL;
-            if (!frame)
-                continue;
             uint64_t offset = va - start;
-            const uint8_t *src = phys_ptr(frame);
             int valid = 1;
             for (uint32_t b = 0; b < PAGE_SIZE / bs; b++) {
                 /* Past the end of the file there is nothing to flush - the block
@@ -776,6 +774,15 @@ uint64_t proc64_msync(void)
                 paging64_file_clean(va);
                 continue;
             }
+            /* The bit off before the bytes go: another thread may be
+               writing this page right now, on another core */
+            if (!paging64_file_take_dirty(va))
+                continue;
+            /* Looked up only now: fs_file_block above may have slept */
+            uint64_t frame = paging64_lookup(va) & ~0xFFFULL;
+            if (!frame)
+                continue;
+            const uint8_t *src = phys_ptr(frame);
             for (uint32_t b = 0; b < PAGE_SIZE / bs; b++) {
                 if (offset + b * bs >= size)
                     break;
@@ -783,7 +790,6 @@ uint64_t proc64_msync(void)
                                     (uint32_t)(offset / bs) + b);
                 fs_block_store(block, src + b * bs);
             }
-            paging64_file_clean(va);
             sent_back_n++;
         }
     }

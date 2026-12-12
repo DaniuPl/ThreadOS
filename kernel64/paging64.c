@@ -428,13 +428,36 @@ int paging64_file_dirty(uint64_t virt)
     return (*w & PTE_PRESENT) && (*w & PG_FILE) && (*w & PTE_DIRTY);
 }
 
-/* Clears the "dirty" bit after a page has been written back to its file */
+/* Takes the "dirty" bit off a page of a writable mapping, before its
+   bytes are copied out: 1 when it was set. Before, not after. The bit
+   is already set when the page is dirty, so a write another thread
+   made after the copy changed nothing in it, and clearing the bit
+   afterwards erased the only record of that write: the page looked
+   clean, and the write never reached the file. Taken first and shot
+   down from every core's TLB (where a copy of the entry would still
+   say dirty and let a write go through without a walk), the bit is
+   set again by the first write after this, and a later msync sends it.
+   Atomic: another core's processor sets bits in the same word. */
+int paging64_file_take_dirty(uint64_t virt)
+{
+    uint64_t *w = page_entry(virt);
+    if (!w || !(*w & PTE_PRESENT) || !(*w & PG_FILE))
+        return 0;
+    uint64_t was = __atomic_fetch_and(w, ~(uint64_t)PTE_DIRTY,
+                                      __ATOMIC_SEQ_CST);
+    if (!(was & PTE_DIRTY))
+        return 0;
+    invalidate(virt);
+    return 1;
+}
+
+/* Clears the "dirty" bit of a page that is not to go back to its file */
 void paging64_file_clean(uint64_t virt)
 {
     uint64_t *w = page_entry(virt);
     if (!w)
         return;
-    *w &= ~(uint64_t)PTE_DIRTY;
+    __atomic_fetch_and(w, ~(uint64_t)PTE_DIRTY, __ATOMIC_SEQ_CST);
     invalidate(virt);
 }
 
