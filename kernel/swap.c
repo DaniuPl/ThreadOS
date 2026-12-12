@@ -299,6 +299,11 @@ static void reopen(void)
     spin_unlock_irq(&lock, flags);
 }
 
+int swap_covers(int d, uint64_t lba, uint64_t count)
+{
+    return slot_count && d == disk && lies_in(lba, count);
+}
+
 int swap_let_go(int d, uint64_t lba, uint64_t count)
 {
     if (!slot_count || d != disk || !lies_in(lba, count))

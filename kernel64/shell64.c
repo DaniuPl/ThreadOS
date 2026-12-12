@@ -179,32 +179,63 @@ static void cmd_mem(void)
 /* Writing and reading a sector - the only way to check the disk for
    real rather than merely that the controller introduced itself.
  *
- * The last sector, and that used to be safe because our disks had
- * nothing on them. It is not safe on a disk with a GPT: the last
- * sector of such a disk IS the copy of the partition table, and a
- * write there destroys it without a word - the disk still boots, and
- * one day a repair tool says the table is damaged. So a disk with a
- * table on it is read and not written, and this says so. */
+ * The last sector, and nothing may be lost there. On a disk with a
+ * GPT the last sector IS the copy of the partition table, and a write
+ * there destroys it without a word - the disk still boots, and one day
+ * a repair tool says the table is damaged. A first sector with the
+ * boot signature (0x55AA) claims something even when no table can be
+ * read from it: a GPT whose main header is damaged has only that copy
+ * left to mend it, and a FAT written straight onto a stick keeps its
+ * data there. Such a disk is read and not written, and this says so.
+ *
+ * A disk with no boot signature is ours, and a blank one becomes TFS4
+ * from sector 0, whose blocks reach the last sector whenever the disk
+ * is a whole number of them: the tail of the last block, a file's
+ * once the disk fills. So the sector is lent, not taken: what was
+ * there goes back before the file system may move again. The swap
+ * file moves its pages by sector number, past that lock, so a sector
+ * of it is not lent at all.
+ *
+ * The disk is taken once: 'disks', FAT and Mend point the machine at
+ * a stick for a moment, and a check made on one disk is no licence to
+ * write another. */
 static void cmd_disk(void)
 {
     if (!blk_present()) {
         printk("disk: there is no disk\n");
         return;
     }
+    int d = blk_current();
+    uint32_t sectors = blk_sectors_of(d);
     printk("Disk: %s, %u sectors (%u MiB)\n",
-           blk_name(), blk_sectors(), blk_sectors() / 2048);
+           blk_name_of(d), sectors, sectors / 2048);
 
-    static uint8_t buf[512];
-    uint32_t lba = blk_sectors() ? blk_sectors() - 1 : 0;
+    /* On the stack: four consoles may run this at once */
+    uint8_t pat[512], back[512];
+    uint32_t lba = sectors ? sectors - 1 : 0;
 
-    if (part_scan() > 0) {
-        if (blk_read(lba, 1, buf) < 0) {
+    if (blk_read_on(d, 0, 1, back) < 0) {
+        printk("disk: reading sector 0 did not work\n");
+        return;
+    }
+    if (back[510] == 0x55 && back[511] == 0xAA) {
+        if (blk_read_on(d, lba, 1, back) < 0) {
             printk("disk: reading sector %u did not work\n", lba);
             return;
         }
-        printk("disk: the disk has a partition table - the last sector is "
-               "its copy,\n      so I only read it (%u B read)\n",
-               512u);
+        if (part_scan() > 0)
+            printk("disk: the disk has a partition table - the last sector "
+                   "is its copy,\n      so I only read it (%u B read)\n",
+                   512u);
+        else
+            printk("disk: sector 0 has the boot signature, but no table I "
+                   "can read - the\n      last sector may belong to it, so "
+                   "I only read it (%u B read)\n", 512u);
+        return;
+    }
+    if (swap_covers(d, lba, 1)) {
+        printk("disk: the last sector is the swap file's, so I leave it "
+               "alone\n");
         return;
     }
 
@@ -212,24 +243,28 @@ static void cmd_disk(void)
         return;
 
     for (int i = 0; i < 512; i++)
-        buf[i] = (uint8_t)(i + 7);
-    if (blk_write(lba, 1, buf) < 0) {
-        printk("disk: writing sector %u did not work\n", lba);
+        pat[i] = (uint8_t)(i + 7);
+    int r = fs_lend_sector(d, lba, pat, back);
+    if (r == -1) {
+        printk("disk: reading sector %u did not work\n", lba);
         return;
     }
-
-    for (int i = 0; i < 512; i++)
-        buf[i] = 0;
-    if (blk_read(lba, 1, buf) < 0) {
-        printk("disk: reading sector %u did not work\n", lba);
+    if (r == -3) {
+        printk("disk: sector %u could not be put back as it was\n", lba);
+        return;
+    }
+    if (r < 0) {
+        printk("disk: writing sector %u or reading it back did not work; "
+               "what was there is back\n", lba);
         return;
     }
 
     int differ = 0;
     for (int i = 0; i < 512; i++)
-        if (buf[i] != (uint8_t)(i + 7))
+        if (back[i] != pat[i])
             differ++;
-    printk("disk: sector %u written and read back, differences %d\n", lba, differ);
+    printk("disk: sector %u written and read back, differences %d; "
+           "what was there is back\n", lba, differ);
 }
 
 /* --- File system --------------------------------------------------

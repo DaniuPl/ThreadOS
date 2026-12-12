@@ -201,6 +201,13 @@ uint32_t fs_file_block(int slot, uint32_t index, int alloc);
 uint32_t fs_block_lba(uint32_t block);
 int fs_block_fill(uint32_t block, void *dst);
 int fs_block_store(uint32_t block, const void *src);
+/* A sector of disk 'd' lent for a test: 'pattern' written there and
+   read back into 'back', then what was there written back and the
+   disk's cache flushed, with the file system held still meanwhile.
+   0; -1 when it could not be read first (nothing was written); -2
+   when the test failed but the sector is as it was; -3 when putting
+   it back failed. */
+int fs_lend_sector(int d, uint32_t lba, const void *pattern, void *back);
 
 /* --- What is in memory onto the disk ---
    TFS4 keeps blocks in memory and writes them back by itself when the

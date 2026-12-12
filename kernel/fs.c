@@ -824,6 +824,27 @@ int fs_block_store(uint32_t block, const void *src)
     return out(blk_write(be->block_lba(block), be->block_size() / 512, src));
 }
 
+/* All of it under the file system's lock: the cache writes blocks back
+   from another core whenever it likes, and one it wrote between the
+   saving and the putting back would be undone by the putting back.
+   Held to the end, the sector is as it was before anyone can look, so
+   a copy of it the cache keeps is still true and needs no forgetting. */
+int fs_lend_sector(int d, uint32_t lba, const void *pattern, void *back)
+{
+    static uint8_t kept[512];
+    in();
+    if (blk_read_on(d, lba, 1, kept) < 0)
+        return out(-1);
+    int r = blk_write_on(d, lba, 1, pattern) < 0 ||
+            blk_read_on(d, lba, 1, back) < 0 ? -2 : 0;
+    if (blk_write_on(d, lba, 1, kept) < 0)
+        r = -3;
+    /* Some USB bridges refuse a flush; the device has taken the writes
+       either way, and a failed flush is no reason to call them undone */
+    blk_flush_on(d);
+    return out(r);
+}
+
 /* --- writing back --- */
 
 static int sync_away(int how)

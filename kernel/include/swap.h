@@ -62,6 +62,11 @@ void swap_cancel_slot(int slot, uint32_t gen);
    not fit into memory, and everything stays as it was. */
 int swap_let_go(int disk, uint64_t lba, uint64_t count);
 
+/* 1 when any of the swap file's sectors lies on 'disk' between 'lba'
+   and 'lba' + 'count': its pages go to and from the disk by sector
+   number, past the file system's lock */
+int swap_covers(int disk, uint64_t lba, uint64_t count);
+
 /* Statistics for the 'mem' command */
 void swap_stats(uint32_t *used, uint32_t *total,
                 uint32_t *out, uint32_t *in);

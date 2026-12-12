@@ -13372,3 +13372,47 @@ works and is checked by `make test`.
       system.cfg now runs to the prompt after the file's first key (the
       serial entry two above): the prompt of the 'sudo' before it could
       end the wait.
+
+- [x] **The shell's 'disk' test lends the last sector and gives it back**
+      (kernel64/shell64.c, kernel/fs.c, kernel/include/fs.h,
+      kernel/swap.c, kernel/include/swap.h,
+      scripts/tests/t_disksector.py)
+      'disk' writes a pattern into the disk's last sector and reads it
+      back, to prove that writes reach the disk. On a disk with no
+      table it wrote and never put back what was there. That was meant
+      to be safe because such a disk was empty. But a blank disk
+      becomes TFS4 from sector 0 at the first start, and on a disk a
+      whole number of its blocks long the last sector is the tail of
+      its last data block. Once the disk fills, a file owns that block,
+      and 'disk' replaced the file's last 512 bytes with the pattern.
+      Nothing noticed: the system read the changed bytes back as the
+      file's, and e2fsck cannot see changed data.
+      'disk' now hands the sector to fs_lend_sector, which keeps what
+      was there, writes the pattern, reads it back, writes the old
+      bytes back and flushes. It does all of that under the file
+      system's lock, because the block cache writes back from another
+      core whenever it likes, and a block written between the saving
+      and the putting back would be undone by the putting back. With
+      the lock held to the end, a copy the cache keeps is still true.
+      The swap file moves its pages by sector number, past that lock,
+      so a sector of it is not lent at all (swap_covers); today it
+      never reaches the disk's last block, and now nothing relies on
+      that. A first sector with the boot signature (0x55AA) means read
+      only: a damaged GPT main header made the table look like no
+      table, and 'disk' wrote over the copy at the end, the one thing
+      that can mend it. And the disk is taken once, by number: 'disks',
+      FAT and Mend point the machine at a stick for a moment, and a
+      check made on one disk was no licence to write another.
+      The new group, disksector, fills a whole-disk TFS4 from the host
+      until a file owns the last block. It checks the file's SHA-256 as
+      the system reads it before and after 'disk', the file as Linux
+      reads it afterwards, and the last sector's bytes. Then it boots a
+      GPT disk with its main header zeroed and checks that 'disk' only
+      reads, for the boot signature's reason, and that the copy at the
+      end is unchanged. On the kernel before this change 5 of its 13
+      checks fail; with it all 13 pass, also with PTEST_SERIAL_CUT=1.
+      An independent review found no fault in the change; its points
+      on swap, on the disk being looked up more than once and on the
+      messages are in it. One case stays open: a whole-disk install
+      running on another console in the same moment writes its backup
+      GPT header without the file system's lock.
