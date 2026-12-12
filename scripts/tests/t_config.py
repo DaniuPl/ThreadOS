@@ -116,13 +116,13 @@ def main():
                 while (time.time() < end
                        and "password:" not in q.serial()[start:]):
                     time.sleep(0.3)
-                return q.command("thread", wait, timeout=30)
+                return q.command("thread", wait, timeout=30, line=True)
 
             changed = set_as_admin("set name machine")
             check("the name change was accepted", "name = machine (saved)"
                   in changed)
             set_as_admin("set color 14")
-            set_as_admin("set dns 10.0.2.3")
+            set_as_admin("set dns 10.0.2.9")
             set_as_admin("set background 3")
 
             # The change is in force at once, not only after a restart:
@@ -130,6 +130,12 @@ def main():
             after = q.command("pwd", "64>", timeout=30)
             check("the prompt says the new name at once",
                   "machine64>" in after)
+            # ...and the name server, which DHCP had set before it: the
+            # setting outranks what the network handed out
+            q.wait_serial("DHCP: granted", timeout=60)
+            ifc = q.command("ifconfig", "  DNS ", timeout=30, line=True)
+            check("the name server from the settings is in force at once "
+                  "(ifconfig)", "  DNS 10.0.2.9" in ifc)
 
             # An unknown name is an error, not a new setting
             bad = set_as_admin("set nosuchsetting 7", "set:")
@@ -137,9 +143,12 @@ def main():
                   "there is no setting" in bad or "could not" in bad)
 
             # The file is plain text and says what it holds
-            f = q.command("cat system.cfg", "background=", timeout=30)
+            # To the prompt after its first key: the keys need not come
+            # in the order they are checked in, and the prompt of the
+            # 'sudo' before may still be on its way
+            f = q.to_prompt("cat system.cfg", "name=", timeout=30)
             check("the file on the disk is plain text",
-                  "name=machine" in f and "dns=10.0.2.3" in f and
+                  "name=machine" in f and "dns=10.0.2.9" in f and
                   "background=3" in f)
         finally:
             q.close()
@@ -164,10 +173,16 @@ def main():
                   re.search(r"background = 3\b", out) is not None)
 
             # dns is the one that goes to a SUBSYSTEM, not just to the
-            # prompt: the network layer has to have been told
-            ifc = q2.command("ifconfig", "DNS", timeout=30)
+            # prompt: the network layer has to have been told. Not
+            # 10.0.2.3, the server QEMU's own DHCP hands out: ifconfig
+            # shows that one whether the setting reached it or not.
+            # (It names a server only once DHCP has configured the
+            # card, and DHCP runs beside the shell. Its own line has a
+            # "DNS" too: the wait is for ifconfig's "  DNS ".)
+            q2.wait_serial("DHCP: granted", timeout=60)
+            ifc = q2.command("ifconfig", "  DNS ", timeout=30, line=True)
             check("the name server from the settings reached the network layer "
-                  "(ifconfig)", "10.0.2.3" in ifc)
+                  "(ifconfig)", "  DNS 10.0.2.9" in ifc)
         finally:
             q2.close()
             if os.path.exists(slog2):

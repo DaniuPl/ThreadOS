@@ -13346,3 +13346,29 @@ works and is checked by `make test`.
       the shells, processes, the kernel's threads, the terminals,
       Settings and the phone's - passed 469 checks of 469, and the
       whole suite with it passed (the entry before).
+
+- [x] **The 'dns' setting reaches the network again, and outranks
+      DHCP's server**
+      (kernel/net.c, kernel/include/net.h, kernel/config.c,
+      scripts/tests/t_config.py)
+      'set dns' was saved to system.cfg and listed by 'set', and
+      nothing used it: the 32-bit kernel handed it to the network at
+      boot, and that call went with it. t_config could not tell,
+      because the server it set, 10.0.2.3, is the one QEMU's DHCP hands
+      out, so ifconfig showed it either way. The review of the previous
+      entry found this.
+      The old call would not have been enough anyway. DHCP answers after
+      the settings are read, and again on every renewal, and each
+      answer wrote its own server over whatever was there. net.c now
+      keeps DHCP's server and the setting's apart and uses the setting
+      when there is one; set back to 0.0.0.0 it gives DHCP's back. The
+      settings hand it over when the file is read and again when 'dns'
+      is changed, so a new server is in force at once, from the shell
+      or from the Settings window.
+      t_config sets 10.0.2.9, a server nobody hands out, and reads it
+      back from ifconfig twice: at once after 'set', and after a second
+      boot, once DHCP has answered. On the kernel before this change
+      both checks fail; with it the group passes 21 of 21. Its read of
+      system.cfg now runs to the prompt after the file's first key (the
+      serial entry two above): the prompt of the 'sudo' before it could
+      end the wait.

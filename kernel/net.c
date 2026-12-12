@@ -47,6 +47,12 @@
 /* We start without an address: only DHCP (or the fallback) gives the
    system an IP */
 static uint32_t my_ip, my_mask, my_gw, my_dns;
+/* The name server DHCP handed out, and the one the settings name (0:
+   none, DHCP's is used). Kept apart because DHCP answers after the
+   settings are read, and again on every renewal: the setting was
+   written down by somebody on purpose and outranks what the network
+   volunteers, and cleared it gives DHCP's back. */
+static uint32_t dns_dhcp, dns_setting;
 
 static const uint8_t bcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
@@ -173,7 +179,8 @@ void net_set_config(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns)
     my_ip = ip;
     my_mask = mask;
     my_gw = gw;
-    my_dns = dns;
+    dns_dhcp = dns;
+    my_dns = dns_setting ? dns_setting : dns;
     for (int i = 0; i < ARP_CACHE_SIZE; i++)
         arp_cache[i].used = 0;
 }
@@ -183,6 +190,12 @@ void net_set_config(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns)
 void net_set_dns(uint32_t ip)
 {
     my_dns = ip;
+}
+
+void net_prefer_dns(uint32_t ip)
+{
+    dns_setting = ip;
+    my_dns = ip ? ip : dns_dhcp;
 }
 
 void net_use_fallback(void)

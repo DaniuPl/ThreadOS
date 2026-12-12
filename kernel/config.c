@@ -18,6 +18,7 @@
 #include "include/config.h"
 #include "include/fs.h"
 #include "include/locale.h"
+#include "include/net.h"
 #include "include/string.h"
 
 /* Twenty-odd settings with a path and an address among them come near
@@ -277,6 +278,7 @@ void config_load(void)
         put_value(s, buf + eq + 1, (uint32_t)(end - eq - 1));
     }
     locale_set_language(config_get("language"));
+    net_prefer_dns(config_get_num("dns", 0));
 }
 
 static uint32_t append(char *dst, uint32_t at, const char *src)
@@ -301,6 +303,10 @@ int config_set(const char *key, const char *value)
         return -1;
     if (!strcmp(key, "language"))
         locale_set_language(s->value);
+    /* The network was told when the file was read; told again here,
+       a new server is in force at once, as a new name in the prompt is */
+    if (!strcmp(key, "dns"))
+        net_prefer_dns(config_get_num("dns", 0));
 
     if (!fs_ready())
         return -1;                          /* changed here, but not remembered */
