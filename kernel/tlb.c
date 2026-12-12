@@ -41,6 +41,7 @@
 #include <stdint.h>
 #include "include/tlb.h"
 #include "include/smp.h"
+#include "include/io.h"
 
 /* What every core is running. Written by its owner and read by
    everybody, which is why the single door below matters: a value the
@@ -132,11 +133,18 @@ uintptr_t tlb_current_space(void)
 
 void tlb_service(void)
 {
+    /* With interrupts off: a caller waiting with them on (a sleeping
+       lock, kernel64/kmutex64.c) can be moved to another core between
+       finding its number and answering - and would flush there, and
+       answer for a core that flushed nothing */
+    irqflags_t flags = irq_save();
     int me = smp_core();
     uint32_t bit = 1u << me;
 
-    if (!(req_wait & bit))
+    if (!(req_wait & bit)) {
+        irq_restore(flags);
         return;
+    }
 
     /* Read the request before answering it - after the bit is cleared
        the sender may already be writing the next one. */
@@ -152,6 +160,7 @@ void tlb_service(void)
     }
     clear_bit(&req_wait, bit);
     bump(&stat_acks);
+    irq_restore(flags);
 }
 
 void tlb_ipi_recv(void)

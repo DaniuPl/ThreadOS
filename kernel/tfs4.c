@@ -1728,7 +1728,6 @@ static void release(struct inode *in)
 static int t4_open_mode(int cwd, const char *path, int create,
                         uint32_t mode)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     uint32_t ino = resolve(cwd, path);
     int r = -1;
@@ -1752,7 +1751,6 @@ static int t4_open_mode(int cwd, const char *path, int create,
             r = slot_of_ino(made);
         meta_flush();
     }
-    irq_restore(flags);
     return r;
 }
 
@@ -1763,7 +1761,6 @@ static int t4_open(int cwd, const char *path, int create)
 
 static int t4_mkdir_mode(int cwd, const char *path, uint32_t mode)
 {
-    irqflags_t flags = irq_save();
     static char base[FS_NAME_LEN + 1];
     int r = -1;
     if (resolve(cwd, path)) {
@@ -1775,7 +1772,6 @@ static int t4_mkdir_mode(int cwd, const char *path, uint32_t mode)
             r = 0;
         meta_flush();
     }
-    irq_restore(flags);
     return r;
 }
 
@@ -1788,7 +1784,6 @@ static int t4_mkdir(int cwd, const char *path)
    keeps its blocks until its last close, on the orphan list. */
 static int t4_unlink(int cwd, const char *path)
 {
-    irqflags_t flags = irq_save();
     static char base[FS_NAME_LEN + 1];
     static struct inode parent, in;
     int r = -1;
@@ -1847,7 +1842,7 @@ static int t4_unlink(int cwd, const char *path)
     } else if (in.links > 1) {
         in.links--;
         write_inode(&in, 0);
-    } else if (task64_slot_open(slot_of_ino(ino))) {
+    } else if (fs_slot_busy(slot_of_ino(ino))) {
         /* the Unix way, which tmpfile() and databases count on: the
            name goes now, the data at the last close */
         in.links = 0;
@@ -1859,7 +1854,6 @@ static int t4_unlink(int cwd, const char *path)
     r = 0;
 done:
     meta_flush();
-    irq_restore(flags);
     return r;
 }
 
@@ -1873,16 +1867,14 @@ static int inode_in_use(uint32_t ino)
 /* A descriptor closed: a file unlinked while open goes with the last */
 static void t4_slot_closed(int slot)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     uint32_t ino = ino_of_slot(slot);
     if (fs.writable && load_inode(ino, &in) == 0 && in.links == 0 &&
-        in.mode && inode_in_use(ino) && !task64_slot_open(slot)) {
+        in.mode && inode_in_use(ino) && !fs_slot_busy(slot)) {
         orphan_remove(ino);
         release(&in);
         meta_flush();
     }
-    irq_restore(flags);
 }
 
 /* A new name, perhaps in another directory. The target, if there,
@@ -1890,7 +1882,6 @@ static void t4_slot_closed(int slot)
    directory); a directory may not move into itself or below. */
 static int t4_rename(int cwd, const char *from, const char *to)
 {
-    irqflags_t flags = irq_save();
     static char a[FS_NAME_LEN + 1], b[FS_NAME_LEN + 1];
     static struct inode pa, pb, in, old;
     int r = -1;
@@ -2043,7 +2034,7 @@ static int t4_rename(int cwd, const char *from, const char *to)
             old.links--;
             write_inode(&old, 0);
         } else if (!is_dir_mode(&old) &&
-                   task64_slot_open(slot_of_ino(there))) {
+                   fs_slot_busy(slot_of_ino(there))) {
             old.links = 0;
             orphan_add(&old);
             write_inode(&old, 0);
@@ -2064,13 +2055,11 @@ static int t4_rename(int cwd, const char *from, const char *to)
     r = 0;
 done:
     meta_flush();
-    irq_restore(flags);
     return r;
 }
 
 static int t4_chdir(int cwd, const char *path, int *newcwd)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     uint32_t ino = resolve(cwd, path);
     int ok = 0;
@@ -2086,7 +2075,6 @@ static int t4_chdir(int cwd, const char *path, int *newcwd)
     }
     if (ok)
         *newcwd = slot_of_ino(ino);
-    irq_restore(flags);
     return ok ? 0 : -1;
 }
 
@@ -2094,7 +2082,6 @@ static int t4_chdir(int cwd, const char *path, int *newcwd)
    its parent */
 static int t4_getpath(int slot, char *buf, uint32_t cap)
 {
-    irqflags_t flags = irq_save();
     static struct inode in, parent;
     static struct dentry e;
     uint32_t ino = ino_of_slot(slot);
@@ -2131,12 +2118,10 @@ static int t4_getpath(int slot, char *buf, uint32_t cap)
     uint32_t len = cap - 1 - end;
     for (uint32_t i = 0; i <= len; i++)  /* forward: the path moves left */
         buf[i] = buf[end + i];
-    irq_restore(flags);
     return (int)len;
 fail:
     buf[0] = '/';
     buf[1] = '\0';
-    irq_restore(flags);
     return -1;
 }
 
@@ -2162,14 +2147,12 @@ static void fill(const struct inode *in, struct fs_stat *st)
    own bits, as stat(2) */
 static int stat_at(int cwd, const char *path, struct fs_stat *st, int follow)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     uint32_t ino = resolve_in(ino_of_slot(cwd), path,
                               (uint32_t)strlen(path), follow, 0);
     int ok = ino && load_inode(ino, &in) == 0;
     if (ok)
         fill(&in, st);
-    irq_restore(flags);
     return ok ? 0 : -1;
 }
 
@@ -2185,19 +2168,16 @@ static int t4_lstat_path(int cwd, const char *path, struct fs_stat *st)
 
 static int t4_stat_slot(int slot, struct fs_stat *st)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     int ok = load_inode(ino_of_slot(slot), &in) == 0;
     if (ok)
         fill(&in, st);
-    irq_restore(flags);
     return ok ? 0 : -1;
 }
 
 /* The cursor is the byte offset in the directory of the next entry */
 static int t4_readdir_at(int dir, uint64_t *cursor, struct fs_dirent *out)
 {
-    irqflags_t flags = irq_save();
     static struct inode in, child;
     static struct dentry e;
     int r = -1;
@@ -2239,43 +2219,35 @@ static int t4_readdir_at(int dir, uint64_t *cursor, struct fs_dirent *out)
     if (r < 0)
         r = 0;                         /* what could be read was */
 done:
-    irq_restore(flags);
     return r;
 }
 
 static int64_t t4_size(int slot)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     int64_t r = load_inode(ino_of_slot(slot), &in) == 0 && may_read(&in)
                     ? (int64_t)in.size : -1;
-    irq_restore(flags);
     return r;
 }
 
 static int t4_owner(int slot)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     int r = load_inode(ino_of_slot(slot), &in) == 0 ? (int)in.uid : -1;
-    irq_restore(flags);
     return r;
 }
 
 static int t4_can_write(int slot)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     int r = fs.writable && load_inode(ino_of_slot(slot), &in) == 0 &&
             may_write(&in);
-    irq_restore(flags);
     return r;
 }
 
 static int t4_set_owner(int slot, int uid)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     int r = -1;
     if (fs.writable && admin() && uid >= 0 &&
         load_inode(ino_of_slot(slot), &in) == 0) {
@@ -2284,7 +2256,6 @@ static int t4_set_owner(int slot, int uid)
         in.ctime = now();
         r = write_inode(&in, 0);
     }
-    irq_restore(flags);
     return r;
 }
 
@@ -2294,7 +2265,6 @@ static int t4_set_owner(int slot, int uid)
 static int t4_truncate_to(int slot, uint64_t size)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     int r = -1;
     if (!fs.writable) {
         fail(FS_EROFS);
@@ -2328,14 +2298,12 @@ static int t4_truncate_to(int slot, uint64_t size)
     r = write_inode(&in, 0);
 done:
     meta_flush();
-    irq_restore(flags);
     return r;
 }
 
 static int t4_read_at(int slot, uint64_t off, void *buf, uint32_t len)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     int r = -1;
     if (load_inode(ino_of_slot(slot), &in) == 0 && is_reg_mode(&in)) {
         if (in.num == fs.swap_ino)
@@ -2343,14 +2311,12 @@ static int t4_read_at(int slot, uint64_t off, void *buf, uint32_t len)
         else if (may_read(&in))
             r = read_bytes(&in, off, buf, len);
     }
-    irq_restore(flags);
     return r;
 }
 
 static int t4_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     int r = -1;
     int ok = fs.writable && load_inode(ino_of_slot(slot), &in) == 0 &&
              is_reg_mode(&in);
@@ -2365,7 +2331,6 @@ static int t4_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
             r = -1;                    /* nothing written: the disk is full */
     }
     meta_flush();
-    irq_restore(flags);
     return r;
 }
 
@@ -2376,7 +2341,6 @@ static int t4_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
 static uint32_t t4_file_block(int slot, uint32_t index, int alloc)
 {
     static struct inode in;
-    irqflags_t flags = irq_save();
     uint32_t b = 0;
     if (load_inode(ino_of_slot(slot), &in) == 0 && is_reg_mode(&in)) {
         if (!alloc) {
@@ -2397,7 +2361,6 @@ static uint32_t t4_file_block(int slot, uint32_t index, int alloc)
             meta_flush();
         }
     }
-    irq_restore(flags);
     return b;
 }
 
@@ -2426,13 +2389,11 @@ static int t4_block_fill(uint32_t block, void *dst)
    read() sees it, and onto the disk now */
 static int t4_block_store(uint32_t block, const void *src)
 {
-    irqflags_t flags = irq_save();
     int r = -1;
     if (fs.writable && block && block < fs.blocks) {
         in_use();
         r = bc_store(block, src);
     }
-    irq_restore(flags);
     return r;
 }
 
@@ -2455,22 +2416,20 @@ int tfs4_sync(int how)
 {
     if (!fs.mounted || !fs.writable)
         return 0;
-    irqflags_t flags = irq_save();
-    if (how == FS_SYNC_IDLE && !sync_due()) {
-        irq_restore(flags);
+    if (how == FS_SYNC_IDLE && !sync_due())
         return 0;
-    }
     uint32_t upto = bc_now();
-    irq_restore(flags);
     int err = 0;
     for (;;) {
-        flags = irq_save();
         uint32_t n = bc_sync_some(32, upto, &err);
-        irq_restore(flags);
         if (!n)
             break;
+        /* a program waiting for the file system goes now, before the
+           next batch, and then the sync goes on - except the last one
+           before the power goes, which nobody is to step into */
+        if (how != FS_SYNC_DOWN)
+            fs_let_others_in();
     }
-    flags = irq_save();
     meta_flush();
     bc_sync_some(0xFFFFFFFFu, 0, &err);
     if (how == FS_SYNC_IDLE) {
@@ -2487,7 +2446,6 @@ int tfs4_sync(int how)
             fs.clean_on_disk = 1;
         bc_disk_flush();
     }
-    irq_restore(flags);
     return err;
 }
 
@@ -2508,7 +2466,6 @@ static void t4_usage(uint64_t *used, uint64_t *total)
 
 static int t4_chmod(int slot, uint32_t mode)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     int r = -1;
     if (!fs.writable)
@@ -2522,14 +2479,12 @@ static int t4_chmod(int slot, uint32_t mode)
         in.ctime = now();
         r = write_inode(&in, 0) < 0 ? fail(FS_EIO) : 0;
     }
-    irq_restore(flags);
     return r;
 }
 
 /* Only an administrator gives a file away (-1 keeps what is there) */
 static int t4_chown(int slot, int uid, int gid)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     int r = -1;
     if (!fs.writable)
@@ -2546,7 +2501,6 @@ static int t4_chown(int slot, int uid, int gid)
         in.ctime = now();
         r = write_inode(&in, 0) < 0 ? fail(FS_EIO) : 0;
     }
-    irq_restore(flags);
     return r;
 }
 
@@ -2554,7 +2508,6 @@ static int t4_chown(int slot, int uid, int gid)
    write the file, as utimensat(2) */
 static int t4_utimes(int slot, int64_t atime, int64_t mtime)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     int r = -1;
     int explicit_time = (atime != FS_TIME_NOW && atime != FS_TIME_OMIT) ||
@@ -2575,7 +2528,6 @@ static int t4_utimes(int slot, int64_t atime, int64_t mtime)
         in.ctime = t;
         r = write_inode(&in, 0) < 0 ? fail(FS_EIO) : 0;
     }
-    irq_restore(flags);
     return r;
 }
 
@@ -2583,7 +2535,6 @@ static int t4_utimes(int slot, int64_t atime, int64_t mtime)
    tree a graph */
 static int t4_link(int cwd, const char *from, const char *to)
 {
-    irqflags_t flags = irq_save();
     static char base[FS_NAME_LEN + 1];
     static struct inode in, parent;
     int r = -1;
@@ -2634,13 +2585,11 @@ static int t4_link(int cwd, const char *from, const char *to)
     r = 0;
 done:
     meta_flush();
-    irq_restore(flags);
     return r;
 }
 
 static int t4_symlink(int cwd, const char *target, const char *path)
 {
-    irqflags_t flags = irq_save();
     static char base[FS_NAME_LEN + 1];
     int r = -1;
     if (resolve_in(ino_of_slot(cwd), path, (uint32_t)strlen(path), 0, 0)) {
@@ -2652,13 +2601,11 @@ static int t4_symlink(int cwd, const char *target, const char *path)
             r = 0;
         meta_flush();
     }
-    irq_restore(flags);
     return r;
 }
 
 static int t4_readlink(int cwd, const char *path, char *buf, uint32_t cap)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     int r = -1;
     uint32_t ino = resolve_in(ino_of_slot(cwd), path, (uint32_t)strlen(path),
@@ -2678,13 +2625,11 @@ static int t4_readlink(int cwd, const char *path, char *buf, uint32_t cap)
             kfree(t);
         }
     }
-    irq_restore(flags);
     return r;
 }
 
 static int t4_access(int cwd, const char *path, int mode)
 {
-    irqflags_t flags = irq_save();
     static struct inode in;
     int r = -1;
     uint32_t ino = resolve(cwd, path);
@@ -2698,16 +2643,13 @@ static int t4_access(int cwd, const char *path, int mode)
         else
             r = 0;
     }
-    irq_restore(flags);
     return r;
 }
 
 static int t4_resolve(int cwd, const char *path, int follow)
 {
-    irqflags_t flags = irq_save();
     uint32_t ino = resolve_in(ino_of_slot(cwd), path, (uint32_t)strlen(path),
                               follow, 0);
-    irq_restore(flags);
     return ino ? slot_of_ino(ino) : -2;
 }
 
@@ -2748,6 +2690,7 @@ const struct fs_backend tfs4_backend = {
     .sync = t4_sync,
     .block_fill = t4_block_fill,
     .block_store = t4_block_store,
+    .own_disk = 1,
 };
 
 /* --- mounting ---------------------------------------------------------------- */

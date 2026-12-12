@@ -67,4 +67,16 @@ int blk_write(uint32_t lba, uint32_t count, const void *buf);
    written before is there when the power goes: 0, or -1 */
 int blk_flush(void);
 
+/* The same on a disk named by its number, whichever one is in use: for
+   a file system's cache, which writes back at moments of its own, and
+   for FAT on a stick. Neither moves the disk in use, which another
+   core may be reading through at the same time. */
+int blk_read_on(int disk, uint32_t lba, uint32_t count, void *buf);
+int blk_write_on(int disk, uint32_t lba, uint32_t count, const void *buf);
+int blk_flush_on(int disk);
+
+/* A disk on USB: its commands go through the USB host controller,
+   which other drivers use as well under the big kernel lock */
+int blk_is_usb(int disk);
+
 #endif

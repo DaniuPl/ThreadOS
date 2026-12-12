@@ -12927,3 +12927,110 @@ works and is checked by `make test`.
       Still to do (stage 6b): a file system lock instead of interrupts
       off around its calls, and the file system out from under the big
       kernel lock.
+- [x] **TFS4 stage 6b: a lock of the file system's own, and the file
+      system out from under the big kernel lock**
+      (kernel/include/kmutex.h and kernel64/kmutex64.c new, kernel/fs.c,
+      kernel/include/fs.h, fsbackend.h, kernel/tfs4.c, tfs3.c,
+      bcache.c, include/bcache.h, blk.c, include/blk.h, fat.c, rtc.c,
+      biglock.c, tlb.c, include/task.h, kernel64/task64.c, task64.h,
+      compat64.c, isr64.c, syscall64.c, user/fspar.c new,
+      scripts/tests/t_tfs4cores.py new, scripts/run_tests.py, Makefile,
+      .github/workflows/build.yml, docs/tfs4-plan.md)
+      The formats turned interrupts off around each of their calls,
+      under the big kernel lock that every system call takes. A sync
+      that wrote for a second held every core that wanted the kernel
+      for that second, and on its own core the keyboard, the network
+      and the scheduler too. Now kernel/fs.c takes a lock of its own
+      around every call into a format, and the formats turn nothing
+      off. It is the kernel's first sleeping lock (kernel64/kmutex64.c).
+      A task that finds it taken tries for some 70 microseconds, as a
+      call that finds its blocks in memory is over by then, and then
+      sleeps, giving its core and the big lock away. Letting go wakes
+      the first sleeper, which then competes for the lock like anyone
+      else. A lock handed straight to a sleeper belongs to a task that
+      runs at its core's next tick, up to ten milliseconds away, and
+      everyone running meanwhile waits for that too: handed over every
+      time, two writers and a reader formed a convoy of seconds. A
+      sleeper that wakes to find the lock taken again is handed it at
+      the next unlock, so nobody waits for ever.
+      A program's read and write of an open file, and a sync, give the
+      big lock up while the file system works (go() and back() in
+      fs.c), with interrupts on. They work on a copy in the kernel's
+      memory, which syscall64.c moves to or from the program's pages
+      under the big lock, because a page may go out to the swap file
+      meanwhile. A file unlinked while such a call is using it keeps
+      its blocks until the call is done (fs_slot_busy and the pins in
+      fs.c). The end of a shared stdout is still looked up and written
+      in one step under the big lock, and so are opening, naming and
+      listing. The order is the big lock, then the file system's, then
+      the disk's. Only a format that reaches its disk by number
+      (own_disk: TFS4), on a disk that is not on USB, works away from
+      the big lock: other drivers drive the USB host controller under
+      it.
+      What now runs at once needed locks of its own. The block layer
+      has two sleeping locks, the sticks' and the machine's own disks',
+      each held for a command from pointing the driver at its unit to
+      the answer. Every caller names its disk (blk_read_on and the
+      rest), so FAT on a stick no longer moves the disk in use while
+      another core reads the system disk. The CMOS clock's register
+      and its value are read in one step under a spinlock. Why a call
+      failed is kept with the task that made it (task_fs_note), not in
+      one variable for every core. A sync writes back 32 blocks at a
+      time and lets a waiting call in between batches (kmutex_yield),
+      except the last sync before the power goes. A batch now stops at
+      32 writes, the blocks its edges pull in included: an inode
+      follows every data block of its file, so following one inode's
+      edges was the whole sync.
+      Three faults turned up on the way. The boot core's idle task held
+      the big lock while it stood on hlt, so every kernel call on the
+      other cores waited for the boot core's next tick: a write with a
+      reader on another core took 11 to 15 seconds instead of 0.6. The idle task no longer takes the lock, and a device's
+      interrupt (the PIC's, which reach the boot core only) takes it
+      itself, since kernel code on that core may now run without it.
+      'current' read the core number and then that core's running task
+      in two steps, so a task moved to another core between them took
+      another task for itself. It was seen once in about 25 runs, as
+      the file system's lock "taken again by its holder". With a delay
+      put between the two reads it came at once; with the same delay
+      and interrupts off, never. 'current', biglock_held and
+      tlb_service now read with interrupts off. And the disk's lock was
+      first a spinlock with interrupts off, on the grounds that nothing
+      sleeps under it. But a stick's answer is waited for with the core
+      given to others (wait_slot in kernel/xhci.c), and the next task
+      to want a disk spun on the one core its holder needed: on a
+      machine with one core, for good. Mend's test hung this way in 2
+      of 12 runs.
+      Tests. t_tfs4cores (new, with user/fspar.c) runs on a four-core
+      machine with a SATA disk. Two processes on different cores write
+      2 MiB each and make, rename and remove small files in one
+      directory. Both read their files back whole, e2fsck -fn finds
+      nothing on the disk cut off after their sync, and debugfs finds
+      both files byte for byte and exactly the 86 names left. While one
+      process writes 24 MiB and syncs it (1.5 to 1.9 s), another asks
+      the kernel something that is not about files: its longest call
+      took 4 to 14 ms, where on the 6a kernel it waited for the whole
+      sync (1139 ms). A third reads a small file in memory: 12 to 37
+      ms at the longest, one batch, where it was 1139 ms. With the boot
+      core idle, three processes on the other cores make 710,000 to
+      790,000 kernel calls a second. On a one-core machine with a USB
+      stick, one process reads a file off the stick four times over
+      while another writes 1 MiB to the system disk and syncs it, 60
+      to 100 rounds. Both finish, every chunk as the host wrote it, and
+      debugfs finds the last round byte for byte. No lock is taken
+      twice by its holder in any part. Each fix undone fails its part:
+      sleeping locks that do nothing leave e2fsck errors, the files
+      and the names missing (8 failures); a read, write and sync that
+      keep the big lock make a kernel call and a read wait the whole
+      sync (2); a sync that never steps aside, or batches with no
+      limit, make the read wait the whole sync (1 each); the idle task
+      keeping the lock leaves 1,649 calls a second (1); the disk's
+      spinlock never ends the stick part (1). Not tested on their own:
+      the device interrupts taking the big lock, and the reads of
+      'current' with interrupts off, which only the "taken twice"
+      check catches, and only by chance. fspar writes each line it
+      prints in one write: the race's two processes report at once,
+      and lines written a piece at a time came out woven together.
+      Mend passes 12 runs of 12. The 55 groups that touch the disks,
+      swap, the installer, USB, FAT, the desktop and the cores pass
+      (1347 checks), and so do six ARM64 groups, whose network code
+      includes kernel/include/task.h.

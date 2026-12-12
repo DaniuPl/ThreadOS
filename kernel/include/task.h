@@ -52,6 +52,9 @@ int task_parent_of(int pid);
 int task_vc(void);                  /* the console this task writes to */
 int task_cwd(void);                 /* working directory (TFS slot, -1 = root) */
 
+/* Where the file system notes why the current task's call failed */
+int *task_fs_note(void);
+
 /* Evicts one unused page of some process to disk.
    1 = a frame was freed. The PMM calls this when memory runs out. */
 int task_reclaim_page(void);

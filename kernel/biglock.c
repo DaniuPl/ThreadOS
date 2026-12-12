@@ -12,6 +12,7 @@
  */
 
 #include "include/biglock.h"
+#include "include/io.h"
 #include "include/spinlock.h"
 #include "include/smp.h"
 #include "include/tlb.h"
@@ -20,9 +21,14 @@ static struct spinlock lock = SPINLOCK_FREE;
 static volatile int owner = -1;
 static volatile int depth;
 
+/* With interrupts off: whoever asks with them on may be moved to
+   another core between reading its number and comparing it */
 int biglock_held(void)
 {
-    return owner == smp_core();
+    irqflags_t flags = irq_save();
+    int held = owner == smp_core();
+    irq_restore(flags);
+    return held;
 }
 
 /* Waiting for the lock, we keep answering.

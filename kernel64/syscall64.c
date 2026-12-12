@@ -549,6 +549,19 @@ static void handle(struct regs *r)
            otherwise a shell's next prompt lands on top of what its
            child has just written. */
         uint64_t at = task64_fd_pos((int)a1);
+        /* Any other file is written without the big kernel lock, from
+           a copy taken now, while the program's pages are surely in
+           memory (fs_write_away). The end of a shared stdout is not: it
+           is looked up and written in one step. */
+        uint64_t *pos = task64_fd_pos_at((int)a1);
+        void *copy = a1 != FD_STDOUT && pos && a3 ? kmalloc((uint32_t)a3) : 0;
+        if (copy) {
+            memcpy(copy, buf, (uint32_t)a3);
+            int n = fs_write_away(slot, pos, copy, (uint32_t)a3);
+            kfree(copy);
+            r->rax = (uint64_t)(int64_t)n;
+            return;
+        }
         if (a1 == FD_STDOUT) {
             int64_t sz = fs_size(slot);
             at = sz > 0 ? (uint64_t)sz : 0;
@@ -671,6 +684,22 @@ static void handle(struct regs *r)
             return;
         }
         int slot = task64_fd_slot((int)a1);
+        /* Read without the big kernel lock into a buffer of ours, and
+           handed over once it is ours again: the program's page may
+           have gone out to the swap file meanwhile, and the look below
+           brings it back */
+        uint64_t *pos = task64_fd_pos_at((int)a1);
+        void *copy = pos && a3 ? kmalloc((uint32_t)a3) : 0;
+        if (copy) {
+            int n = fs_read_away(slot, pos, copy, (uint32_t)a3);
+            if (n > 0 && !paging64_user_writable(a2, (uint64_t)n))
+                n = -1;
+            if (n > 0)
+                memcpy((void *)(uintptr_t)a2, copy, (uint32_t)n);
+            kfree(copy);
+            r->rax = (uint64_t)(int64_t)n;
+            return;
+        }
         int n = fs_read_at(slot, task64_fd_pos((int)a1),
                            (void *)(uintptr_t)a2, (uint32_t)a3);
         if (n > 0)

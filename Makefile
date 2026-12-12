@@ -166,6 +166,7 @@ OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/elf64.o $(BUILD)/64/proc64.o \
           $(BUILD)/64/keyboard64.o $(BUILD)/64/shell64.o \
           $(BUILD)/64/signal64.o $(BUILD)/64/fpu64.o $(BUILD)/64/futex64.o \
+          $(BUILD)/64/kmutex64.o \
           $(BUILD)/64/pipe64.o $(BUILD)/64/compat64.o \
           $(BUILD)/64/initrd64.o \
           $(BUILD)/64/efirt.o \
@@ -264,6 +265,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/deep64.elf \
                $(BUILD)/user64/dynlib.elf \
                $(BUILD)/user64/cores.elf \
+               $(BUILD)/user64/fspar.elf \
                $(BUILD)/user64/mutex.elf \
                $(BUILD)/user64/prodcons.elf \
                $(BUILD)/user64/syscalls.elf \
@@ -2370,7 +2372,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    mmapzap64=$(BUILD)/user64/mmapzap64.elf \
 	    deep64=$(BUILD)/user64/deep64.elf \
 	    dynlib=$(BUILD)/user64/dynlib.elf \
-	    cores=$(BUILD)/user64/cores.elf \
+	    cores=$(BUILD)/user64/cores.elf fspar=$(BUILD)/user64/fspar.elf \
 	    mutex=$(BUILD)/user64/mutex.elf prodcons=$(BUILD)/user64/prodcons.elf \
 	    syscalls=$(BUILD)/user64/syscalls.elf \
 	    libctest=$(BUILD)/user64/libctest.elf \

@@ -8,11 +8,11 @@
  * declares.
  *
  * One file system at a time - the one being mounted - on one disk,
- * which every read and write goes to whatever disk the block layer is
- * pointed at meanwhile. Blocks are named by their number in the file
- * system; the caller keeps them inside it. Whoever calls these does so
- * as the file system does: one call at a time, with nothing switching
- * tasks in the middle of one. */
+ * which every read and write names to the block layer, whatever disk
+ * that is pointed at meanwhile. Blocks are named by their number in the
+ * file system; the caller keeps them inside it. Whoever calls these does
+ * so as the file system does: one call at a time, under its lock
+ * (kernel/fs.c). */
 
 /* The file system from sector 'base', blocks of 'bs' bytes ('spb'
    sectors), 'blocks' of them, on disk number 'disk'. Whatever was
@@ -49,8 +49,9 @@ int bc_flush(uint32_t b);
 void bc_forget(uint32_t b);
 
 /* Writes back up to 'max' dirty blocks, those dirty since change
-   number 'upto' or earlier (bc_now()); the number written, and -1 in
-   *err on a disk error */
+   number 'upto' or earlier (bc_now()) and whatever they must follow;
+   the number written, and -1 in *err on a disk error. Never more than
+   'max', so a sync made of these waits for nobody long. */
 uint32_t bc_sync_some(uint32_t max, uint32_t upto, int *err);
 uint32_t bc_now(void);
 uint32_t bc_dirty(void);

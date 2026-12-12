@@ -52,7 +52,24 @@ struct fs_backend {
        disk) - and a mapping's page written back */
     int (*block_fill)(uint32_t block, void *dst);
     int (*block_store)(uint32_t block, const void *src);
+    /* Reaches its disk by number (blk_read_on and the rest), never
+       through the disk in use, which code under the big kernel lock
+       moves for a moment to look at a stick: its reads, writes and
+       syncs may then run without that lock (kernel/fs.c) */
+    int own_disk;
 };
+
+/* For the formats, about the files their callers hold: whether a slot
+   is still in use - open in some task, or in the middle of a read or
+   a write that gave the big kernel lock up - so that a file unlinked
+   keeps its blocks. A slot found in the middle of a read or write is
+   closed again (slot_closed) once that is done. Under the big kernel
+   lock and the file system's own. */
+int fs_slot_busy(int slot);
+
+/* A format in the middle of long work (a sync) lets whoever waits for
+   the file system go first, between two of its steps */
+void fs_let_others_in(void);
 
 /* sync's 'how' */
 #define FS_SYNC_IDLE 0   /* the flusher's look: only when it is time */

@@ -330,8 +330,14 @@ it, and to README's prerequisites.
   writes; sync, fsync and the power button; the volume's clean flag
   and a recount at an unclean mount; swap's blocks kept out of the
   cache. Mappings are filled from the cache but still copies -
-  `MAP_SHARED` of a file through musl is refused as before. Left for
-  6b: the file system lock and the two-cores test below.
+  `MAP_SHARED` of a file through musl is refused as before.
+- **6b done** (journal: "TFS4 stage 6b"): the file system's own lock, a
+  sleeping one (kernel64/kmutex64.c), in place of interrupts off; a
+  program's read, write and sync work without the big kernel lock;
+  the disk layer's two locks, and every caller naming its disk;
+  `t_tfs4cores` with the two-cores test below, the waits while a sync
+  runs, the idle boot core, and a stick read on one core during a
+  sync. The power-off test is `t_tfs4sync`'s (stage 6a).
 
 - A block cache (LRU, write-back, `sync` every few seconds and at
   shutdown, and `fsync` that really writes); a filesystem lock instead

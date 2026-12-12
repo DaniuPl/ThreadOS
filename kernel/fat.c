@@ -78,9 +78,10 @@ static uint32_t dirbuf_lba;              /* 0 = nothing valid in dirbuf */
  * A FAT does not have to be on the disk the rest of the system is
  * using: the usual case for it is a stick in the socket while TFS runs
  * on the machine's own disk. So every read and write of this
- * filesystem goes through the two functions below, which point the
- * block layer at the right disk and put it back where it was -
- * looking at a stick must not move what the filesystem is reading.
+ * filesystem goes through the two functions below, which name its disk
+ * to the block layer and leave the disk in use where it is - looking at
+ * a stick must not move what the filesystem is reading, on this core or
+ * another.
  *
  * -1 means "whatever is in use", which is what every caller wanted
  * while there was only ever one disk in play.
@@ -89,28 +90,13 @@ static int fat_disk = -1;
 
 static int fat_bread(uint32_t lba, uint32_t n, void *buf)
 {
-    int was = blk_current();
-    int r;
-
-    if (fat_disk >= 0 && fat_disk != was && blk_use(fat_disk) < 0)
-        return -1;
-    r = blk_read(lba, n, buf);
-    if (fat_disk >= 0 && fat_disk != was)
-        blk_use(was);
-    return r;
+    return blk_read_on(fat_disk >= 0 ? fat_disk : blk_current(), lba, n, buf);
 }
 
 static int fat_bwrite(uint32_t lba, uint32_t n, const void *buf)
 {
-    int was = blk_current();
-    int r;
-
-    if (fat_disk >= 0 && fat_disk != was && blk_use(fat_disk) < 0)
-        return -1;
-    r = blk_write(lba, n, buf);
-    if (fat_disk >= 0 && fat_disk != was)
-        blk_use(was);
-    return r;
+    return blk_write_on(fat_disk >= 0 ? fat_disk : blk_current(), lba, n,
+                        buf);
 }
 
 /* --- A file's sectors, gathered into runs ----------------------------

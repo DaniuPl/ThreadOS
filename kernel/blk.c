@@ -16,6 +16,26 @@
  * device number through every one of them would be a change to every
  * one of them, for a question that is asked once, by a person, in an
  * installer.
+ *
+ * Commands go one at a time to a driver, whoever sends them: the
+ * machine's own drivers keep one command in flight and a selection of
+ * their own (ahci_select), the USB disk driver one set of buffers for
+ * every stick, and the file system now reads and writes from any core
+ * without the big kernel lock. So every command, from pointing the
+ * driver at its unit to the answer, is done under a lock - a sleeping
+ * one (kernel/include/kmutex.h), because a stick's answer is waited
+ * for with the core given to others (wait_slot in kernel/xhci.c). A
+ * spinlock held across that, with interrupts off, left the next task
+ * that wanted a disk spinning on a core its holder could no longer
+ * run on: with one core, the machine stood still for good. There are
+ * two locks, the sticks' and the machine's own disks', so a stick
+ * slow to answer holds up nobody reading the system disk. It did not
+ * before either, when the big kernel lock alone kept the order: the
+ * USB wait gives that one up too.
+ *
+ * The disk in use (cur) changes only under the big kernel lock. The
+ * file system and FAT name their disk with every command (blk_read_on)
+ * rather than move it.
  */
 
 #include "include/blk.h"
@@ -25,6 +45,7 @@
 #include "include/usbmass.h"
 #include "include/fat.h"
 #include "include/string.h"
+#include "include/kmutex.h"
 #include "../kernel64/paging64.h"
 
 enum backend { BLK_NONE, BLK_NVME, BLK_AHCI, BLK_ATA, BLK_USB };
@@ -46,21 +67,33 @@ static int ndevs;
 static int cur = -1;
 
 /* Sectors read and written since start, whichever disk was in use:
-   how busy the disk is, which Monitor draws a line of */
+   how busy the disk is, which Monitor draws a line of. Added to under
+   either lock below, so a step at a time. */
 static uint64_t sectors_read, sectors_written;
+
+static struct kmutex own_lock = KMUTEX_INIT("blk");
+static struct kmutex usb_lock = KMUTEX_INIT("blk usb");
+
+/* The lock a disk's commands go under. Its kind never changes once it
+   is on the list. */
+static struct kmutex *lock_of(int d)
+{
+    return d >= 0 && d < ndevs && devs[d].kind == BLK_USB ? &usb_lock
+                                                          : &own_lock;
+}
 
 /* Points the chosen driver at the chosen unit. Called before every
    read and write rather than only when the choice changes: two
    drivers keep a selection of their own, and something else may have
    moved it in between. */
-static void point(void)
+static void point(int d)
 {
-    if (cur < 0 || cur >= ndevs)
+    if (d < 0 || d >= ndevs)
         return;
-    if (devs[cur].kind == BLK_AHCI)
-        ahci_select(devs[cur].unit);
-    else if (devs[cur].kind == BLK_ATA)
-        ata_select(devs[cur].unit);
+    if (devs[d].kind == BLK_AHCI)
+        ahci_select(devs[d].unit);
+    else if (devs[d].kind == BLK_ATA)
+        ata_select(devs[d].unit);
     /* USB disks need no pointing: the unit number travels with every
        command, because the device is addressed by its slot on the bus
        rather than by a register somebody set earlier. */
@@ -90,15 +123,21 @@ static void add(enum backend kind, int unit, uint32_t sectors)
  */
 int blk_usb_added(int unit)
 {
-    for (int i = 0; i < ndevs; i++) {
+    kmutex_lock(&usb_lock);
+    int at = -1;
+    for (int i = 0; i < ndevs && at < 0; i++) {
         if (devs[i].kind == BLK_USB && devs[i].unit == unit) {
             devs[i].gone = 0;             /* the same one came back */
             devs[i].sectors = usbmass_sectors(unit);
-            return i;
+            at = i;
         }
     }
-    add(BLK_USB, unit, usbmass_sectors(unit));
-    return ndevs - 1;
+    if (at < 0) {
+        add(BLK_USB, unit, usbmass_sectors(unit));
+        at = ndevs - 1;
+    }
+    kmutex_unlock(&usb_lock);
+    return at;
 }
 
 void blk_usb_gone(int unit)
@@ -106,17 +145,17 @@ void blk_usb_gone(int unit)
     for (int i = 0; i < ndevs; i++) {
         if (devs[i].kind != BLK_USB || devs[i].unit != unit)
             continue;
+        kmutex_lock(&usb_lock);
         devs[i].gone = 1;
+        kmutex_unlock(&usb_lock);
         /* Anything mounted from it stops being mounted, and nothing is
            written back: there is nowhere to write it to. */
         fat_forget(i);
         /* If the machine was pointed at it, point it back at the first
            disk - otherwise the next write goes to a socket with
            nothing in it. */
-        if (cur == i) {
-            cur = 0;
-            point();
-        }
+        if (cur == i)
+            blk_use(0);
     }
 }
 
@@ -156,7 +195,7 @@ int blk_init(void)
 
     if (ndevs) {
         cur = 0;
-        point();
+        point(cur);
     }
     return ndevs > 0;
 }
@@ -204,6 +243,11 @@ const char *blk_name_of(int i)
     return kind_name(devs[i].kind);
 }
 
+int blk_is_usb(int i)
+{
+    return i >= 0 && i < ndevs && devs[i].kind == BLK_USB;
+}
+
 uint32_t blk_sectors_of(int i)
 {
     return (i < 0 || i >= ndevs) ? 0 : devs[i].sectors;
@@ -249,8 +293,10 @@ int blk_use(int i)
 {
     if (i < 0 || i >= ndevs)
         return -1;
+    kmutex_lock(lock_of(i));
     cur = i;
-    point();
+    point(cur);
+    kmutex_unlock(lock_of(i));
     return 0;
 }
 
@@ -259,9 +305,14 @@ int blk_use(int i)
    a program's page on its way to or from the swap file. A controller
    that moves data itself (AHCI, USB) is told an address, and that
    address would be wrong; so such a buffer goes through one of ours,
-   a page at a time. Disk calls come one at a time already (a
-   controller has one command in flight), so one buffer is enough. */
-static uint8_t bounce[4096] __attribute__((aligned(4096)));
+   a page at a time. One for each lock: whoever holds it is the only
+   one sending commands that way. */
+static uint8_t bounces[2][4096] __attribute__((aligned(4096)));
+
+static uint8_t *bounce_of(int d)
+{
+    return bounces[lock_of(d) == &usb_lock];
+}
 
 static int far(const void *buf, uint32_t count)
 {
@@ -269,66 +320,103 @@ static int far(const void *buf, uint32_t count)
            paging64_identity_top();
 }
 
-#define BOUNCE_SECTORS (sizeof(bounce) / ATA_SECTOR_SIZE)
+#define BOUNCE_SECTORS (sizeof(bounces[0]) / ATA_SECTOR_SIZE)
 
-static int read_near(uint32_t lba, uint32_t count, void *buf);
-static int write_near(uint32_t lba, uint32_t count, const void *buf);
+static int read_near(int d, uint32_t lba, uint32_t count, void *buf);
+static int write_near(int d, uint32_t lba, uint32_t count, const void *buf);
+
+int blk_read_on(int d, uint32_t lba, uint32_t count, void *buf)
+{
+    struct kmutex *m = lock_of(d);
+    uint8_t *bounce = bounce_of(d);
+    kmutex_lock(m);
+    int r = 0;
+    if (!far(buf, count)) {
+        r = read_near(d, lba, count, buf);
+    } else {
+        uint8_t *p = buf;
+        for (uint32_t done = 0; done < count && r == 0; ) {
+            uint32_t n = count - done < BOUNCE_SECTORS
+                             ? count - done : (uint32_t)BOUNCE_SECTORS;
+            r = read_near(d, lba + done, n, bounce);
+            if (r == 0)
+                memcpy(p + done * ATA_SECTOR_SIZE, bounce,
+                       n * ATA_SECTOR_SIZE);
+            done += n;
+        }
+    }
+    kmutex_unlock(m);
+    return r < 0 ? -1 : 0;
+}
+
+int blk_write_on(int d, uint32_t lba, uint32_t count, const void *buf)
+{
+    struct kmutex *m = lock_of(d);
+    uint8_t *bounce = bounce_of(d);
+    kmutex_lock(m);
+    int r = 0;
+    if (!far(buf, count)) {
+        r = write_near(d, lba, count, buf);
+    } else {
+        const uint8_t *p = buf;
+        for (uint32_t done = 0; done < count && r == 0; ) {
+            uint32_t n = count - done < BOUNCE_SECTORS
+                             ? count - done : (uint32_t)BOUNCE_SECTORS;
+            memcpy(bounce, p + done * ATA_SECTOR_SIZE, n * ATA_SECTOR_SIZE);
+            r = write_near(d, lba + done, n, bounce);
+            done += n;
+        }
+    }
+    kmutex_unlock(m);
+    return r < 0 ? -1 : 0;
+}
 
 int blk_read(uint32_t lba, uint32_t count, void *buf)
 {
-    if (!far(buf, count))
-        return read_near(lba, count, buf);
-    uint8_t *p = buf;
-    for (uint32_t done = 0; done < count; ) {
-        uint32_t n = count - done < BOUNCE_SECTORS ? count - done
-                                                   : (uint32_t)BOUNCE_SECTORS;
-        if (read_near(lba + done, n, bounce) < 0)
-            return -1;
-        memcpy(p + done * ATA_SECTOR_SIZE, bounce, n * ATA_SECTOR_SIZE);
-        done += n;
-    }
-    return 0;
+    return blk_read_on(cur, lba, count, buf);
 }
 
 int blk_write(uint32_t lba, uint32_t count, const void *buf)
 {
-    if (!far(buf, count))
-        return write_near(lba, count, buf);
-    const uint8_t *p = buf;
-    for (uint32_t done = 0; done < count; ) {
-        uint32_t n = count - done < BOUNCE_SECTORS ? count - done
-                                                   : (uint32_t)BOUNCE_SECTORS;
-        memcpy(bounce, p + done * ATA_SECTOR_SIZE, n * ATA_SECTOR_SIZE);
-        if (write_near(lba + done, n, bounce) < 0)
-            return -1;
-        done += n;
-    }
-    return 0;
+    return blk_write_on(cur, lba, count, buf);
 }
 
-/* The current disk's own write cache onto its medium. ATA PIO flushes
-   after every sector already; the others are asked now. */
+/* A disk's own write cache onto its medium. ATA PIO flushes after
+   every sector already; the others are asked now. */
+int blk_flush_on(int d)
+{
+    struct kmutex *m = lock_of(d);
+    kmutex_lock(m);
+    int r;
+    if (d < 0 || d >= ndevs || devs[d].gone) {
+        r = -1;
+    } else {
+        point(d);
+        devs[d].flushes++;
+        if (devs[d].kind == BLK_NVME)
+            r = nvme_flush();
+        else if (devs[d].kind == BLK_AHCI)
+            r = ahci_flush();
+        else if (devs[d].kind == BLK_USB)
+            r = usbmass_flush(devs[d].unit);
+        else
+            r = ata_flush();
+    }
+    kmutex_unlock(m);
+    return r;
+}
+
 int blk_flush(void)
 {
-    if (cur < 0 || devs[cur].gone)
-        return -1;
-    point();
-    devs[cur].flushes++;
-    if (devs[cur].kind == BLK_NVME)
-        return nvme_flush();
-    if (devs[cur].kind == BLK_AHCI)
-        return ahci_flush();
-    if (devs[cur].kind == BLK_USB)
-        return usbmass_flush(devs[cur].unit);
-    return ata_flush();
+    return blk_flush_on(cur);
 }
 
 /* Nothing past the device's end, whoever asks: what lies past it is
    not this disk's, and a controller that does not check (an old ATA
    one, a cheap USB bridge) would wrap or write somewhere else */
-static int in_device(uint32_t lba, uint32_t count)
+static int in_device(int d, uint32_t lba, uint32_t count)
 {
-    uint32_t n = devs[cur].sectors;
+    uint32_t n = devs[d].sectors;
     return n && lba < n && count <= n - lba;
 }
 
@@ -344,18 +432,19 @@ static int ata_sector(uint32_t lba, void *buf, int write)
     return -1;
 }
 
-static int read_near(uint32_t lba, uint32_t count, void *buf)
+/* Under the disk's lock (lock_of), both */
+static int read_near(int d, uint32_t lba, uint32_t count, void *buf)
 {
-    if (cur < 0 || devs[cur].gone || !in_device(lba, count))
+    if (d < 0 || d >= ndevs || devs[d].gone || !in_device(d, lba, count))
         return -1;
-    point();
-    sectors_read += count;
-    if (devs[cur].kind == BLK_NVME)
+    point(d);
+    __atomic_fetch_add(&sectors_read, count, __ATOMIC_RELAXED);
+    if (devs[d].kind == BLK_NVME)
         return nvme_read(lba, count, buf);
-    if (devs[cur].kind == BLK_AHCI)
+    if (devs[d].kind == BLK_AHCI)
         return ahci_read(lba, count, buf);
-    if (devs[cur].kind == BLK_USB)
-        return usbmass_read(devs[cur].unit, lba, count, buf);
+    if (devs[d].kind == BLK_USB)
+        return usbmass_read(devs[d].unit, lba, count, buf);
     uint8_t *p = buf;
     for (uint32_t i = 0; i < count; i++)
         if (ata_sector(lba + i, p + i * ATA_SECTOR_SIZE, 0) < 0)
@@ -363,20 +452,20 @@ static int read_near(uint32_t lba, uint32_t count, void *buf)
     return 0;
 }
 
-static int write_near(uint32_t lba, uint32_t count, const void *buf)
+static int write_near(int d, uint32_t lba, uint32_t count, const void *buf)
 {
-    if (cur < 0 || devs[cur].gone || !in_device(lba, count))
+    if (d < 0 || d >= ndevs || devs[d].gone || !in_device(d, lba, count))
         return -1;
-    point();
-    devs[cur].written += count;
-    devs[cur].writes++;
-    sectors_written += count;
-    if (devs[cur].kind == BLK_NVME)
+    point(d);
+    devs[d].written += count;
+    devs[d].writes++;
+    __atomic_fetch_add(&sectors_written, count, __ATOMIC_RELAXED);
+    if (devs[d].kind == BLK_NVME)
         return nvme_write(lba, count, buf);
-    if (devs[cur].kind == BLK_AHCI)
+    if (devs[d].kind == BLK_AHCI)
         return ahci_write(lba, count, buf);
-    if (devs[cur].kind == BLK_USB)
-        return usbmass_write(devs[cur].unit, lba, count, buf);
+    if (devs[d].kind == BLK_USB)
+        return usbmass_write(devs[d].unit, lba, count, buf);
     const uint8_t *p = buf;
     for (uint32_t i = 0; i < count; i++)
         if (ata_sector(lba + i, (void *)(p + i * ATA_SECTOR_SIZE), 1) < 0)

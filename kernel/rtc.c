@@ -15,6 +15,7 @@
 
 #include "include/rtc.h"
 #include "include/io.h"
+#include "include/spinlock.h"
 
 #define CMOS_ADDR 0x70
 #define CMOS_DATA 0x71
@@ -28,10 +29,18 @@
 #define RTC_STA   0x0A
 #define RTC_STB   0x0B
 
+/* The register number and its value are two port accesses, and a
+   second core choosing another register between them reads the wrong
+   one: the file system stamps times from any core now */
+static struct spinlock lock = SPINLOCK_FREE;
+
 static uint8_t cmos_read(uint8_t reg)
 {
+    irqflags_t flags = spin_lock_irq(&lock);
     outb(CMOS_ADDR, reg);
-    return inb(CMOS_DATA);
+    uint8_t v = inb(CMOS_DATA);
+    spin_unlock_irq(&lock, flags);
+    return v;
 }
 
 static int update_in_progress(void)

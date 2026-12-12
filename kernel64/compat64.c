@@ -89,6 +89,12 @@ int task_cwd(void)
     return task64_cwd();
 }
 
+/* The file system keeps why a call failed with the task making it */
+int *task_fs_note(void)
+{
+    return task64_fs_note();
+}
+
 /* Page swapping asks the kernel who is to hand memory over to disk */
 int task_reclaim_page(void)
 {

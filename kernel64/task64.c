@@ -125,6 +125,10 @@ struct task64 {
        for the C library's errno */
     int umask;
     int fserr;
+    /* The file system's own note of why the call in progress failed,
+       read back by its caller (kernel/fs.c): one per task, as two
+       cores make file system calls at once */
+    int fs_note;
     /* Where this task may be run.
        'anycore' = 1 means any core may take it. The default is zero
        and that is how it should be: a task reaching for the disk, the
@@ -253,7 +257,20 @@ struct core {
 } __attribute__((aligned(CACHELINE)));
 static struct core cores[SMP_CORES];
 
-#define current   (cores[smp_core()].running)
+/* The task running on this core, read with interrupts off. Code that
+   runs with them on and without the big lock - a file system call gone
+   from under it (kernel/fs.c) - is preempted and moved to another core
+   like any program; moved between finding its core and reading that
+   core's task, it would take whoever runs there now for itself. */
+static inline struct task64 *running_here(void)
+{
+    irqflags_t flags = irq_save();
+    struct task64 *t = cores[smp_core()].running;
+    irq_restore(flags);
+    return t;
+}
+
+#define current   (running_here())
 #define idle_task (cores[smp_core()].idle)
 
 /* The task list is one for the whole machine, so the lock is one too.
@@ -342,6 +359,13 @@ void scheduler64_init(void)
 
     cores[0].idle = task64_create("idle", idle_loop, 0);
     cores[0].idle->idle_for_core = 0;
+    /* Like the other cores' idle tasks, it does not take the big lock.
+       Holding it, the boot core stood on hlt with the whole kernel shut
+       until its next tick - ten milliseconds every time it had nothing
+       to do, while another core waited to finish a system call. A
+       device's interrupt that wakes it takes the lock itself
+       (isr64_handler). */
+    cores[0].idle->nolock = 1;
     scheduler_up = 1;
 
     /* The main thread is finishing the boot, so from now on it is an
@@ -409,6 +433,7 @@ struct task64 *task64_create(const char *name, void (*entry)(void *),
                 current->space != paging64_kernel_space())
                    ? current->umask : 022;
     t->fserr = 0;
+    t->fs_note = 0;
     t->vc = current ? current->vc : 0;
     t->id = next_id++;
     t->tgid = t->id;
@@ -460,6 +485,7 @@ struct task64 *task64_create_thread(const char *name, void (*entry)(void *),
     t->uid = current->uid;
     t->umask = current->umask;
     t->fserr = 0;
+    t->fs_note = 0;
     t->vc = current->vc;
     t->anycore = current->anycore;
     t->tgid = current->tgid;
@@ -1005,6 +1031,7 @@ void task_core_enter(int nr)
     t->uid = 0;
     t->umask = 022;
     t->fserr = 0;
+    t->fs_note = 0;
     t->vc = 0;
     t->anycore = 0;
     t->nolock = 1;         /* an idle task does not take the lock */
@@ -1617,6 +1644,9 @@ void task64_set_uid(int uid)  { if (current && uid >= 0) current->uid = uid; }
 int task64_umask(void)         { return current ? current->umask : 022; }
 void task64_set_umask(int m)   { if (current) current->umask = m & 0777; }
 int task64_fserr(void)         { return current ? current->fserr : 0; }
+/* Before the scheduler, the one start-up thread has this one */
+static int boot_fs_note;
+int *task64_fs_note(void)      { return current ? &current->fs_note : &boot_fs_note; }
 void task64_set_fserr(int e)   { if (current) current->fserr = e; }
 void task64_set_identity_name(const char *name, int uid, int level, int cwd)
 {
@@ -1978,6 +2008,14 @@ uint64_t task64_fd_pos(int fd)
     if (!seekable(fd))
         return 0;
     return current->fds[fd].pos;
+}
+
+/* Where a file's reading point lives, for a read or write that moves
+   it on without the big kernel lock (fs_read_away): the entry stays
+   where it is while the thread lives, whatever its neighbours do */
+uint64_t *task64_fd_pos_at(int fd)
+{
+    return seekable(fd) ? &current->fds[fd].pos : 0;
 }
 
 void task64_fd_advance(int fd, uint32_t n)

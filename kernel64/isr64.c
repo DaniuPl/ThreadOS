@@ -288,7 +288,17 @@ void isr64_handler(struct regs *r)
         faults_locked++;
     }
 
-    if (z_ring3)
+    /* A device's interrupt runs under the big lock, whatever it
+       interrupted. The controller sends them all to the boot core, and
+       kernel code there used to hold the lock everywhere; now some of
+       it runs without (its idle task, a file system call gone from
+       under it - kernel/fs.c), and a handler meeting another core in
+       the middle of the same driver or the network stack would find
+       its structures half-changed. Taking it there cannot hang: such
+       code holds no spinlock with interrupts on. Held already, it is
+       only counted once more. */
+    int device = r->int_no >= IRQ_BASE && r->int_no < IRQ_BASE + 16;
+    if (z_ring3 || device)
         biglock_enter();
     isr64_dispatch(r);
     /* A program interrupted mid-step is the most frequent moment at
@@ -296,10 +306,10 @@ void isr64_handler(struct regs *r)
        even when the program asks the kernel for nothing: a thread
        computing on a secondary core comes here on its timer's tick and
        on nothing else */
-    if (z_ring3) {
+    if (z_ring3)
         signal64_deliver(r);
+    if (z_ring3 || device)
         biglock_leave();
-    }
 }
 
 

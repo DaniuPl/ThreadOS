@@ -148,6 +148,18 @@ void fs_slot_closed(int slot);
 int fs_read_at(int slot, uint64_t off, void *buf, uint32_t len);
 int fs_write_at(int slot, uint64_t off, const void *buf, uint32_t len);
 
+/* A program's read or write of a file it holds open, at *pos, which is
+   moved on by what was done. Called under the big kernel lock, which is
+   given up for the length of the file system's work - the disk, and
+   waiting for another core's call to finish - and taken back before
+   the return; meanwhile the rest of the kernel runs on the other cores.
+   'buf' is the kernel's: a program's page may go out to the swap file
+   meanwhile, and bringing it back needs the big lock. *pos is read and
+   moved on under the file system's own lock, so two threads sharing a
+   descriptor each get a stretch of the file of their own. */
+int fs_read_away(int slot, uint64_t *pos, void *buf, uint32_t len);
+int fs_write_away(int slot, uint64_t *pos, const void *buf, uint32_t len);
+
 /* --- POSIX's metadata (TFS4; on TFS3 the changes are taken and kept
    nowhere, as they always were) --- */
 
@@ -192,7 +204,9 @@ int fs_block_store(uint32_t block, const void *src);
    writes everything now and has the disk empty its own cache - sync(),
    fsync(), the 'sync' command, the power button; fs_shutdown also marks
    the file system cleanly unmounted, just before the power goes. 0, or
-   -1 when a write failed. */
+   -1 when a write failed. fs_sync, like a read or a write above, gives
+   the big kernel lock up while it works, and lets other file system
+   calls in between its batches. */
 int fs_sync(void);
 int fs_shutdown(void);
 

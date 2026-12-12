@@ -38,7 +38,7 @@
 #include "../kernel64/task64.h"
 #define current_level task64_level
 #define current_uid task64_uid
-#define slot_open task64_slot_open
+#define slot_open fs_slot_busy
 
 #define MAGIC          "TFS3"
 #define SECTORS_PER_BLOCK (TFS3_BLOCK / ATA_SECTOR_SIZE)
@@ -700,22 +700,17 @@ static int t3_open(int cwd, const char *path, int create)
     if (!ready)
         return -1;
 
-    uint32_t flags = irq_save();
     int slot = resolve(cwd, path);
     if (slot >= 0 && inode_type(&inodes[slot]) == FS_TYPE_FILE) {
         if (!can_read(slot)) {
-            irq_restore(flags);
             return -1;
         }
-        irq_restore(flags);
         return slot;                       /* an existing file */
     }
     if (slot == FS_ROOT || (slot >= 0 && is_dir(slot))) {
-        irq_restore(flags);
         return -1;                         /* that is a directory, not a file */
     }
     if (!create) {
-        irq_restore(flags);
         return -1;
     }
 
@@ -724,11 +719,9 @@ static int t3_open(int cwd, const char *path, int create)
     if (dir == FS_NOTFOUND || !can_access(dir) ||
         (dir == FS_ROOT && system_file(base) &&
          current_level() != USER_ADMIN)) {
-        irq_restore(flags);
         return -1;
     }
     int idx = create_inode(dir, base, FS_TYPE_FILE);
-    irq_restore(flags);
     return idx;
 }
 
@@ -736,9 +729,7 @@ static int t3_mkdir(int cwd, const char *path)
 {
     if (!ready)
         return -1;
-    uint32_t flags = irq_save();
     if (resolve(cwd, path) != FS_NOTFOUND) {   /* it already exists */
-        irq_restore(flags);
         return -1;
     }
     char base[TFS3_NAME_MAX + 1];
@@ -746,11 +737,9 @@ static int t3_mkdir(int cwd, const char *path)
     if (dir == FS_NOTFOUND || !can_access(dir) ||
         (dir == FS_ROOT && system_file(base) &&
          current_level() != USER_ADMIN)) {
-        irq_restore(flags);
         return -1;
     }
     int idx = create_inode(dir, base, FS_TYPE_DIR);
-    irq_restore(flags);
     return idx < 0 ? -1 : 0;
 }
 
@@ -758,12 +747,10 @@ static int t3_chdir(int cwd, const char *path, int *newcwd)
 {
     if (!ready)
         return -1;
-    uint32_t flags = irq_save();
     int slot = resolve(cwd, path);
     int ok = (slot != FS_NOTFOUND) && is_dir(slot) && can_access(slot);
     if (ok)
         *newcwd = slot;
-    irq_restore(flags);
     return ok ? 0 : -1;
 }
 
@@ -771,20 +758,16 @@ static int t3_unlink(int cwd, const char *path)
 {
     if (!ready)
         return -1;
-    uint32_t flags = irq_save();
     int slot = resolve(cwd, path);
     if (slot < 0) {                        /* none, or the root directory */
-        irq_restore(flags);
         return -1;
     }
     if (!can_access(slot) || !can_access(inodes[slot].parent)) {
-        irq_restore(flags);
         return -1;
     }
     if (inode_type(&inodes[slot]) == FS_TYPE_DIR) { /* a directory has to be empty */
         for (int i = 0; i < TFS3_MAX_FILES; i++)
             if (inodes[i].used && inodes[i].parent == slot) {
-                irq_restore(flags);
                 return -1;
             }
     }
@@ -796,13 +779,11 @@ static int t3_unlink(int cwd, const char *path)
         inodes[slot].parent = FS_ORPHAN;
         inodes[slot].name[0] = '\0';
         flush_inode(slot);
-        irq_restore(flags);
         return 0;
     }
     inode_free_blocks(&inodes[slot]);
     inodes[slot].used = 0;
     flush_inodes();
-    irq_restore(flags);
     return 0;
 }
 
@@ -810,14 +791,12 @@ static void t3_slot_closed(int slot)
 {
     if (!ready || slot < 0 || slot >= TFS3_MAX_FILES)
         return;
-    uint32_t flags = irq_save();
     if (inodes[slot].used && inodes[slot].parent == FS_ORPHAN &&
         !slot_open(slot)) {
         inode_free_blocks(&inodes[slot]);
         inodes[slot].used = 0;
         flush_inode(slot);
     }
-    irq_restore(flags);
 }
 
 /* Changing a name - and, when the paths point at different
@@ -840,14 +819,11 @@ static int t3_rename(int cwd, const char *from, const char *to)
     if (!ready || !from || !to)
         return -1;
 
-    uint32_t flags = irq_save();
     int slot = resolve(cwd, from);
     if (slot < 0) {                        /* nothing there, or the root */
-        irq_restore(flags);
         return -1;
     }
     if (!can_access(slot) || !can_access(inodes[slot].parent)) {
-        irq_restore(flags);
         return -1;
     }
 
@@ -856,23 +832,18 @@ static int t3_rename(int cwd, const char *from, const char *to)
     if (dir == FS_NOTFOUND || !can_access(dir) ||
         (dir == FS_ROOT && system_file(base) &&
          current_level() != USER_ADMIN)) {
-        irq_restore(flags);
         return -1;
     }
-    if (dir_find(dir, base, (int)strlen(base)) >= 0) {
-        irq_restore(flags);            /* the name is taken */
-        return -1;
-    }
+    if (dir_find(dir, base, (int)strlen(base)) >= 0)
+        return -1;                     /* the name is taken */
 
     /* A directory into itself, or into its own descendant */
     if (inode_type(&inodes[slot]) == FS_TYPE_DIR) {
         for (int up = dir; up != FS_ROOT && up >= 0; up = inodes[up].parent)
             if (up == slot) {
-                irq_restore(flags);
                 return -1;
             }
         if (dir == slot) {
-            irq_restore(flags);
             return -1;
         }
     }
@@ -881,7 +852,6 @@ static int t3_rename(int cwd, const char *from, const char *to)
     memcpy(inodes[slot].name, base, strlen(base));
     inodes[slot].parent = (int16_t)dir;
     flush_inodes();
-    irq_restore(flags);
     return 0;
 }
 
@@ -945,12 +915,10 @@ static void fill_stat(int slot, struct fs_stat *st)
    file one may not read is not there */
 static int t3_stat_path(int cwd, const char *path, struct fs_stat *st)
 {
-    uint32_t flags = irq_save();
     int slot = resolve(cwd, path);
     int ok = slot != FS_NOTFOUND && (slot == FS_ROOT || can_read(slot));
     if (ok)
         fill_stat(slot, st);
-    irq_restore(flags);
     return ok ? 0 : -1;
 }
 
@@ -967,9 +935,7 @@ static int t3_stat_slot(int slot, struct fs_stat *st)
    table index to look at next */
 static int t3_readdir_at(int dir, uint64_t *cursor, struct fs_dirent *e)
 {
-    uint32_t flags = irq_save();
     if (!is_dir(dir) || !can_access(dir)) {
-        irq_restore(flags);
         return -1;
     }
     for (uint64_t i = *cursor; i < TFS3_MAX_FILES; i++) {
@@ -982,11 +948,9 @@ static int t3_readdir_at(int dir, uint64_t *cursor, struct fs_dirent *e)
         e->ino = ino_of((int)i);
         e->is_dir = inode_type(&inodes[i]) == FS_TYPE_DIR;
         *cursor = i + 1;
-        irq_restore(flags);
         return 1;
     }
     *cursor = TFS3_MAX_FILES;
-    irq_restore(flags);
     return 0;
 }
 
@@ -1046,11 +1010,9 @@ static int t3_set_owner(int slot, int uid)
     if (!ready || current_level() != USER_ADMIN || slot < 0 ||
         slot >= TFS3_MAX_FILES || !inodes[slot].used || uid < 0 || uid > 127)
         return -1;
-    uint32_t flags = irq_save();
     inodes[slot].type = (uint8_t)((uid << FS_OWNER_SHIFT) |
                                   inode_type(&inodes[slot]));
     flush_inode(slot);
-    irq_restore(flags);
     return 0;
 }
 
@@ -1128,7 +1090,6 @@ static int t3_truncate_to(int slot, uint64_t size)
     if (!ready || slot < 0 || slot >= TFS3_MAX_FILES || !inodes[slot].used ||
         !can_access(slot) || size > TFS3_MAX_SIZE)
         return -1;
-    uint32_t flags = irq_save();
     struct inode *in = &inodes[slot];
     if (size == 0) {
         /* everything goes, also blocks past the size that swap took
@@ -1147,7 +1108,6 @@ static int t3_truncate_to(int slot, uint64_t size)
     }
     in->size = (uint32_t)size;
     flush_inode(slot);
-    irq_restore(flags);
     return 0;
 }
 
@@ -1160,10 +1120,8 @@ static int t3_read_at(int slot, uint64_t off64, void *buf, uint32_t len)
         return 0;                          /* past anything TFS3 holds */
     uint32_t off = (uint32_t)off64;
 
-    uint32_t flags = irq_save();
     struct inode *in = &inodes[slot];
     if (off >= in->size) {
-        irq_restore(flags);
         return 0;
     }
     if (off + len > in->size)
@@ -1184,14 +1142,12 @@ static int t3_read_at(int slot, uint64_t off64, void *buf, uint32_t len)
             memset(dst + done, 0, chunk);
         } else {
             if (block_read(bno, block_buf) < 0) {
-                irq_restore(flags);
                 return -1;
             }
             memcpy(dst + done, block_buf + boff, chunk);
         }
         done += chunk;
     }
-    irq_restore(flags);
     return (int)done;
 }
 
@@ -1204,7 +1160,6 @@ static int t3_write_at(int slot, uint64_t off64, const void *buf, uint32_t len)
         return -1;
     uint32_t off = (uint32_t)off64;
 
-    uint32_t flags = irq_save();
     struct inode *in = &inodes[slot];
     const uint8_t *src = buf;
     uint32_t done = 0;
@@ -1227,13 +1182,11 @@ static int t3_write_at(int slot, uint64_t off64, const void *buf, uint32_t len)
 
         if (chunk != TFS3_BLOCK) {           /* a partial block - read it in first */
             if (block_read(bno, block_buf) < 0) {
-                irq_restore(flags);
                 return -1;
             }
         }
         memcpy(block_buf + boff, src + done, chunk);
         if (block_write(bno, block_buf) < 0) {
-            irq_restore(flags);
             return -1;
         }
         done += chunk;
@@ -1245,7 +1198,6 @@ static int t3_write_at(int slot, uint64_t off64, const void *buf, uint32_t len)
     }
     if (meta_dirty)
         flush_inode(slot);
-    irq_restore(flags);
     return done ? (int)done : -1;
 }
 
@@ -1277,7 +1229,6 @@ static int with_why(int r, int cwd, const char *path, int op)
 {
     if (r >= 0 || fs_errno())
         return r;
-    uint32_t flags = irq_save();
     int slot = resolve(cwd, path), e;
     switch (op) {
     case 0:                                /* open, no create */
@@ -1305,7 +1256,6 @@ static int with_why(int r, int cwd, const char *path, int op)
         break;
     }
     }
-    irq_restore(flags);
     fs_set_errno(e);
     return r;
 }
@@ -1334,12 +1284,10 @@ static int t3_rename_why(int cwd, const char *from, const char *to)
 {
     int r = t3_rename(cwd, from, to);
     if (r < 0 && !fs_errno()) {
-        uint32_t flags = irq_save();
         int e = resolve(cwd, from) == FS_NOTFOUND ? FS_ENOENT
                 : resolve(cwd, to) != FS_NOTFOUND ? FS_EEXIST
                 : why_make(cwd, to) == FS_ENOSPC ? FS_EACCES
                 : why_make(cwd, to);
-        irq_restore(flags);
         fs_set_errno(e);
     }
     return r;
@@ -1426,9 +1374,7 @@ static int t3_readlink(int cwd, const char *path, char *buf, uint32_t cap)
 static int t3_resolve(int cwd, const char *path, int follow)
 {
     (void)follow;
-    irqflags_t flags = irq_save();
     int slot = resolve(cwd, path);
-    irq_restore(flags);
     if (slot == FS_NOTFOUND)
         fs_set_errno(FS_ENOENT);
     return slot == FS_NOTFOUND ? -2 : slot;
@@ -1436,12 +1382,10 @@ static int t3_resolve(int cwd, const char *path, int follow)
 
 static int t3_access(int cwd, const char *path, int mode)
 {
-    irqflags_t flags = irq_save();
     int slot = resolve(cwd, path);
     int ok = slot != FS_NOTFOUND &&
              (!(mode & 4) || slot == FS_ROOT || can_read(slot)) &&
              (!(mode & 2) || can_access(slot));
-    irq_restore(flags);
     if (!ok)
         fs_set_errno(slot == FS_NOTFOUND ? FS_ENOENT : FS_EACCES);
     return ok ? 0 : -1;

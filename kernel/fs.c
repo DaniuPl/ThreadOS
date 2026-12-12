@@ -11,6 +11,24 @@
  * file system at all, the API's own limits (a path fits FS_PATH_MAX),
  * a listing by index that does not start from the top on every call,
  * and the kernel shell's conveniences in the root.
+ *
+ * And the file system's lock. Every call into a format is made under
+ * it, so the formats themselves need not think about anyone else: one
+ * call at a time, whichever core it comes from. It is a sleeping lock
+ * (kernel/include/kmutex.h): a call that waits for it gives its core to
+ * somebody else and, with it, the big kernel lock - interrupts stay on
+ * throughout, where the formats used to turn them off for the length
+ * of every call, disk reads included.
+ *
+ * A program's read and write, and a sync, go further: they give the
+ * big kernel lock up for the length of their work (away(), below),
+ * so a core writing a file back to the disk holds up nothing but the
+ * file system - and the file system only for a batch at a time. The
+ * order is always the big lock, then this one, then the block layer's;
+ * work done away from the big lock never asks for it before letting go
+ * of this one. The rest - opening, naming, listing - keeps the big
+ * lock: a name looked up and a descriptor made for it are one step for
+ * everybody else.
  */
 
 #include "include/fs.h"
@@ -24,31 +42,49 @@
 #include "include/printk.h"
 #include "include/blk.h"
 #include "include/task.h"
+#include "include/kmutex.h"
+#include "include/biglock.h"
+#include "include/io.h"
+#include "../kernel64/task64.h"
 
 static const struct fs_backend *be;
-static int err;
 
+/* Why the call in progress failed: the calling task's, since two cores
+   make calls at once and each reads its own reason back */
 int fs_errno(void)
 {
-    return err;
+    return *task_fs_note();
 }
 
 void fs_set_errno(int e)
 {
-    err = e;
+    *task_fs_note() = e;
+}
+
+static struct kmutex lock = KMUTEX_INIT("fs");
+
+static void in(void)
+{
+    kmutex_lock(&lock);
+}
+
+static int out(int r)
+{
+    kmutex_unlock(&lock);
+    return r;
 }
 
 /* A path the API takes: not empty, and short enough */
 static int path_fits(const char *path)
 {
     if (!path || !path[0]) {
-        err = FS_ENOENT;
+        fs_set_errno(FS_ENOENT);
         return 0;
     }
     for (uint32_t i = 0; i < FS_PATH_MAX; i++)
         if (!path[i])
             return 1;
-    err = FS_ENAMETOOLONG;
+    fs_set_errno(FS_ENAMETOOLONG);
     return 0;
 }
 
@@ -60,9 +96,9 @@ static int path_fits(const char *path)
    stride, where EIO stops it */
 static int ready(void)
 {
-    err = 0;
+    fs_set_errno(0);
     if (!be) {
-        err = FS_ENOENT;
+        fs_set_errno(FS_ENOENT);
         return 0;
     }
     return 1;
@@ -70,8 +106,8 @@ static int ready(void)
 
 static int failed(int r)
 {
-    if (r < 0 && !err)
-        err = FS_EIO;
+    if (r < 0 && !fs_errno())
+        fs_set_errno(FS_EIO);
     return r;
 }
 
@@ -119,11 +155,15 @@ static int use(const struct fs_backend *b)
 
 /* The file system run on until now, before another takes its place:
    what it holds in memory belongs on its disk, not on the next one */
+static int closing;
+
 static void leave(void)
 {
+    closing = 1;
     if (be && be->sync)
         be->sync(FS_SYNC_ALL);
     be = 0;
+    closing = 0;
 }
 
 /* A disk about to be written over from its first sector (the
@@ -134,8 +174,10 @@ static void leave(void)
    whatever follows it. */
 void fs_let_go(int disk)
 {
+    in();
     if (be && be_disk == disk)
         leave();
+    out(0);
 }
 
 /* What the disk holds decides, in this order:
@@ -148,7 +190,7 @@ void fs_let_go(int disk)
  *   and run on, when the move cannot even begin;
  *   a blank disk, which becomes TFS4;
  *   anything else, which is somebody's and is left alone. */
-int fs_init(void)
+static int init(void)
 {
     be = 0;
     if (!blk_present()) {
@@ -195,6 +237,12 @@ int fs_init(void)
     return 0;
 }
 
+int fs_init(void)
+{
+    in();
+    return out(init());
+}
+
 int fs_ready(void)
 {
     return be != 0;
@@ -235,20 +283,22 @@ static int format_where(int partition, uint32_t *base, uint32_t *sectors)
 int fs_format_now(int partition)
 {
     uint32_t base, sectors;
+    in();
     if (!format_where(partition, &base, &sectors))
-        return 0;
+        return out(0);
     leave();
     if (!tfs4_format(base, sectors) || !tfs4_mount())
-        return 0;
-    return use(&tfs4_backend);
+        return out(0);
+    return out(use(&tfs4_backend));
 }
 
 int fs_format_tfs3(int partition)
 {
+    in();
     leave();
     if (!tfs3_format(partition))
-        return 0;
-    return use(&tfs3_backend);
+        return out(0);
+    return out(use(&tfs3_backend));
 }
 
 /* --- paths --- */
@@ -272,164 +322,189 @@ static void changed(void)
 
 int fs_open(int cwd, const char *path, int create)
 {
+    in();
     if (create)
         changed();
-    return ready() && path_fits(path) ? failed(be->open(cwd, path, create))
-                                      : -1;
+    return out(ready() && path_fits(path)
+                   ? failed(be->open(cwd, path, create)) : -1);
 }
 
 int fs_mkdir(int cwd, const char *path)
 {
+    in();
     changed();
-    return ready() && path_fits(path) ? failed(be->mkdir(cwd, path)) : -1;
+    return out(ready() && path_fits(path) ? failed(be->mkdir(cwd, path))
+                                          : -1);
 }
 
 int fs_chdir(int cwd, const char *path, int *newcwd)
 {
-    return ready() && path_fits(path)
-               ? failed(be->chdir(cwd, path, newcwd)) : -1;
+    in();
+    return out(ready() && path_fits(path)
+                   ? failed(be->chdir(cwd, path, newcwd)) : -1);
 }
 
 int fs_unlink(int cwd, const char *path)
 {
+    in();
     changed();
-    return ready() && path_fits(path) ? failed(be->unlink(cwd, path)) : -1;
+    return out(ready() && path_fits(path) ? failed(be->unlink(cwd, path))
+                                          : -1);
 }
 
 int fs_rename(int cwd, const char *from, const char *to)
 {
+    in();
     changed();
-    return ready() && path_fits(from) && path_fits(to)
-               ? failed(be->rename(cwd, from, to)) : -1;
+    return out(ready() && path_fits(from) && path_fits(to)
+                   ? failed(be->rename(cwd, from, to)) : -1);
 }
 
 int fs_getpath(int slot, char *buf, uint32_t cap)
 {
     if (!buf || cap < 2)
         return -1;
+    in();
     if (!be || slot == FS_ROOT || slot < 0) {
         buf[0] = '/';
         buf[1] = '\0';
-        return 1;
+        return out(1);
     }
-    return be->getpath(slot, buf, cap);
+    return out(be->getpath(slot, buf, cap));
 }
 
 int fs_stat_path(int cwd, const char *path, struct fs_stat *st)
 {
-    return ready() && path_fits(path) && st
-               ? failed(be->stat_path(cwd, path, st)) : -1;
+    in();
+    return out(ready() && path_fits(path) && st
+                   ? failed(be->stat_path(cwd, path, st)) : -1);
 }
 
 int fs_stat_slot(int slot, struct fs_stat *st)
 {
-    return be && st ? be->stat_slot(slot, st) : -1;
+    in();
+    return out(be && st ? be->stat_slot(slot, st) : -1);
 }
 
 int fs_lstat_path(int cwd, const char *path, struct fs_stat *st)
 {
+    in();
     if (!ready() || !path_fits(path) || !st)
-        return -1;
-    return failed(be->lstat_path(cwd, path, st));
+        return out(-1);
+    return out(failed(be->lstat_path(cwd, path, st)));
 }
 
 /* --- POSIX's metadata --- */
 
 int fs_open_mode(int cwd, const char *path, int create, uint32_t mode)
 {
+    in();
     if (create)
         changed();
     if (!ready() || !path_fits(path))
-        return -1;
-    return failed(be->open_mode(cwd, path, create, mode));
+        return out(-1);
+    return out(failed(be->open_mode(cwd, path, create, mode)));
 }
 
 int fs_mkdir_mode(int cwd, const char *path, uint32_t mode)
 {
+    in();
     changed();
     if (!ready() || !path_fits(path))
-        return -1;
-    return failed(be->mkdir_mode(cwd, path, mode));
+        return out(-1);
+    return out(failed(be->mkdir_mode(cwd, path, mode)));
 }
 
 /* The calls on a path find the slot first; a symbolic link is
-   followed, as chmod, chown and utimes do */
+   followed, as chmod, chown and utimes do. Under the lock, which the
+   caller then keeps for the change itself. */
 static int slot_at(int cwd, const char *path)
 {
     if (!ready() || !path_fits(path))
         return -2;
     int slot = be->resolve(cwd, path, 1);
-    if (slot == -2 && !err)
-        err = FS_ENOENT;
+    if (slot == -2 && !fs_errno())
+        fs_set_errno(FS_ENOENT);
     return slot;
 }
 
 int fs_chmod(int cwd, const char *path, uint32_t mode)
 {
+    in();
     int slot = slot_at(cwd, path);
-    return slot == -2 ? -1 : failed(be->chmod(slot, mode));
+    return out(slot == -2 ? -1 : failed(be->chmod(slot, mode)));
 }
 
 int fs_fchmod(int slot, uint32_t mode)
 {
-    return ready() ? failed(be->chmod(slot, mode)) : -1;
+    in();
+    return out(ready() ? failed(be->chmod(slot, mode)) : -1);
 }
 
 int fs_chown(int cwd, const char *path, int uid, int gid)
 {
+    in();
     int slot = slot_at(cwd, path);
-    return slot == -2 ? -1 : failed(be->chown(slot, uid, gid));
+    return out(slot == -2 ? -1 : failed(be->chown(slot, uid, gid)));
 }
 
 int fs_utimes(int cwd, const char *path, int64_t atime, int64_t mtime)
 {
+    in();
     int slot = slot_at(cwd, path);
-    return slot == -2 ? -1 : failed(be->utimes(slot, atime, mtime));
+    return out(slot == -2 ? -1 : failed(be->utimes(slot, atime, mtime)));
 }
 
 int fs_futimes(int slot, int64_t atime, int64_t mtime)
 {
-    return ready() ? failed(be->utimes(slot, atime, mtime)) : -1;
+    in();
+    return out(ready() ? failed(be->utimes(slot, atime, mtime)) : -1);
 }
 
 int fs_link(int cwd, const char *from, const char *to)
 {
+    in();
     changed();
     if (!ready() || !path_fits(from) || !path_fits(to))
-        return -1;
-    return failed(be->link(cwd, from, to));
+        return out(-1);
+    return out(failed(be->link(cwd, from, to)));
 }
 
 int fs_symlink(int cwd, const char *target, const char *path)
 {
+    in();
     changed();
     if (!ready() || !path_fits(target) || !path_fits(path))
-        return -1;
-    return failed(be->symlink(cwd, target, path));
+        return out(-1);
+    return out(failed(be->symlink(cwd, target, path)));
 }
 
 int fs_readlink(int cwd, const char *path, char *buf, uint32_t cap)
 {
+    in();
     if (!ready() || !path_fits(path) || !buf || !cap)
-        return -1;
-    return failed(be->readlink(cwd, path, buf, cap));
+        return out(-1);
+    return out(failed(be->readlink(cwd, path, buf, cap)));
 }
 
 int fs_access(int cwd, const char *path, int mode)
 {
+    in();
     if (!ready() || !path_fits(path))
-        return -1;
-    return failed(be->access(cwd, path, mode));
+        return out(-1);
+    return out(failed(be->access(cwd, path, mode)));
 }
 
 /* --- listings --- */
 
 int fs_readdir_at(int dir, uint64_t *cursor, struct fs_dirent *e)
 {
-    return be && cursor && e ? be->readdir_at(dir, cursor, e) : -1;
+    in();
+    return out(be && cursor && e ? be->readdir_at(dir, cursor, e) : -1);
 }
 
-int fs_readdir(int dir, int index, char *name, uint64_t *size, int *is_d)
+static int readdir_index(int dir, int index, char *name, uint64_t *size,
+                         int *is_d)
 {
     if (!be || index < 0)
         return 0;
@@ -463,26 +538,38 @@ int fs_readdir(int dir, int index, char *name, uint64_t *size, int *is_d)
     return 1;
 }
 
+int fs_readdir(int dir, int index, char *name, uint64_t *size, int *is_d)
+{
+    in();
+    return out(readdir_index(dir, index, name, size, is_d));
+}
+
 /* --- by slot --- */
 
 int64_t fs_size(int slot)
 {
-    return be ? be->size(slot) : -1;
+    in();
+    int64_t r = be ? be->size(slot) : -1;
+    out(0);
+    return r;
 }
 
 int fs_owner(int slot)
 {
-    return be ? be->owner(slot) : -1;
+    in();
+    return out(be ? be->owner(slot) : -1);
 }
 
 int fs_can_write(int slot)
 {
-    return be ? be->can_write(slot) : 0;
+    in();
+    return out(be ? be->can_write(slot) : 0);
 }
 
 int fs_set_owner(int slot, int uid)
 {
-    return be ? be->set_owner(slot, uid) : -1;
+    in();
+    return out(be ? be->set_owner(slot, uid) : -1);
 }
 
 int fs_truncate(int slot)
@@ -492,70 +579,243 @@ int fs_truncate(int slot)
 
 int fs_truncate_to(int slot, uint64_t size)
 {
-    return be ? be->truncate_to(slot, size) : -1;
+    in();
+    return out(be ? be->truncate_to(slot, size) : -1);
 }
 
 void fs_slot_closed(int slot)
 {
+    in();
     if (be)
         be->slot_closed(slot);
+    out(0);
 }
 
 int fs_read_at(int slot, uint64_t off, void *buf, uint32_t len)
 {
-    return be ? be->read_at(slot, off, buf, len) : -1;
+    in();
+    return out(be ? be->read_at(slot, off, buf, len) : -1);
 }
 
 int fs_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
 {
-    return be ? be->write_at(slot, off, buf, len) : -1;
+    in();
+    return out(be ? be->write_at(slot, off, buf, len) : -1);
+}
+
+/* --- away from the big kernel lock --- */
+
+/* The slots in the middle of a read or a write that gave the big lock
+   up. While a slot is here, a close on another thread (the descriptor
+   gone, but not the call using it) does not free an unlinked file's
+   blocks under that call's feet: the format asks fs_slot_busy, and the
+   release it was refused is made when the last such call is done.
+   Under the big lock. */
+#define PINS 32
+static struct {
+    int slot, users, asked;
+} pins[PINS];
+
+static int pin(int slot)
+{
+    int free = -1;
+    for (int i = 0; i < PINS; i++) {
+        if (pins[i].users && pins[i].slot == slot) {
+            pins[i].users++;
+            return i;
+        }
+        if (!pins[i].users && free < 0)
+            free = i;
+    }
+    if (free >= 0) {
+        pins[free].slot = slot;
+        pins[free].users = 1;
+        pins[free].asked = 0;
+    }
+    return free;
+}
+
+static void unpin(int i)
+{
+    if (--pins[i].users > 0 || !pins[i].asked)
+        return;
+    pins[i].asked = 0;
+    fs_slot_closed(pins[i].slot);
+}
+
+int fs_slot_busy(int slot)
+{
+    int busy = task64_slot_open(slot);
+    for (int i = 0; i < PINS; i++)
+        if (pins[i].users && pins[i].slot == slot) {
+            pins[i].asked = 1;
+            busy = 1;
+        }
+    return busy;
+}
+
+/* Not while a file system is being left: a write let in then would go
+   into a cache about to be dropped */
+void fs_let_others_in(void)
+{
+    if (!closing)
+        kmutex_yield(&lock);
+}
+
+/* Whether the format in use may be worked on without the big lock: it
+   has to reach its disk by number, and the disk must not be on USB,
+   whose host controller other drivers drive under the big lock */
+static int may_go(void)
+{
+    return be && be->own_disk && !blk_is_usb(be_disk);
+}
+
+struct away {
+    int depth;                   /* the big lock's, to take back */
+    irqflags_t flags;
+    int gone;                    /* whether it was given up at all */
+};
+
+/* Into the file system's lock - without the big lock and with
+   interrupts on, when the format allows it, else with both as they
+   were. The format may change while the call waits (a format, a
+   disk let go of): asked again once the lock is ours. */
+static void go(struct away *a)
+{
+    a->gone = 0;
+    if (!may_go()) {
+        in();
+        return;
+    }
+    a->flags = irq_save();
+    a->depth = biglock_release_all();
+    __asm__ volatile("sti" ::: "memory");
+    in();
+    a->gone = 1;
+    if (may_go())
+        return;
+    kmutex_unlock(&lock);
+    __asm__ volatile("cli" ::: "memory");
+    biglock_restore(a->depth);
+    irq_restore(a->flags);
+    a->gone = 0;
+    in();
+}
+
+/* And back: this lock let go of before the big one is taken again */
+static void back(struct away *a)
+{
+    kmutex_unlock(&lock);
+    if (!a->gone)
+        return;
+    __asm__ volatile("cli" ::: "memory");
+    biglock_restore(a->depth);
+    irq_restore(a->flags);
+}
+
+static int rw_away(int slot, uint64_t *pos, void *buf, uint32_t len,
+                   int write)
+{
+    int p = pin(slot);
+    struct away a;
+    if (p >= 0)
+        go(&a);
+    else
+        in();                    /* no room to note it: the old way */
+    int n = -1;
+    if (be) {
+        uint64_t at = *pos;
+        n = write ? be->write_at(slot, at, buf, len)
+                  : be->read_at(slot, at, buf, len);
+        if (n > 0)
+            *pos = at + (uint64_t)n;
+    }
+    if (p >= 0) {
+        back(&a);
+        unpin(p);
+    } else {
+        out(0);
+    }
+    return n;
+}
+
+int fs_read_away(int slot, uint64_t *pos, void *buf, uint32_t len)
+{
+    return rw_away(slot, pos, buf, len, 0);
+}
+
+int fs_write_away(int slot, uint64_t *pos, const void *buf, uint32_t len)
+{
+    return rw_away(slot, pos, (void *)buf, len, 1);
 }
 
 /* --- raw blocks --- */
 
+/* The format's constant, asked from page faults that take no lock:
+   it steps into no state */
 uint32_t fs_block_size(void)
 {
-    return be ? be->block_size() : 0;
+    const struct fs_backend *b = be;
+    return b ? b->block_size() : 0;
 }
 
 uint32_t fs_file_block(int slot, uint32_t index, int alloc)
 {
-    return be ? be->file_block(slot, index, alloc) : 0;
+    in();
+    uint32_t r = be ? be->file_block(slot, index, alloc) : 0;
+    out(0);
+    return r;
 }
 
 uint32_t fs_block_lba(uint32_t block)
 {
-    return be ? be->block_lba(block) : 0;
+    in();
+    uint32_t r = be ? be->block_lba(block) : 0;
+    out(0);
+    return r;
 }
 
 int fs_block_fill(uint32_t block, void *dst)
 {
+    in();
     if (!be)
-        return -1;
+        return out(-1);
     if (be->block_fill)
-        return be->block_fill(block, dst);
-    return blk_read(be->block_lba(block), be->block_size() / 512, dst);
+        return out(be->block_fill(block, dst));
+    return out(blk_read(be->block_lba(block), be->block_size() / 512, dst));
 }
 
 int fs_block_store(uint32_t block, const void *src)
 {
+    in();
     if (!be)
-        return -1;
+        return out(-1);
     if (be->block_store)
-        return be->block_store(block, src);
-    return blk_write(be->block_lba(block), be->block_size() / 512, src);
+        return out(be->block_store(block, src));
+    return out(blk_write(be->block_lba(block), be->block_size() / 512, src));
 }
 
 /* --- writing back --- */
 
-int fs_sync(void)
+static int sync_away(int how)
 {
-    return be && be->sync ? be->sync(FS_SYNC_ALL) : 0;
+    struct away a;
+    go(&a);
+    int r = be && be->sync ? be->sync(how) : 0;
+    back(&a);
+    return r;
 }
 
+int fs_sync(void)
+{
+    return sync_away(FS_SYNC_ALL);
+}
+
+/* The last one keeps the big lock: nothing else is to run after it */
 int fs_shutdown(void)
 {
-    return be && be->sync ? be->sync(FS_SYNC_DOWN) : 0;
+    in();
+    return out(be && be->sync ? be->sync(FS_SYNC_DOWN) : 0);
 }
 
 /* Twice a second a look at whether the file system has changes to
@@ -565,8 +825,7 @@ static void flusher(void *arg)
     (void)arg;
     for (;;) {
         task_sleep(500);
-        if (be && be->sync)
-            be->sync(FS_SYNC_IDLE);
+        sync_away(FS_SYNC_IDLE);
     }
 }
 
@@ -583,8 +842,10 @@ void fs_usage(uint64_t *used, uint64_t *total)
         *used = 0;
     if (total)
         *total = 0;
+    in();
     if (be)
         be->usage(used, total);
+    out(0);
 }
 
 /* --- the kernel shell's conveniences, in the root --- */

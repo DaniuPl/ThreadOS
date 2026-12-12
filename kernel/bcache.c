@@ -92,19 +92,20 @@ static int unflushed;
 
 /* --- the disk, the cache's own whichever one is in use ---------------- */
 
-/* The FAT code points the block layer at a stick for the length of one
-   of its reads; the cache writes back at moments of its own choosing,
-   and must not write a file system's block onto somebody's stick */
+/* The cache's own disk by its number, not the disk in use: the FAT
+   code points the block layer at a stick for the length of one of its
+   reads, and the cache writes back at moments of its own choosing -
+   from another core, too - and must not write a file system's block
+   onto somebody's stick */
+static int which(void)
+{
+    return disk >= 0 ? disk : blk_current();
+}
+
 static int on_disk(int write, uint32_t lba, uint32_t n, void *buf)
 {
-    int was = blk_current();
-    int move = disk >= 0 && was != disk;
-    if (move && blk_use(disk) < 0)
-        return -1;
-    int r = write ? blk_write(lba, n, buf) : blk_read(lba, n, buf);
-    if (move && was >= 0)
-        blk_use(was);
-    return r;
+    return write ? blk_write_on(which(), lba, n, buf)
+                 : blk_read_on(which(), lba, n, buf);
 }
 
 int bc_raw_read(uint32_t lba, uint32_t count, void *buf)
@@ -120,13 +121,7 @@ int bc_raw_write(uint32_t lba, uint32_t count, const void *buf)
 
 int bc_disk_flush(void)
 {
-    int was = blk_current();
-    int move = disk >= 0 && was != disk;
-    if (move && blk_use(disk) < 0)
-        return -1;
-    int r = blk_flush();
-    if (move && was >= 0)
-        blk_use(was);
+    int r = blk_flush_on(which());
     gen++;
     unflushed = 0;
     return r;
@@ -288,8 +283,14 @@ static void make_dirty(uint32_t i)
    down the edges with the path on a stack of our own: the graph has no
    cycle, so a block is never on the path twice and the path is never
    longer than the cache. A block that cannot be written is let go all
-   the same: keeping it would keep everything after it, for ever. */
-static int flush(uint32_t top)
+   the same: keeping it would keep everything after it, for ever.
+ *
+ * At most '*budget' writes, and what is left of it goes back. One
+ * inode can wait for every block of a large file, so its walk alone
+ * would be the whole sync; stopped short, the blocks still to go stay
+ * dirty with their edges, and the next walk starts where this left
+ * off. */
+static int flush_some(uint32_t top, uint32_t *budget)
 {
     int r = 0;
     uint32_t sp = 0;
@@ -310,6 +311,9 @@ static int flush(uint32_t top)
             continue;
         }
         if (ents[i].seq) {
+            if (!*budget)
+                break;
+            --*budget;
             if (io(1, i) < 0) {
                 r = -1;
                 n_errors++;
@@ -322,6 +326,12 @@ static int flush(uint32_t top)
         sp--;
     }
     return r;
+}
+
+static int flush(uint32_t top)
+{
+    uint32_t all = 0xFFFFFFFFu;
+    return flush_some(top, &all);
 }
 
 /* Whether 'to' can be reached from 'from' along edges that still wait:
@@ -657,11 +667,12 @@ uint32_t bc_sync_some(uint32_t max, uint32_t upto, int *err)
     uint32_t before = n_written;
     if (!ready)
         return 0;
-    for (uint32_t i = 0; i < nents && n_written - before < max; i++) {
+    uint32_t budget = max;
+    for (uint32_t i = 0; i < nents && budget; i++) {
         if (!ents[i].used || !ents[i].seq ||
             (upto && ents[i].seq > upto))
             continue;
-        if (flush(i) < 0 && err)
+        if (flush_some(i, &budget) < 0 && err)
             *err = -1;
     }
     return n_written - before;

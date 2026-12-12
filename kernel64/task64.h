@@ -164,6 +164,7 @@ int task64_umask(void);
 void task64_set_umask(int mask);
 int task64_fserr(void);
 void task64_set_fserr(int err);
+int *task64_fs_note(void);
 void task64_set_identity_name(const char *name, int uid, int level, int cwd);
 void task64_set_level_name(const char *name, int level);
 void task64_kill_uid(int uid);
@@ -275,6 +276,7 @@ void task64_fd_close_all(void);
 int task64_fd_cloexec(int fd, int value);
 void task64_fd_close_on_exec(void);
 int task64_fd_slot(int fd);          /* TFS inode / pipe number */
+uint64_t *task64_fd_pos_at(int fd);
 uint64_t task64_fd_pos(int fd);
 void task64_fd_advance(int fd, uint32_t n);
 int task64_fd_seek(int fd, uint64_t pos);
