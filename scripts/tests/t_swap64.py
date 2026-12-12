@@ -15,6 +15,11 @@ The store (kernel/swap.c) has an eviction policy: a walk of four levels
 of page tables with the 'accessed' bit, and an entry for a page on disk
 which the processor never looks at, because it has no present bit in
 it.
+
+And the edge of memory: a page whose 2 MiB has no page table yet,
+touched with exactly one frame free, needs two. The fault served
+without the big lock took the one, found none for the table and could
+not evict, and the program faulted on the same page forever.
 """
 
 import os
@@ -27,7 +32,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, make_iso64, no64
+from ptest import check, summary, make_iso64, no64, _kernel_define
 
 # The initrd lies in memory beside the kernel, and it grows: at 16 MiB
 # GRUB could no longer load it at all, and the machine came up with no
@@ -44,6 +49,15 @@ OVER_MIB = 5
 # those pages in, pushes about as many of its own out - twice it has to
 # fit the swap file
 FORK_OVER_MIB = 3
+# How far beyond the free memory the program that looks for the last
+# frame touches its pages in order: three evictions to learn where
+# memory ends, then some 30 pages for each of the EDGES times it
+# comes back to it
+EDGE_OVER_MIB = 4
+EDGES = _kernel_define("user64/swaptest64.c", "EDGES")
+# What of a program that gave its heap back may still lie in the swap
+# file: its code, data and stack, which the sweep can take as well
+SHRINK_LEFT = 16
 
 
 def swap_stat(q):
@@ -162,6 +176,74 @@ def main():
             check("and with both gone the swap file is empty again (%s)"
                   % (after[2] if after else "-"),
                   after is not None and after[2] == 0)
+
+            # The last frame. A page whose 2 MiB has no table yet needs a
+            # frame for the table as well, and the fault served without
+            # the big lock, with one frame free, took it for the page,
+            # found none for the table and called that another core's
+            # win: the program touched the page again and again, and
+            # the machine said nothing more. The program brings that
+            # moment about EDGES times; a time counts when the kernel
+            # had to evict to serve it, so the frame really was the last.
+            m = re.search(r"\((\d+) KiB free\)",
+                          q.command("mem", "thread64>", timeout=20))
+            free_kib = int(m.group(1)) if m else RAM_MIB * 1024
+            request = -(-free_kib // 1024) + EDGE_OVER_MIB
+            out = q.command("run swaptest64 %d edge" % request,
+                            "[swaptest64] done", timeout=300)
+            m = re.search(r"edge: (\d+) of (\d+) new tables with one frame "
+                          r"left, all \d+ pages came back whole", out)
+            check("a page that needs a new table, touched with one frame "
+                  "left, comes in every time (%s of %d)"
+                  % (m.group(2) if m else "-", EDGES),
+                  m is not None and int(m.group(2)) == EDGES)
+            check("and it was the last frame (%s of %s needed an eviction)"
+                  % ((m.group(1), m.group(2)) if m else ("-", "-")),
+                  m is not None and int(m.group(1)) >= EDGES // 2)
+            check("the program ended well",
+                  "[swaptest64] done, exit code 0" in out)
+
+            # A heap given back with pages of it in the swap file. Its
+            # end moved down over them and only the pages in memory
+            # went: the ones on the disk kept their slots until the
+            # program ended, and the heap grown again read what had
+            # been written there before. The program fills more than
+            # memory holds, gives all of it back and waits while 'mem'
+            # is read; then it grows the heap again and reads it.
+            m = re.search(r"\((\d+) KiB free\)",
+                          q.command("mem", "thread64>", timeout=20))
+            free_kib = int(m.group(1)) if m else RAM_MIB * 1024
+            request = -(-free_kib // 1024) + OVER_MIB
+            before = swap_stat(q)
+            start = len(q.serial())
+            q.type_line("runw swaptest64 %d shrink /shrunk" % request)
+            end = time.time() + 240
+            while (time.time() < end and
+                   "[swaptest64] gave back" not in q.serial()[start:]):
+                time.sleep(0.5)
+            given = ("[swaptest64] gave back %d MiB" % request
+                     in q.serial()[start:])
+            left = swap_stat(q)
+            check("a heap filled past memory is given back (%d MiB, %s "
+                  "pages evicted on the way)"
+                  % (request, (left[0] - before[0]) if left and before
+                     else "-"),
+                  given and left is not None and before is not None and
+                  left[0] - before[0] >= OVER_MIB * 256)
+            check("and its pages leave the swap file with it (%s left)"
+                  % (left[2] if left else "-"),
+                  given and left is not None and left[2] <= SHRINK_LEFT)
+            start = len(q.serial())
+            q.type_line("write /shrunk go")
+            end = time.time() + 240
+            while (time.time() < end and
+                   "has ended (code" not in q.serial()[start:]):
+                time.sleep(0.5)
+            out = q.serial()[start:]
+            m = re.search(r"\[swaptest64\] ((WRONG: )?grown again[^\n]*)", out)
+            check("grown again, the heap reads as zeros (%s)"
+                  % (m.group(1).strip() if m else "-"),
+                  m is not None and "pages read as zeros" in m.group(1))
         finally:
             q.close()
     finally:

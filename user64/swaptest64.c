@@ -27,9 +27,33 @@
  * of zeros. Both read all of it back - the child first, then the
  * parent, whose copy the child's reading must not have touched.
  *
+ * And the last frame: a page whose 2 MiB has never been touched needs
+ * two frames, one for itself and one for the table that describes the
+ * 2 MiB. With exactly one frame free, the page fault served without
+ * the big lock took that one for the page and found none for the
+ * table, gave the page's back as if another core had got there first,
+ * and the program touched the page again - forever, the machine at
+ * full load and silent. The program makes that moment again and
+ * again: where memory ends it learns from the kernel's count of used
+ * frames, the most it saw before the count fell, and it touches pages
+ * until one frame is left, then the first page of a 2 MiB nobody has
+ * touched. A touch counts when it made the kernel evict: the frame
+ * really was the last.
+ *
+ * And giving memory back: a heap shrunk while pages of it lay in the
+ * swap file. The heap's end moved down over them and only the pages
+ * in memory went: those on the disk kept their entries and their
+ * slots, so the heap grown again gave back what had been written
+ * there before instead of zeros, and the swap file held the pages
+ * until the program ended. The program fills more than memory holds,
+ * gives all of it back, waits while the test looks at the swap file,
+ * then grows the heap again and reads it.
+ *
  * Usage: run swaptest64 [MiB] (14 by default).
  *        runw swaptest64 <MiB> hold <file>
  *        run swaptest64 <MiB> fork
+ *        run swaptest64 <MiB> edge
+ *        runw swaptest64 <MiB> shrink <file>
  */
 
 #include "usys64.h"
@@ -186,6 +210,138 @@ static int forked(uint64_t mib)
     return verdict("[swaptest64 parent] ", p, pages) || code != 0;
 }
 
+#define REGION (2u * 1024 * 1024)
+#define EDGES 16
+#define FALL 4
+
+/* Frames in use on the whole machine, the kernel's own included: the
+   count the kernel allocates against */
+static uint64_t used_frames(void)
+{
+    struct sysinfo64 si;
+    if (sys_sysinfo(&si) != 0)
+        return 0;
+    return si.used_kib / 4;
+}
+
+static int edge(uint64_t mib)
+{
+    /* 'mib' of pages touched in order, then EDGES 2 MiB of which only
+       the first page is touched, each one alone in its table */
+    uint64_t dense = mib * 1024u * 1024u / PAGE_MARK;
+    uint64_t bytes = mib * 1024u * 1024u + (uint64_t)(EDGES + 2) * REGION;
+    unsigned char *base = sys_sbrk((int64_t)bytes);
+    if (!base) {
+        print("[swaptest64] sbrk refused\n");
+        return 1;
+    }
+    unsigned char *p = (unsigned char *)(((uintptr_t)base + PAGE_MARK - 1) &
+                                         ~(uintptr_t)(PAGE_MARK - 1));
+    unsigned char *far = (unsigned char *)
+        (((uintptr_t)(p + dense * PAGE_MARK) + REGION - 1) &
+         ~(uintptr_t)(REGION - 1));
+
+    /* Where memory ends: the count rises a frame a touch until the
+       kernel has none left, and falls when it evicts - by a batch of
+       pages, not the odd frame the kernel lets go of on its own. The
+       most seen before three falls is all there is. */
+    uint64_t top = 0, next = 0, falls = 0, last = used_frames();
+    while (falls < 3 && next < dense) {
+        p[next * PAGE_MARK] = tag(next);
+        next++;
+        uint64_t u = used_frames();
+        if (u > top)
+            top = u;
+        if (u + FALL <= last)
+            falls++;
+        last = u;
+    }
+    if (falls < 3) {
+        report("", "[swaptest64] the kernel never evicted in ", mib,
+               " MiB\n");
+        return 1;
+    }
+
+    uint64_t tried = 0, edges = 0;
+    while (tried < EDGES && next < dense) {
+        uint64_t u = used_frames();
+        if (u > top)
+            top = u;
+        if (top - u != 1) {
+            /* Not there yet - or past it, and this page brings the
+               eviction */
+            p[next * PAGE_MARK] = tag(next);
+            next++;
+            continue;
+        }
+        far[tried * REGION] = tag(dense + tried);
+        tried++;
+        if (used_frames() + FALL <= u)
+            edges++;
+    }
+
+    print("[swaptest64] reading it back\n");
+    uint64_t bad = 0;
+    for (uint64_t i = 0; i < next; i++)
+        if (p[i * PAGE_MARK] != tag(i))
+            bad++;
+    for (uint64_t r = 0; r < tried; r++)
+        if (far[r * REGION] != tag(dense + r))
+            bad++;
+    if (bad) {
+        report("", "[swaptest64] WRONG: pages with the wrong content ", bad,
+               "\n");
+        return 1;
+    }
+    report("", "[swaptest64] edge: ", edges, "");
+    report("", " of ", tried, " new tables with one frame left, ");
+    report("", "all ", next + tried, " pages came back whole\n");
+    return 0;
+}
+
+static int shrink(uint64_t mib, const char *file)
+{
+    uint64_t pages = mib * 1024u * 1024u / PAGE_MARK;
+    int64_t bytes = (int64_t)((pages + 1) * PAGE_MARK);
+    unsigned char *base = sys_sbrk(bytes);
+    if (!base) {
+        print("[swaptest64] sbrk refused\n");
+        return 1;
+    }
+    unsigned char *p = (unsigned char *)(((uintptr_t)base + PAGE_MARK - 1) &
+                                         ~(uintptr_t)(PAGE_MARK - 1));
+    /* Never zero, so a page that comes back with it is told from a
+       fresh one */
+    for (uint64_t i = 0; i < pages; i++)
+        p[i * PAGE_MARK] = tag(i) | 1;
+    if (!sys_sbrk(-bytes)) {
+        print("[swaptest64] the heap would not shrink\n");
+        return 1;
+    }
+    report("", "[swaptest64] gave back ", mib, " MiB\n");
+
+    struct stat64k st;
+    while (sys_stat(file, &st) != 0)
+        sys_sleep(200);
+
+    if (sys_sbrk(bytes) != base) {
+        print("[swaptest64] the heap grew somewhere else\n");
+        return 1;
+    }
+    uint64_t stale = 0;
+    for (uint64_t i = 0; i < pages; i++)
+        if (p[i * PAGE_MARK] != 0)
+            stale++;
+    if (stale) {
+        report("", "[swaptest64] WRONG: grown again, ", stale,
+               " pages read what was written there before\n");
+        return 1;
+    }
+    report("", "[swaptest64] grown again, all ", pages,
+           " pages read as zeros\n");
+    return 0;
+}
+
 void _start(int argc, char **argv)
 {
     uint64_t mib = 14;
@@ -198,6 +354,10 @@ void _start(int argc, char **argv)
         sys_exit(hold(mib, argv[3]));
     if (argc > 2 && same(argv[2], "fork"))
         sys_exit(forked(mib));
+    if (argc > 2 && same(argv[2], "edge"))
+        sys_exit(edge(mib));
+    if (argc > 3 && same(argv[2], "shrink"))
+        sys_exit(shrink(mib, argv[3]));
 
     uint64_t nbytes = mib * 1024u * 1024u;
     uint64_t pages = nbytes / PAGE_MARK;

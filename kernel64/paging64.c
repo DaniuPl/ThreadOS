@@ -149,6 +149,69 @@ static uint64_t *ensure(uint64_t *table, int idx, uint64_t extra)
     return table_at(table[idx]);
 }
 
+/* Frames for the tables a mapping may need, taken before the tables'
+ * lock (below) and used under it. Taking a frame may evict a program's
+ * page to the disk, and that sleeps: done under the lock, every core
+ * that wanted the tables meanwhile waited with interrupts off, the one
+ * the disk's interrupt comes to among them. So ensure() is for the
+ * start, before there is any lock or anything to evict, and what runs
+ * later takes its tables from here. */
+struct spares {
+    uint32_t frame[3];
+    int count;
+};
+
+/* How many tables the path to 'virt' still lacks: three at most, none
+ * when its 2 MiB has a table (or is one page). Read without the lock,
+ * and that is enough: a live space's tables are only ever added - they
+ * go only with the whole space - so by the time the lock is taken no
+ * more than this can be missing. */
+static int tables_missing(const uint64_t *top, uint64_t virt)
+{
+    uint64_t e = __atomic_load_n(&top[(virt >> 39) & 0x1FF], __ATOMIC_ACQUIRE);
+    if (!(e & PTE_PRESENT))
+        return 3;
+    e = __atomic_load_n(&table_at(e)[(virt >> 30) & 0x1FF], __ATOMIC_ACQUIRE);
+    if (!(e & PTE_PRESENT))
+        return 2;
+    e = __atomic_load_n(&table_at(e)[(virt >> 21) & 0x1FF], __ATOMIC_ACQUIRE);
+    return !(e & PTE_PRESENT);
+}
+
+static int spares_fill(struct spares *s, int need)
+{
+    while (s->count < need) {
+        uint32_t frame = pmm_alloc_frame();
+        if (!frame)
+            return -1;
+        memset((void *)(uintptr_t)frame, 0, PAGE_SIZE);
+        s->frame[s->count++] = frame;
+    }
+    return 0;
+}
+
+/* The ones another core's tables made unnecessary meanwhile */
+static void spares_free(struct spares *s)
+{
+    while (s->count > 0)
+        pmm_free_frame(s->frame[--s->count]);
+}
+
+/* ensure(), the table it makes coming from 'spares' */
+static uint64_t *ensure_from(uint64_t *table, int idx, uint64_t extra,
+                             struct spares *s)
+{
+    if (!(table[idx] & PTE_PRESENT)) {
+        if (!s->count)
+            return (uint64_t *)0;
+        table[idx] = (uint64_t)s->frame[--s->count] | PTE_PRESENT |
+                     PTE_WRITE | extra;
+    } else {
+        table[idx] |= extra;
+    }
+    return table_at(table[idx]);
+}
+
 /* --- The lock on the page tables -------------------------------------
  *
  * A page fault no longer takes the big kernel lock for the causes that
@@ -202,18 +265,24 @@ static int set_entry(uint64_t *top, uint64_t virt, uint64_t entry,
     uint64_t path = entry & PG_USER;
     int rc = -1;
 
+    struct spares s = { { 0, 0, 0 }, 0 };
+    if (spares_fill(&s, tables_missing(top, virt)) < 0) {
+        spares_free(&s);
+        return -1;
+    }
+
     tables_lock();
-    uint64_t *pdpt = ensure(top, (int)((virt >> 39) & 0x1FF), path);
+    uint64_t *pdpt = ensure_from(top, (int)((virt >> 39) & 0x1FF), path, &s);
     if (!pdpt)
         goto out;
-    uint64_t *pd = ensure(pdpt, (int)((virt >> 30) & 0x1FF), path);
+    uint64_t *pd = ensure_from(pdpt, (int)((virt >> 30) & 0x1FF), path, &s);
     if (!pd)
         goto out;
 
     int i2 = (int)((virt >> 21) & 0x1FF);
     if (pd[i2] & PTE_HUGE)
         goto out;               /* an area already described by a 2 MiB page */
-    uint64_t *pt = ensure(pd, i2, path);
+    uint64_t *pt = ensure_from(pd, i2, path, &s);
     if (!pt)
         goto out;
 
@@ -225,6 +294,7 @@ static int set_entry(uint64_t *top, uint64_t virt, uint64_t entry,
     rc = 0;
 out:
     tables_unlock();
+    spares_free(&s);
     return rc;
 }
 
@@ -370,30 +440,43 @@ void paging64_file_clean(uint64_t virt)
 
 /* Removes a page's mapping and returns the frame that lay under it
    (0 = there was nothing). We do not free the intermediate tables:
-   they cost one frame per two megabytes and will soon come in handy. */
+   they cost one frame per two megabytes and will soon come in handy.
+
+   A page lying in the swap file goes too, its slot with it. Passed
+   over as "nothing", it stayed where it was: a heap shrunk over it
+   and grown again gave the program what had been written there
+   instead of zeros, and the slot stayed taken until the program
+   ended (t_swap64, the shrunk heap).
+
+   Under the tables' lock, as every change of an entry made in two
+   steps: the copy-on-write split runs without the big lock, and
+   between this reading an entry and clearing it, a split on another
+   core could find the frame's last owner gone - and take a frame
+   already back in the pool for its own, writable. */
 uint64_t paging64_unmap(uint64_t virt)
 {
-    uint64_t *top = root_now();
-    if (!top)
-        return 0;
-    uint64_t e = top[(virt >> 39) & 0x1FF];
-    if (!(e & PTE_PRESENT))
-        return 0;
-    uint64_t *pdpt = table_at(e);
-    e = pdpt[(virt >> 30) & 0x1FF];
-    if (!(e & PTE_PRESENT))
-        return 0;
-    uint64_t *pd = table_at(e);
-    e = pd[(virt >> 21) & 0x1FF];
-    if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
-        return 0;
-    uint64_t *pt = table_at(e);
-    int i = (int)((virt >> 12) & 0x1FF);
-    if (!(pt[i] & PTE_PRESENT))
-        return 0;
-    uint64_t phys = pt[i] & ADDR_MASK;
-    pt[i] = 0;
-    invalidate(virt);
+    uint64_t phys = 0;
+    int slot = -1;
+    uint32_t gen = 0;
+
+    tables_lock();
+    uint64_t *pte = page_entry(virt);
+    if (pte) {
+        uint64_t e = *pte;
+        if (e & PTE_PRESENT) {
+            phys = e & ADDR_MASK;
+            *pte = 0;
+        } else if (is_swapped(e)) {
+            slot = swapped_slot(e);
+            gen = swapped_gen(e);
+            *pte = 0;
+        }
+    }
+    tables_unlock();
+    if (phys)
+        invalidate(virt);
+    else if (slot >= 0)
+        swap_free_slot(slot, gen);
     return phys;
 }
 
@@ -710,45 +793,59 @@ int paging64_handle_cow(uint64_t virt)
 
     /* One core at a time from here to the end of the split: two of them
        faulting on the same shared page would otherwise both make a copy,
-       and the frame they replaced would lose an owner twice. */
-    tables_lock();
-    uint64_t e = top[(virt >> 39) & 0x1FF];
-    if (!(e & PTE_PRESENT))
-        goto not_ours;
-    e = table_at(e)[(virt >> 30) & 0x1FF];
-    if (!(e & PTE_PRESENT))
-        goto not_ours;
-    e = table_at(e)[(virt >> 21) & 0x1FF];
-    if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
-        goto not_ours;
+       and the frame they replaced would lose an owner twice.
 
-    uint64_t *pt = table_at(e);
-    int i = (int)((virt >> 12) & 0x1FF);
-    if (!(pt[i] & PTE_PRESENT) || !(pt[i] & PG_COW)) {
-        /* Somebody split it a moment ago - which is an answer too: the
-           instruction may be repeated and will go through */
-        int done = (pt[i] & PTE_PRESENT) && (pt[i] & PG_WRITE) &&
-                   !(pt[i] & PG_COW);
+       The copy's frame is taken with the lock let go of: taking one
+       may evict a page to the disk and sleep (see struct spares). The
+       entry is read again once it is in hand - meanwhile the other
+       side may have split the page itself, or ended. */
+    uint32_t fresh = 0;
+    uint64_t *pt, old, flags;
+    int i;
+    for (;;) {
+        tables_lock();
+        uint64_t e = top[(virt >> 39) & 0x1FF];
+        if (!(e & PTE_PRESENT))
+            goto not_ours;
+        e = table_at(e)[(virt >> 30) & 0x1FF];
+        if (!(e & PTE_PRESENT))
+            goto not_ours;
+        e = table_at(e)[(virt >> 21) & 0x1FF];
+        if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
+            goto not_ours;
+
+        pt = table_at(e);
+        i = (int)((virt >> 12) & 0x1FF);
+        if (!(pt[i] & PTE_PRESENT) || !(pt[i] & PG_COW)) {
+            /* Somebody split it a moment ago - which is an answer too:
+               the instruction may be repeated and will go through */
+            int done = (pt[i] & PTE_PRESENT) && (pt[i] & PG_WRITE) &&
+                       !(pt[i] & PG_COW);
+            tables_unlock();
+            if (fresh)
+                pmm_free_frame(fresh);
+            return done;
+        }
+
+        old = pt[i] & ADDR_MASK;
+        flags = (pt[i] & (PG_USER | PG_NX)) | PG_WRITE;
+
+        if (pmm_frame_refs((uint32_t)old) <= 1) {
+            pt[i] = old | PTE_PRESENT | flags;      /* we are alone */
+            tables_unlock();
+            invalidate(virt);
+            if (fresh)
+                pmm_free_frame(fresh);
+            return 1;
+        }
+        if (fresh)
+            break;
         tables_unlock();
-        return done;
-    }
-
-    uint64_t old = pt[i] & ADDR_MASK;
-    uint64_t flags = (pt[i] & (PG_USER | PG_NX)) | PG_WRITE;
-
-    if (pmm_frame_refs((uint32_t)old) <= 1) {
-        pt[i] = old | PTE_PRESENT | flags;      /* we are alone */
-        tables_unlock();
-        invalidate(virt);
-        return 1;
+        fresh = pmm_alloc_user_frame();
+        if (!fresh)
+            return 0;
     }
     cow_splits++;
-
-    uint32_t fresh = pmm_alloc_user_frame();
-    if (!fresh) {
-        tables_unlock();
-        return 0;
-    }
     memcpy(phys_ptr(fresh), phys_ptr(old), PAGE_SIZE);
 
     pt[i] = (uint64_t)fresh | PTE_PRESENT | flags;
@@ -765,6 +862,8 @@ int paging64_handle_cow(uint64_t virt)
 
 not_ours:
     tables_unlock();
+    if (fresh)
+        pmm_free_frame(fresh);
     return 0;
 }
 
@@ -1286,9 +1385,16 @@ int paging64_firmware_map(uint64_t phys, uint64_t len, int exec,
                      (uncached ? 0x018 : 0);       /* PCD | PWT */
 
     for (uint64_t a = start; a < end; a += PAGE_SIZE) {
+        /* Looked for, not made: a missing table means no 2 MiB page
+           either, and map_in() makes the tables it needs */
         tables_lock();
-        uint64_t *pdpt = ensure(pml4, (int)((a >> 39) & 0x1FF), 0);
-        uint64_t *pd = pdpt ? ensure(pdpt, (int)((a >> 30) & 0x1FF), 0) : 0;
+        uint64_t *pd = (uint64_t *)0;
+        uint64_t e = pml4[(a >> 39) & 0x1FF];
+        if (e & PTE_PRESENT) {
+            e = table_at(e)[(a >> 30) & 0x1FF];
+            if (e & PTE_PRESENT)
+                pd = table_at(e);
+        }
         int i2 = (int)((a >> 21) & 0x1FF);
         if (pd && (pd[i2] & PTE_HUGE)) {
             if (exec)
@@ -1297,7 +1403,7 @@ int paging64_firmware_map(uint64_t phys, uint64_t len, int exec,
             continue;
         }
         tables_unlock();
-        if (!pd || map_in(pml4, a, a, flags) < 0)
+        if (map_in(pml4, a, a, flags) < 0)
             return -1;
     }
     tlb_flush_space((uintptr_t)pml4);

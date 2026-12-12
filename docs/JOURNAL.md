@@ -13152,3 +13152,77 @@ works and is checked by `make test`.
       memory is full; and the shell's 'disk' test writes the last
       sector of a disk with no table, which on a disk that is all TFS4
       is a block of the file system.
+- [x] **The last free frame: a fault that needs a page table no longer
+      spins, and a heap given back lets go of its pages in the swap
+      file**
+      (kernel64/paging64.c, kernel64/isr64.c, user64/swaptest64.c,
+      scripts/tests/t_swap64.py)
+      A page whose 2 MiB has never been touched needs two frames when
+      it is: one for itself and one for the table that describes the
+      2 MiB. The page fault served without the big lock took the
+      page's, and then found none for the table - frames are made by
+      evicting a program's page, which only a core holding the big
+      lock may do. The map failed, and the handler read that as
+      "another core got here first": it gave the frame back and let
+      the program repeat the instruction. With exactly one frame free
+      that is for ever - the last frame taken, given back and taken
+      again, the machine at full load and silent. It takes a machine
+      whose memory all lies below 1 GiB, where the kernel keeps no
+      reserve for its tables, and a touch that reaches a new 2 MiB
+      just as memory runs out: the two-disk case of t_swapinstall ran
+      into it on the old kernel in two runs of four, and the previous
+      entry's kernel had it as well. The fast path now tells the two
+      apart - the entry still empty means no table - and leaves the
+      second to the locked path, which evicts.
+      And no frame is taken under the tables' lock any more. Taking one
+      may evict a page and sleep on the disk, and under a spinlock
+      every core that wanted the tables meanwhile waited with
+      interrupts off - the one the disk's interrupt comes to among
+      them. set_entry counts the tables the path to an address lacks
+      (they are only ever added to a live space, so the count read
+      without the lock is the most that can be missing under it) and
+      takes their frames first; the copy-on-write split takes its
+      frame with the lock let go of and reads the entry again once it
+      has one; the firmware's map looks for a 2 MiB page without
+      making tables on the way.
+      A heap given back with sbrk had the same blind spot for the
+      swap file: paging64_unmap passed over a page lying there as
+      nothing at all. Its entry and its slot stayed, so the heap grown
+      again gave the program what it had written there before instead
+      of zeros, and the swap file held the pages until the program
+      ended. They go now, slot and all. paging64_unmap also takes the
+      tables' lock: it read an entry and cleared it in two steps
+      without it, and a copy-on-write split on another core, which
+      runs without the big lock, could come in between, find the
+      frame's last owner gone and take the frame - already back in the
+      pool - as its own, writable.
+      t_swap64 has two more cases. In 'edge' swaptest64 learns where
+      memory ends from the kernel's count of used frames (the most it
+      saw before the count fell three times by a batch), then 16 times
+      touches pages until exactly one frame is left and touches the
+      first page of a 2 MiB nobody has touched; a time counts when it
+      made the kernel evict. In 'shrink' it fills more than memory
+      holds, gives the whole heap back, waits while 'mem' is read, and
+      grows the heap again: every page has to read as zeros.
+      On the previous entry's kernel 'edge' sat for five minutes at
+      full load without a word - gdb found the core in the page fault
+      handler, at the same address every time, under a page directory
+      with no entry - and 'shrink' never got to run. With only the
+      fast path mended 'edge' passed 16 of 16 and 'shrink' failed as it
+      should: 1502 slots left in the swap file and 1498 pages of the
+      regrown heap reading what had been written there. With both,
+      t_swap64 passes 18 of 18: each of the 16 edges needed an
+      eviction, and of the 1504 pages that went out 4 are left, the
+      rest of the program. Fifty groups around it - paging, fork,
+      swap, the installers, the desktop and its libraries - passed
+      1095 checks; of the three that did not, threadboot read the
+      loader's ACPI line half-written (the next entry) and isoinstall
+      had a disc built before the kernel, and passed 25 of 25 once it
+      was rebuilt.
+      Noticed and left as they are: shm_get looks for a free region
+      with interrupts off but takes its frames with the same call,
+      which may evict and sleep - two programs asking for one new key
+      at that moment can each get a region of its own; and msync
+      copies a page out before it clears the page's dirty bit, so what
+      another thread writes in between is not written back unless the
+      page is written to again.

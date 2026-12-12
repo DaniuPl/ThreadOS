@@ -123,12 +123,17 @@ static int demand_page_nolock(uint64_t addr)
             mmap_pages++;
         else
             heap_pages++;
-    } else {
-        /* Another core got here first with its own frame. The page is
-           there, the instruction may be repeated - ours is spare. */
-        pmm_free_frame(frame);
+        return 1;
     }
-    return 1;
+    /* Not mapped. Another core got here first with its own frame - the
+       page is there, the instruction may be repeated, ours is spare.
+       Or the page's 2 MiB has no table yet and no frame was left for
+       one: ours was the last, and only the locked path can evict to
+       make another. Taken for the first, that came back here for ever,
+       the last frame taken and given back each time (t_swap64, the
+       edge). */
+    pmm_free_frame(frame);
+    return !paging64_entry_empty(page);
 }
 
 /* A fresh zeroed page at 'page', writable and with no execute
