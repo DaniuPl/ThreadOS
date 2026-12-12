@@ -13311,3 +13311,38 @@ works and is checked by `make test`.
       passed 842 and 785 checks with none failed but isoinstall's two,
       whose disc was older than its kernel until it was rebuilt; the
       whole suite, 227 groups, passed 4963 checks with none failed.
+
+- [x] **Tasks lists every task, programs first, and scrolls; the
+      kernel's states by their own names**
+      (user/gtasks.c, user/core.c, kernel64/task64.c, kernel/locale.c,
+      scripts/tests/t_gtasks.py)
+      The Tasks window never listed the clock it was asked to end: in
+      the run with the log cut (the previous entry) and now and then
+      without it, t_gtasks found no Clock row. The window read 14 rows
+      from the kernel and stopped. The kernel hands its tasks over one
+      a call, walking its ring from whoever asks, so the first 14 were
+      the window itself and whatever followed it - with ACPICA, the
+      network's threads and the consoles' shells that was all kernel
+      threads, and a program started later was simply not read.
+      Every task is read now. The heading counts them all, the first
+      64 are kept, programs come first and then the kernel's threads,
+      each in the order they started, and the list scrolls: the wheel,
+      the arrow keys, Page Up and Down, Home and End. A thumb in the
+      right margin shows which part of the list is in the window; the
+      test reads the kind column short of it.
+      The state column said "spi" for a sleeping task - a Polish word
+      that had got into the kernel's table - and the window's own
+      names said "waiting" for the kernel's 3, which is a zombie. The
+      names are the kernel's enum task_state now, in the window, in
+      core's ps and in the kernel's own dump; the Polish rendering
+      stays in kernel/locale.c, keyed on "sleeping".
+      t_gtasks now starts more tasks than the window has rows and
+      checks that the wheel carries the list to its end with every
+      task ps names on it at some point, that Home, Down and End move
+      it as they should, and that the wheel the other way brings it
+      back. The test passes 28 of 28; with the scrolling taken out of
+      the window it fails the wheel's check (14 of the 15 tasks seen)
+      and the Down key's. Twenty groups around it -
+      the shells, processes, the kernel's threads, the terminals,
+      Settings and the phone's - passed 469 checks of 469, and the
+      whole suite with it passed (the entry before).

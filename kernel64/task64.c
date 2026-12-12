@@ -2425,7 +2425,8 @@ int task64_stat(int index, struct procstat64 *out)
 
 void task64_dump(void)
 {
-    static const char *state_names[] = { "ready", "running", "spi", "zombie" };
+    static const char *state_names[] = { "ready", "running", "sleeping",
+                                         "zombie" };
     irqflags_t flags = irq_save();
     printk("  ID  STATE   NAME\n");
     struct task64 *t = current;

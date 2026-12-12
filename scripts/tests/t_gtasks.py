@@ -23,6 +23,7 @@ groups in parallel.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,9 @@ CW, CH = 340, 298
 ROW_Y0 = 54
 ROW_H = 16
 COL_PID, COL_NAME, COL_STATE, COL_KIND = 12, 52, 176, 256
+# The last column ends at the margin: past it, at the right edge, the
+# scroll thumb is drawn in the colour the kernel's rows are written in
+KIND_W = CW - COL_KIND - 12
 KILL_W, KILL_Y, KILL_H = 84, 7, 22
 FOOT_H = 20
 DARK = theme("dark")
@@ -78,9 +82,9 @@ def rows(q, scr=None):
         name = field(COL_NAME, COL_STATE - COL_NAME - 4, ink)
         if not name:
             break
-        kind = field(COL_KIND, CW - COL_KIND - 4, ink)
+        kind = field(COL_KIND, KIND_W, ink)
         if kind != "program":
-            kind = field(COL_KIND, CW - COL_KIND - 4, quiet)
+            kind = field(COL_KIND, KIND_W, quiet)
         out.append((field(COL_PID, COL_NAME - COL_PID - 4, quiet), name,
                     field(COL_STATE, COL_KIND - COL_STATE - 4, ink), kind))
     return out
@@ -267,12 +271,16 @@ def main():
 
             # --- the list is live ---------------------------------------
             q.launch_menu("gclock")                # the "Clock" tile
-            time.sleep(4)
             q.mouse_goto(625, 300)
-            time.sleep(2)
-            w, h, at = q.screen_raw()
-            listed = rows(q)
-            names = [r[1] for r in listed]
+            # Read until it is there: on a loaded host the program can
+            # take longer to start than any fixed pause allows
+            end = time.time() + 40
+            while True:
+                time.sleep(1)
+                listed = rows(q)
+                names = [r[1] for r in listed]
+                if any("gclock" in n for n in names) or time.time() > end:
+                    break
             check("a program started after the window opened appears by itself "
                   "(%s)" % ", ".join(names),
                   any("gclock" in n for n in names))
@@ -280,6 +288,78 @@ def main():
             clock_row = [i for i, r in enumerate(listed) if "gclock" in r[1]]
             check("and it is described as a program", clock_row and
                   listed[clock_row[0]][3] == "program")
+            if not clock_row:
+                return summary()
+
+            # --- every task, more than the window holds -----------------
+            # The kernel hands the list over a row a call, starting from
+            # whoever asks; only a window's worth used to be read, and
+            # with the kernel's threads filling it a program started
+            # later was not on it at all. Every task the kernel's 'ps'
+            # names is - those past the window's last row come into
+            # view as the list scrolls, by the wheel and by the keys.
+            def kernel_pids():
+                q.click_desktop()            # the keys to the shell
+                return set(re.findall(r"^\s*(\d+)\s+[a-z]+\s+\S", q.ps(),
+                                      re.M))
+
+            def first_pid():
+                got = rows(q)
+                return got[0][0] if got else None
+
+            def first_becomes(pid, timeout=15):
+                """Until the list's top row is the task 'pid'"""
+                end = time.time() + timeout
+                while first_pid() != pid and time.time() < end:
+                    time.sleep(0.5)
+                return first_pid() == pid
+
+            ps_before = kernel_pids()
+            q.mouse_goto(625, 300)
+            top = rows(q)
+            check("there are more tasks than the window has rows (%d, %d "
+                  "rows)" % (len(ps_before), len(top)),
+                  len(ps_before) > len(top) > 0)
+            q.mouse_goto(*row_xy(3))
+            q.mouse_wheel(-len(ps_before))           # towards the person
+            q.mouse_goto(625, 300)
+            end = time.time() + 15
+            bottom = rows(q)
+            while (not bottom or bottom[0] == top[0]) and time.time() < end:
+                time.sleep(0.5)
+                bottom = rows(q)
+            # A task there through both 'ps' was there while the list
+            # was read
+            stable = ps_before & kernel_pids()
+            seen = {r[0] for r in top + bottom}
+            check("the wheel scrolls the list to its end, and every task "
+                  "'ps' names is on it (%d of %d; missing %s)"
+                  % (len(stable & seen), len(stable),
+                     ", ".join(sorted(stable - seen)) or "none"),
+                  bottom and bottom[0] != top[0] and stable <= seen)
+
+            # The keys, once the window has the focus - a click on its
+            # title, where the window was carried by
+            q.click(360, 60)
+            q.mouse_goto(625, 300)
+            q.sendkey("home")
+            check("Home brings it back to the top",
+                  first_becomes(top[0][0]))
+            q.sendkey("down")
+            check("Down moves it a row", len(top) > 1 and
+                  first_becomes(top[1][0]))
+            q.sendkey("end")
+            check("End takes it to the last rows",
+                  bottom and first_becomes(bottom[0][0]))
+            q.mouse_goto(*row_xy(3))
+            q.mouse_wheel(len(ps_before))            # away: up
+            q.mouse_goto(625, 300)
+            check("and the wheel the other way back to the top",
+                  first_becomes(top[0][0]))
+            listed = rows(q)
+            clock_row = [i for i, r in enumerate(listed) if "gclock" in r[1]]
+            if not clock_row:
+                return summary()
 
             # --- choosing and ending ------------------------------------
             i = clock_row[0]
@@ -306,15 +386,23 @@ def main():
             q.mouse_goto(*end_xy())
             time.sleep(0.5)
             q.mouse_click()
-            time.sleep(3)
             q.mouse_goto(625, 300)
-            time.sleep(1.5)
-            w, h, at = q.screen_raw()
-            names = [r[1] for r in rows(q)]
+            end = time.time() + 30
+            while True:
+                time.sleep(1)
+                names = [r[1] for r in rows(q)]
+                if not any("gclock" in n for n in names) or \
+                        time.time() > end:
+                    break
             check("'End' ends the picked program (%s)"
                   % ", ".join(names),
                   not any("gclock" in n for n in names))
+            # The dock follows the window, a moment after the task
+            end = time.time() + 15
             after = q.dock_windows()
+            while after != before - 1 and time.time() < end:
+                time.sleep(0.5)
+                after = q.dock_windows()
             check("and its window goes from the dock (%d -> %d)"
                   % (before, after), after == before - 1)
 

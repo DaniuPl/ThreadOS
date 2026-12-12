@@ -164,8 +164,10 @@ static int c_pwd(void)
     return 0;
 }
 
+/* The kernel's own states, handed over as they stand (enum task_state
+   in kernel64/task64.c) */
 static const char *const states[] = { "ready", "running", "sleeping",
-                                      "waiting", "zombie" };
+                                      "zombie" };
 
 static int c_ps(void)
 {
@@ -175,7 +177,7 @@ static int c_ps(void)
         col((uint32_t)p.pid, 5);
         col((uint32_t)(p.parent < 0 ? 0 : p.parent), 8);
         say("  ");
-        pad(p.state >= 0 && p.state <= 4 ? states[p.state] : "?", 10);
+        pad(p.state >= 0 && p.state <= 3 ? states[p.state] : "?", 10);
         char n[PS_NAME_MAX + 1];
         int k = 0;
         while (k < PS_NAME_MAX && p.name[k]) {

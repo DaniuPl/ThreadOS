@@ -32,7 +32,7 @@
 #define ROW_Y0 54             /* the first task */
 #define ROW_H 16
 #define FOOT_H 20             /* a line for what was said */
-#define MAXT 14
+#define MAXT 64               /* rows kept; the heading counts them all */
 #define KILL_W 84             /* "End task", kept at the right */
 #define KILL_Y 7
 #define KILL_H 22
@@ -44,7 +44,9 @@
 #define COL_KIND  256
 
 static struct psinfo list[MAXT];
-static int count;
+static int count;             /* rows in the list */
+static int total;             /* tasks the kernel has, past MAXT too */
+static int first;             /* the row at the top of the window */
 static int chosen = -1;       /* the pid picked, not the row: rows move */
 static char note[40];
 static int note_ok;           /* what was said is good news */
@@ -88,25 +90,67 @@ static int num(char *d, int v)
     return n;
 }
 
+/* The kernel's own states, handed over as they stand (enum task_state
+   in kernel64/task64.c) */
 static const char *state_name(int st)
 {
     switch (st) {
     case 0:  return "ready";
     case 1:  return "running";
-    case 2:  return "spi";
-    case 3:  return "waiting";
+    case 2:  return "sleeping";
     default: return "zombie";
     }
 }
 
+/* How many rows the window has room for, above the line for notes */
+static int rows_fit(void)
+{
+    int n = (ch - FOOT_H - ROW_Y0) / ROW_H;
+    return n > 0 ? n : 0;
+}
+
+/* The rows shown stay inside the list as it grows and shrinks */
+static void keep_in_view(void)
+{
+    if (first > count - rows_fit())
+        first = count - rows_fit();
+    if (first < 0)
+        first = 0;
+}
+
+/* Programs first - what a person comes here to end - then the kernel's
+   threads, each in the order they were started */
+static int before(const struct psinfo *a, const struct psinfo *b)
+{
+    if (a->ring3 != b->ring3)
+        return a->ring3 > b->ring3;
+    return a->pid < b->pid;
+}
+
+/* The kernel hands the list over one row a call, starting from whoever
+   asks - in its own order a program started after this window could
+   come anywhere, and a window's worth of rows used to be all that was
+   read: with the kernel's threads alone filling it, that program was
+   never on the list at all. Every task is counted, and the list
+   scrolls. */
 static void refresh(void)
 {
+    struct psinfo spare;
     count = 0;
-    for (int i = 0; i < MAXT; i++) {
-        if (sys_ps(i, &list[count]) != 0)
-            break;
-        count++;
+    total = 0;
+    while (sys_ps(total, count < MAXT ? &list[count] : &spare) == 0) {
+        total++;
+        if (count < MAXT)
+            count++;
     }
+    for (int i = 1; i < count; i++) {
+        struct psinfo t = list[i];
+        int j = i;
+        for (; j > 0 && before(&t, &list[j - 1]); j--)
+            list[j] = list[j - 1];
+        list[j] = t;
+    }
+    keep_in_view();
 }
 
 /* Ends the chosen one. What may be ended is a process - a thing with
@@ -147,7 +191,7 @@ static void draw(int win)
     ud_fill(win, 0, 0, cw, ch, l.bg);
 
     char line[32];
-    int p = num(line, count);
+    int p = num(line, total);
     ecopy(line + p, ulocale_language_polish() ? " procesów" : " tasks",
           (int)sizeof(line) - p);
     ulocale_window_title(win, "Tasks", "Procesy");
@@ -171,10 +215,10 @@ static void draw(int win)
                   l.dim, UD_SANS, 11);
     ud_fill(win, PAD, ROW_Y0 - 2, cw - 2 * PAD, 1, l.line);
 
-    for (int i = 0; i < count; i++) {
-        int y = ROW_Y0 + i * ROW_H;
-        if (y + ROW_H > ch - FOOT_H)
-            break;
+    int fit = rows_fit();
+    for (int r = 0; r < fit && first + r < count; r++) {
+        int i = first + r;
+        int y = ROW_Y0 + r * ROW_H;
         int picked = list[i].pid == chosen;
         if (picked)
             ud_round(win, PAD / 2, y, cw - PAD, ROW_H, 6, l.accent);
@@ -195,6 +239,16 @@ static void draw(int win)
            and only the first of the two is something to end */
         ud_text_l(win, COL_KIND, base, list[i].ring3 ? "program" : "kernel",
                   list[i].ring3 ? ink : quiet, UD_SANS, UD_PX);
+    }
+    /* More than the window holds: a thumb at the right edge says which
+       part of the list this is */
+    if (count > fit && fit > 0) {
+        int track = fit * ROW_H;
+        int len = track * fit / count;
+        if (len < 8)
+            len = 8;
+        ud_round(win, cw - PAD / 2 + 1, ROW_Y0 + (track - len) * first /
+                 (count - fit), 3, len, 1, l.dim);
     }
 
     if (note[0])
@@ -222,6 +276,21 @@ void _start(void)
             if (ev.type == WEV_SIZE) {
                 cw = ev.x;
                 ch = ev.y;
+                keep_in_view();
+            } else if (ev.type == WEV_SCROLL) {
+                first -= ev.val;          /* away from the person: up */
+                keep_in_view();
+            } else if (ev.type == WEV_KEY) {
+                int page = rows_fit() > 1 ? rows_fit() - 1 : 1;
+                switch (ev.val & 0xFF) {
+                case KEY_UP:   first--;        break;
+                case KEY_DOWN: first++;        break;
+                case KEY_PGUP: first -= page;  break;
+                case KEY_PGDN: first += page;  break;
+                case KEY_HOME: first = 0;      break;
+                case KEY_END:  first = count;  break;
+                }
+                keep_in_view();
             } else if (ev.type == WEV_CLICK) {
                 /* The press and the release of the same click arrive
                    too; acting on all three would end the chosen task
@@ -232,8 +301,8 @@ void _start(void)
                     refresh();
                 } else if (ev.y >= ROW_Y0) {
                     int row = (ev.y - ROW_Y0) / ROW_H;
-                    if (row >= 0 && row < count) {
-                        chosen = list[row].pid;
+                    if (row < rows_fit() && first + row < count) {
+                        chosen = list[first + row].pid;
                         note[0] = '\0';
                     }
                 }
