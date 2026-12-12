@@ -67,10 +67,9 @@ def main():
             # --- the machine says what kind of screen it has ------------
             q.click_desktop()
             time.sleep(1)
-            seen = len(q.serial())
-            q.type_line("screen")
-            time.sleep(2)
-            said = q.serial()[seen:]
+            # Polled to the end of the line after the mode's: on a busy
+            # host no fixed wait is sure to be long enough
+            said = q.command("screen", "last frame:", timeout=20, line=True)
             check("the screen says the mode is in colour ('%s')"
                   % said.replace("\n", " ")[:70],
                   "true colour" in said and "%dx%d" % q.size() in said)
@@ -80,10 +79,7 @@ def main():
             # second whether anything moved or not. What must NOT happen
             # thirty times a second is a megabyte crossing the bus.
             time.sleep(3)
-            seen = len(q.serial())
-            q.type_line("screen")
-            time.sleep(2)
-            said = q.serial()[seen:]
+            said = q.command("screen", "last frame:", timeout=20, line=True)
             m = re.search(r"last frame:      (\d+) rows", said)
             check("the compositor writes to the card only what changed "
                   "('%s')" % (m.group(0) if m else said[-60:]),
@@ -117,7 +113,8 @@ def main():
             q.click_desktop()             # the keys back to the shell
             time.sleep(1)
             got = q.command("run httpget 10.0.2.2 %d /gradient.jpg foto.jpg"
-                            % http_port, "has ended", timeout=30)
+                            % http_port, "has ended", timeout=30,
+                            line=True)
             check("the machine fetches a picture off the network",
                   "HTTP 200" in got and "has ended (code 0)" in got)
 

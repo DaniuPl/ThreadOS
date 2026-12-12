@@ -62,7 +62,7 @@ def main():
             # with a syscall instruction.
             q23.wait_serial("System calls through the syscall instruction",
                             timeout=20)
-            r3 = q23.wait_serial("A program in ring 3:", timeout=25)
+            r3 = q23.wait_serial_line("A program in ring 3:", timeout=25)
             m = re.search(r"A program in ring 3: (.+?), cs=(\w+), "
                           r"ring (\d)", r3)
             check("the program entered the kernel with the syscall instruction",
@@ -73,10 +73,10 @@ def main():
 
             # A program from a FILE: the kernel did not see it at
             # build time - it learns everything from the ELF header
-            ini = q23.wait_serial("initrd:", timeout=25)
+            ini = q23.wait_serial_line("initrd:", timeout=25)
             check("the 64-bit kernel reads the initrd from the loader",
                   re.search(r"initrd: \d+ file", ini) is not None)
-            ld = q23.wait_serial("from initrd:", timeout=25)
+            ld = q23.wait_serial_line("from initrd:", timeout=25)
             m = re.search(r"Program 'hello64' from initrd: (\d+) B, "
                           r"entry ([0-9a-f]+)", ld)
             check("the ELF64 from the initrd was loaded"
@@ -97,7 +97,7 @@ def main():
             check("the program's sleep lasts as long as it should"
                   + (f" ({m.group(1)} ticks)" if m else ""),
                   m is not None and 13 <= int(m.group(1)) <= 25)
-            fin = q23.wait_serial("ELF64 from the initrd:", timeout=25)
+            fin = q23.wait_serial_line("ELF64 from the initrd:", timeout=25)
             m = re.search(r"ring (\d), exit code (\d+)", fin)
             check("the program from the file ran in ring 3",
                   m is not None and m.group(1) == "3")
@@ -108,7 +108,7 @@ def main():
             # Memory protection as seen from the program. The NX
             # bit had only been set so far - here a program really
             # tries to execute its data and dies.
-            nx = q23.wait_serial("Execute-disable:", timeout=30)
+            nx = q23.wait_serial_line("Execute-disable:", timeout=30)
             check("the program tries to execute its own data",
                   "[nx64] and trying to execute it" in nx)
             check("the processor refuses to execute data (the NX bit)",
@@ -130,7 +130,7 @@ def main():
             # The other road to kernel memory: ask the kernel
             # itself for it. It has to refuse, because it checks the
             # pointer.
-            wild = q23.wait_serial("Kernel memory:", timeout=30)
+            wild = q23.wait_serial_line("Kernel memory:", timeout=30)
             check("the kernel refuses a pointer from outside the program",
                   "does not belong to the program" in wild
                   and "[wild64] the kernel refused" in wild)
@@ -148,7 +148,7 @@ def main():
                   "[wild64] ERROR" not in wild)
 
             # And what this whole handling exists for
-            surv = q23.wait_serial("The system survived", timeout=30)
+            surv = q23.wait_serial_line("The system survived", timeout=30)
             m = re.search(r"counter (\d+) -> (\d+)", surv)
             check("the system runs on after both programs die"
                   + (f" (counter {m.group(1)} -> {m.group(2)})"
@@ -159,7 +159,7 @@ def main():
             # Two processes at once, each in its own space. The
             # same file, the same virtual address, separate memory -
             # and that is exactly what has to be visible.
-            sep = q23.wait_serial("The processes' memory", timeout=40)
+            sep = q23.wait_serial_line("The processes' memory", timeout=40)
             addrs = re.findall(r"process (\d): address ([0-9a-f]+), "
                                r"I wrote (\d+)", sep)
             check(f"two processes started at once ({len(addrs)})",
@@ -190,7 +190,7 @@ def main():
 
             # fork: the second process comes no longer from the
             # kernel's decision but from the program's own
-            fk = q23.wait_serial("The fork's memory", timeout=45)
+            fk = q23.wait_serial_line("The fork's memory", timeout=45)
             m = re.search(r"parent: the fork gave the child number (\d+)", fk)
             check("the parent gets the child's number out of the fork"
                   + (f" ({m.group(1)})" if m else ""),
@@ -216,7 +216,7 @@ def main():
 
             # fork + exec + wait: the classic three that are
             # enough for every shell in the world
-            sp = q23.wait_serial("fork + exec + wait:", timeout=60)
+            sp = q23.wait_serial_line("fork + exec + wait:", timeout=60)
             check("a process starts ANOTHER program through exec",
                   "copying myself and running 'hello64' in the child"
                   in sp
@@ -245,8 +245,8 @@ def main():
             # them plus the tables. With shared pages only the tables
             # are left, and only what somebody really wrote gets
             # copied.
-            cow = q23.wait_serial("Copy on write",
-                                  timeout=30)
+            cow = q23.wait_serial_line("Copy on write",
+                                       timeout=30)
             m = re.search(r"the fork took (\d+) frames, "
                           r"(\d+) pages were split", cow)
             check("the fork does not copy the program's memory"

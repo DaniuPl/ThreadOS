@@ -95,7 +95,8 @@ def main():
             sign_in(q)
             write_list(q, wanted)
 
-            shown = q.command("cat /desktop.icons", "gsettings", timeout=30)
+            shown = q.command("cat /desktop.icons", "gsettings", timeout=30,
+                              line=True)
             for app, label, art in wanted:
                 check("the file has a line for '%s'" % app,
                       "%s %s %d" % (app, label, art) in shown)
@@ -153,8 +154,10 @@ def main():
             sign_in(q2)
             # A file with nothing in it but a comment: the lines that
             # do not parse are passed over, and what is left is nothing
+            # Its answer, to the end of the line: signed in as admin, the
+            # prompt after it is 'thread64#' and never 'thread64>'
             out = q2.command("write /desktop.icons #only-a-comment",
-                             "thread64>", timeout=30)
+                             "write: ", timeout=30, line=True)
             check("the list is written over (%s)" % out.strip()[-40:],
                   "written" in out)
             q2.type_line("desktop")

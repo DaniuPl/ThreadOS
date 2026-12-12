@@ -127,7 +127,7 @@ def race(work):
     try:
         check("the blank disk becomes TFS4 at the start",
               "an empty disk formatted" in q.serial())
-        out = q.command("runw fspar race", "race done", timeout=300)
+        out = q.command("runw fspar race", "race done", timeout=300, line=True)
         for tag in "ab":
             m = re.search(r"\[fspar\] %s: read back (\S+)[^,]*, names (\S+ ?\S*),"
                           r" cores (\d+)" % tag, out)

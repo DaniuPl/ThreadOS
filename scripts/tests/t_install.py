@@ -135,7 +135,7 @@ def main():
             out = q.wait_serial("threadboot: ThreadOS", timeout=60)
             check("the machine boots off the stick through our loader",
                   "threadboot" in out)
-            head = q.wait_serial("loader:", timeout=30)
+            head = q.wait_serial_line("loader:", timeout=30)
             check("the loader hands over the kernel and ITSELF as modules - without that "
                   "there is nothing to install from",
                   f"loader: {len(want_loader)} B" in head)
@@ -154,12 +154,12 @@ def main():
                   and "EFI partition: number 1" in out)
             check("and it promises what it will not touch",
                   "I do NOT touch: the partition table" in out)
-            out = q.command("no", "install:", timeout=20)
+            out = q.command("no", "install:", timeout=20, line=True)
             check("without the word YES it writes nothing",
                   "nothing was written" in out)
 
             out = q.command("install text", "Type YES", timeout=30)
-            out = q.command("YES", "Done", timeout=90)
+            out = q.command("YES", "Done", timeout=90, line=True)
             check("after YES it writes all three files",
                   "/EFI/ThreadOS/BOOTX64.EFI - done" in out
                   and "/EFI/ThreadOS/threados64.bin - done" in out
@@ -224,7 +224,7 @@ def main():
                   "IS TAKEN ALREADY" in out)
             check("and it says up front that a firmware entry will be needed",
                   "boot menu" in out)
-            out = q3.command("YES", "Done", timeout=90)
+            out = q3.command("YES", "Done", timeout=90, line=True)
             check("it writes its files all the same",
                   "/EFI/ThreadOS/threados64.bin - done" in out)
             check("but it does not talk about writing over somebody else's file",

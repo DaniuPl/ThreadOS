@@ -80,10 +80,11 @@ def fetch_both(work, tag, initrd, port):
         q.wait_serial(PROMPT, timeout=90)
         q.wait_serial("[net] DHCP", timeout=60)
         q.command("dns 10.0.2.2", "DNS server set")
+        # Each to the end of its line: curl's exit code ends it
         hg = q.command(f"run httpget https://threados.test {port} /",
-                       "[httpget] done, exit code", timeout=120)
+                       "[httpget] done, exit code", timeout=120, line=True)
         cu = q.command(f"run curl -s https://threados.test:{port}/",
-                       "[curl] done, exit code", timeout=120)
+                       "[curl] done, exit code", timeout=120, line=True)
     finally:
         q.close()
     m = re.search(r"\[curl\] done, exit code (-?\d+)", cu)

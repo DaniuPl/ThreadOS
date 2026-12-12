@@ -60,12 +60,12 @@ def main():
                 q.wait_serial("TFS ready", timeout=30)
 
                 make_it = q.command("run mkmap64 written.txt 12", "exit code",
-                                   timeout=60)
+                                   timeout=60, line=True)
                 check("a file with the pattern was created on the disk",
                       "[mkmap64] wrote 12288 B of the pattern" in make_it)
 
                 write_it = q.command("run mmapzap64 written.txt write",
-                                   "exit code", timeout=90)
+                                   "exit code", timeout=90, line=True)
                 check("the whole file can be read through the mapping "
                       "for writing",
                       "the old pattern was read, bytes 12288" in write_it)
@@ -77,28 +77,28 @@ def main():
                       "writing through memory is done" in write_it and "WRONG" not in write_it)
 
                 probe = q.command("run mmapzap64 written.txt check",
-                                  "exit code", timeout=90)
+                                  "exit code", timeout=90, line=True)
                 check("an ordinary read sees what the memory wrote",
                       "an ordinary read sees what" in probe and "WRONG" not in probe)
 
                 # Without an explicit msync - the kernel flushes it at
                 # the end of the process
                 q.command("run mkmap64 nosync.txt 12", "exit code",
-                            timeout=60)
+                            timeout=60, line=True)
                 without = q.command("run mmapzap64 nosync.txt nosync",
-                                  "exit code", timeout=60)
+                                  "exit code", timeout=60, line=True)
                 check("a program may end without asking for a flush",
                       "ending with no msync" in without)
                 probe2 = q.command("run mmapzap64 nosync.txt check2",
-                                   "exit code", timeout=60)
+                                   "exit code", timeout=60, line=True)
                 check("the kernel sends dirty pages back as the process ends",
                       "reached the disk as the process ended" in probe2)
 
                 # After a fork the mapping is shared, not copied
                 q.command("run mkmap64 shared.txt 12", "exit code",
-                            timeout=60)
+                            timeout=60, line=True)
                 visible = q.command("run mmapzap64 shared.txt shared",
-                                    "exit code", timeout=60)
+                                    "exit code", timeout=60, line=True)
                 check("the parent sees the child's write - the mapping is shared",
                       "the mapping is shared" in visible and "WRONG" not in visible)
             finally:
@@ -110,19 +110,19 @@ def main():
             q2 = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog2, disk=disk,
                       sata=True, qemu="qemu-system-x86_64")
             try:
-                boot = q2.wait_serial("+ TFS", timeout=90)
+                boot = q2.wait_serial_line("+ TFS", timeout=90)
                 check("a second boot on the same disk (with no formatting)",
                       "+ TFS ready" in boot and "formatted" not in boot)
                 q2.wait_serial("thread64>", timeout=40)
 
                 after = q2.command("run mmapzap64 written.txt check",
-                                   "exit code", timeout=90)
+                                   "exit code", timeout=90, line=True)
                 check("the writes through memory survived the machine "
                       "restarting",
                       "an ordinary read sees what" in after
                       and "WRONG" not in after)
                 po2 = q2.command("run mmapzap64 nosync.txt check2",
-                                 "exit code", timeout=60)
+                                 "exit code", timeout=60, line=True)
                 check("the bytes sent back as the process ended survived "
                       "the restart too",
                       "reached the disk as the process ended" in po2)

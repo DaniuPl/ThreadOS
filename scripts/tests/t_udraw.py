@@ -163,9 +163,12 @@ def check_framework(q, tag, cx, cy, log):
     check("%sthe active underline follows the selected tab" % tag,
           near(at(cx + 148, cy + 84), accent, 4))
 
+    # udtest said "tab 0" when it started: only a line after the key
+    # says the key moved the selection back
+    seen = len(q.serial())
     q.sendkey("left")
     check("%sarrow keys navigate tabs" % tag,
-          wait_serial(q, "udtest: tab 0"))
+          "udtest: tab 0" in q.wait_after(seen, "udtest: tab 0", timeout=5))
 
 
 def main():
@@ -182,6 +185,9 @@ def main():
             # is wanted again below while udtest keeps its window open
             q.type_line("runw udtest")
             time.sleep(4)
+            # Everything udtest says as it starts is read from one look at
+            # the log below: its 'look' line is the last, after the drawing
+            q.wait_serial_line("udtest: look", timeout=60)
             q.mouse_goto(600, 300)
             time.sleep(1.5)
 
@@ -241,6 +247,8 @@ def main():
             q.mouse_home()
             q.type_line("run udtest")
             time.sleep(4)
+            # (its 'look' line last, as above)
+            q.wait_serial_line("udtest: look", timeout=60)
             q.mouse_goto(700, 400)
             time.sleep(1.5)
             cx, cy = 94 + 1, 54 + CONTENT_DY

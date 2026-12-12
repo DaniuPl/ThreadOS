@@ -129,7 +129,7 @@ def main():
             # account's home; the account is the administrator, to whom
             # the root is open.
             q.type_line("cd /")
-            made = [q.command(cmd, said, timeout=20)
+            made = [q.command(cmd, said, timeout=20, line=True)
                     for cmd, said in (("write report.txt " + TEXT, "written"),
                                       ("mkdir documents", "created"),
                                       ("mkdir documents/inner", "created"),
@@ -267,12 +267,14 @@ def main():
             q.mouse_goto(*AWAY)
             q.mouse_click()                    # the desktop takes the keys
             time.sleep(1)
-            after = (q.command("cat archive/report.txt", TEXT, timeout=15) +
-                     q.command("fls", "archive", timeout=15))
+            # Each answer by itself: the echo of the 'cat' line names
+            # the folder, whatever 'fls' lists
+            read_back = q.command("cat archive/report.txt", TEXT, timeout=15)
+            listing = q.command("fls", "archive", timeout=15)
             check("the kernel's shell reads the copy in the new folder",
-                  TEXT in after)
+                  TEXT in read_back)
             check("and lists the folder made in the window",
-                  "archive" in after)
+                  "archive" in listing)
         finally:
             q.close()
     finally:

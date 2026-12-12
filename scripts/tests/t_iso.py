@@ -46,20 +46,22 @@ def main():
                 slog = tempfile.mktemp(suffix=".log")
                 q21 = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog)
                 try:
-                    boot = q21.wait_serial("Multiboot OK", timeout=40)
+                    boot = q21.wait_serial_line("Multiboot OK", timeout=40)
                     check("the kernel loaded by GRUB speaks Multiboot 2",
                           "Multiboot OK (Multiboot 2)" in boot)
                     check("the memory map from the Multiboot 2 tag",
                           re.search(r"Physical memory: \d+ KiB RAM",
-                                    q21.wait_serial("Physical memory",
-                                                    timeout=20)) is not None)
+                                    q21.wait_serial_line("Physical memory",
+                                                         timeout=20))
+                          is not None)
                     check("the initrd arrived as a Multiboot 2 module",
                           re.search(r"initrd: \d+ file\(s\) from the loader",
-                                    q21.wait_serial("initrd:", timeout=20))
+                                    q21.wait_serial_line("initrd:",
+                                                         timeout=20))
                           is not None)
                     check("the pointer to the ACPI tables handed over by GRUB",
-                          "ACPI: tables from" in q21.wait_serial("ACPI:",
-                                                                timeout=20))
+                          "ACPI: tables from" in
+                          q21.wait_serial_line("ACPI:", timeout=20))
                     q21.wait_serial("thread64>", timeout=30)
                     check("the system from the disc answers commands",
                           re.search(r"Uptime: \d+ s \(\d+ ticks",
@@ -133,7 +135,8 @@ def main():
                         # compositor's business, and on a loaded host it
                         # is later than here. We look until the text is
                         # covered, rather than assuming three seconds.
-                        said = q22.command("mem", "Memory:", timeout=20)
+                        said = q22.command("mem", "Memory:", timeout=20,
+                                           line=True)
                         check("the shell behind the desktop printed something "
                               "while it ran", "KiB RAM" in said)
                         after = 0

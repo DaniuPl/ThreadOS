@@ -121,9 +121,12 @@ def editor(q):
     q.click_desktop()
     seen = len(q.serial())
     q.type_line("cat pl.txt")
-    time.sleep(3)
     # (the port's log is read as bytes; the letters are UTF-8 in it)
-    out = q.serial()[seen:].encode("latin1").decode("utf-8", "replace")
+    caps = "ĄĆĘŁŃÓŚŹŻ".encode("utf-8").decode("latin1")
+    # Until the second line has come - 'cat' prints the pangram before
+    # it - rather than a fixed wait, which a busy host can outlast
+    out = q.wait_after(seen, caps, 20)
+    out = out.encode("latin1").decode("utf-8", "replace")
     check("the file saved holds the letters as UTF-8 ('cat' prints them)",
           pangram in out and "ĄĆĘŁŃÓŚŹŻ" in out)
 

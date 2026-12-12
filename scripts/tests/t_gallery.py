@@ -122,7 +122,7 @@ def main():
             for name in files:
                 out = q.command("run httpget 10.0.2.2 %d /%s %s/Gallery/%s"
                                 % (port, name, home, name), "has ended",
-                                timeout=30)
+                                timeout=30, line=True)
                 fetched += "has ended (code 0)" in out
             check("all %d files fetched into the Gallery folder (%d)"
                   % (len(files), fetched), fetched == len(files))

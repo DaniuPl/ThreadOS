@@ -130,7 +130,8 @@ class App:
     def home(self):
         seen = len(self.q.serial())
         self.q.touch([(180, 632), (180, 560), (180, 470)])
-        self.q.wait_serial("[mobile] home", timeout=20)
+        # Since this swipe: every home before it said the same
+        self.q.wait_after(seen, "[mobile] home", 20)
         return seen
 
     def bars(self, scr=None):
@@ -213,8 +214,9 @@ def calculator(app):
         seen = len(q.serial())
         for k in keys:
             q.tap(*calc_key(k))
-        q.wait_serial("[calc] ", timeout=20)
-        line = q.serial()[seen:].encode("latin1").decode("utf-8", "replace")
+        # This sum's line, whole: the sums before it left theirs
+        line = q.wait_after(seen, "[calc] ", 20, line=True)
+        line = line.encode("latin1").decode("utf-8", "replace")
         got = re.search(r"\[calc\] (.*?)\r?\n", line)
         want = f"{x} {op} {y} = {decimal_answer(x, op, y)}"
         if not got or got.group(1) != want:
@@ -279,8 +281,10 @@ def notes(app):
     check(f"backspace takes a character at a time, a Polish one whole "
           f"({first!r})", first == "Hello world żó")
     app.home()
+    seen = len(q.serial())
     q.tap(*[c + m("MOB_DOCK_TILE") // 2 for c in dock_xy(0, 4)])
-    app.said("[mobile] Notes (dock)")
+    # Since this tap: main() opened Notes from the dock before
+    q.wait_after(seen, "[mobile] Notes (dock)", 20)
     first = app.read(a("NOTES_TEXT_X"), LW, a("NOTES_TEXT_Y"), a("NOTES_PX"))
     check(f"and the note is still there after home and back ({first!r})",
           first == "Hello world żó")
@@ -499,15 +503,9 @@ def cc_box(name, lw=LW, lh=LH):
 
 
 def said_after(q, seen, text, timeout=20):
-    """The serial port's text since 'seen', once 'text' is in it (or as
-    it is when the time is up)"""
-    end = time.time() + timeout
-    while time.time() < end:
-        out = q.serial()[seen:]
-        if text in out:
-            return out
-        time.sleep(0.3)
-    return q.serial()[seen:]
+    """The serial port's text since 'seen', once 'text' is in it and the
+    line it is on has ended (or as it is when the time is up)"""
+    return q.wait_after(seen, text, timeout, line=True)
 
 
 def cc_xy(name, lw=LW, lh=LH):
@@ -557,6 +555,12 @@ def shade(app):
     seen2 = len(q.serial())
     q.touch([(x + w // 2, low_y - i * (h - 20) // 6) for i in range(7)])
     full = said_after(q, seen2, "[mobile] brightness 100%")
+    # The finger says 100% while it still moves: what its lifting did -
+    # the slider set again, or the shade closed - is said after the
+    # "[touch] up" that follows this drag's "[touch] down"
+    down = seen2 + full.find("[touch] down")
+    lift = down + said_after(q, down, "[touch] up").find("[touch] up")
+    said_after(q, lift, ["[mobile] brightness", "shade (closed)"])
     check(f"the brightness slider follows the finger, down to {low}% and "
           f"up to 100%, the shade still open",
           f"[mobile] brightness {low}%" in out and
@@ -584,13 +588,15 @@ def shade(app):
 
     seen = len(q.serial())
     q.tap(*[c + m("MOB_DOCK_TILE") // 2 for c in dock_xy(3, 4)])
-    q.wait_serial("[notify] Test: Hello from a program", timeout=60)
+    q.wait_after(seen, "[notify] Test: Hello from a program", 60)
     by = m("MOB_BANNER_Y")
     quiet = app.read(26, LW, by + 26, 15, face="bold")
     check(f"with do not disturb a program's notification makes no banner "
           f"({quiet!r})", quiet != "Test")
+    seen = len(q.serial())
     q.touch([(180, 8), (180, 150), (180, 300)])
-    app.said("[mobile] shade (opened)")
+    # Since this pull: the shade was opened once already
+    q.wait_after(seen, "[mobile] shade (opened)", 20)
     head, cx, cy = notes_area()
     step = m("MOB_SHADE_CARD_STEP")
     scr = app.screen()
@@ -605,8 +611,10 @@ def shade(app):
     app.said("[mobile] do not disturb off")
     q.touch([(180, 500), (180, 350), (180, 200)])
     app.said("[mobile] shade (closed)")
+    seen = len(q.serial())
     q.tap(*[c + m("MOB_DOCK_TILE") // 2 for c in dock_xy(3, 4)])
-    q.wait_serial("[notify] Test", timeout=60)
+    # This notification: the one before it had the same title
+    q.wait_after(seen, "[notify] Test", 60)
     banner = ""
     end = time.time() + 4
     while banner != "Test" and time.time() < end:
@@ -666,8 +674,11 @@ def navigation(app):
           f"{pill_after}), the home button's ring there ({ring})",
           pill_before != pill_after and ring != pill_after)
     ny = (nav_y + LH) // 2
+    # This tap's own lines: the page's name was said when Settings
+    # first opened, and before it is said again the back button's is
+    seen = len(q.serial())
     q.tap(LW // 4, ny)
-    out = app.said("[settings] Settings")
+    out = said_after(q, seen, "[settings] Settings")
     q.tap(LW * 3 // 4, ny)
     app.said("[mobile] recent apps (the recent apps button)")
     first = app.read(80, LW, m("MOB_RECENT_Y") + 39, 17, face="bold")
@@ -953,7 +964,8 @@ def pin_lock(app):
     seen = len(q.serial())
     press("482915")
     press("482915")
-    out = said_after(q, seen, "[settings] PIN set")
+    # The later of the two lines: Settings is said after "PIN set"
+    out = said_after(q, seen, "[mobile] Settings (the PIN chosen)")
     check("the same six twice: the PIN is set, back in Settings",
           "[settings] PIN set" in out and
           "[mobile] Settings (the PIN chosen)" in out)
@@ -1132,8 +1144,10 @@ def glass(app):
           f"the top edge ({top})",
           tl[0] >= tr[0] + 40 and tl[0] >= top[0] + 40)
     # The shade over glass: what is under it blurred
+    seen = len(q.serial())
     q.touch([(180, 8), (180, 150), (180, 300)])
-    app.said("[mobile] shade (opened)")
+    # Since this pull: shade() opened it before
+    q.wait_after(seen, "[mobile] shade (opened)", 20)
     w, h, at = app.screen()
     px, py = 6 * K, 520 * K                 # beside the controls and cards
     got = at(px, py)
@@ -1216,7 +1230,7 @@ def display_size(app):
     q.LOGICAL = (480, 853)
     seen = len(q.serial())
     q.touch([(240, 845), (240, 700), (240, 560)])
-    q.wait_serial("[mobile] home", timeout=20)
+    q.wait_after(seen, "[mobile] home", 20)
     w, h, at = app.screen()
     gx, gy, tile = m("MOB_GRID_X"), m("MOB_GRID_Y"), m("MOB_TILE")
     k = 1.5
@@ -1226,7 +1240,7 @@ def display_size(app):
           f"colour {want})", first == want)
     x, y = dock_xy(1, 4, 480, 853)
     q.tap(x + m("MOB_DOCK_TILE") // 2, y + m("MOB_DOCK_TILE") // 2)
-    out = q.wait_serial("[mobile] Calculator", timeout=20)[seen:]
+    out = q.wait_after(seen, "[mobile] Calculator", 20, line=True)
     check("a tap at the new size's place of the dock's Calculator opens it",
           "[mobile] Calculator (dock)" in out)
 

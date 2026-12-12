@@ -86,7 +86,7 @@ def main():
     try:
         q.wait_serial(PROMPT, timeout=90)
         out = q.command("run /argtest", "[/argtest] done, exit code",
-                        timeout=120)
+                        timeout=120, line=True)
         out = out.replace("\r", "")
 
         m = re.search(r"argecho: argc=(\d+) bytes=(\d+) fnv=([0-9a-f]{8})", out)
@@ -114,7 +114,7 @@ def main():
 
         words = " ".join("w%d" % i for i in range(1, 26))
         out = q.command("run /argtest count " + words,
-                        "[/argtest] done, exit code", timeout=60)
+                        "[/argtest] done, exit code", timeout=60, line=True)
         m = re.search(r"argtest: argc=(\d+) last=(\S+)", out)
         check("the shell hands a program 27 words, past the sixteen it "
               f"used to ({m.group(0) if m else 'nothing'})",

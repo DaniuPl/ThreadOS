@@ -229,13 +229,9 @@ def run(q):
         return None
 
     def wait_after(seen, text, timeout=20):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = q.serial()[seen:]
-            if text in out:
-                return out
-            time.sleep(0.2)
-        return q.serial()[seen:]
+        # To the end of the line: what a program says about a
+        # step - figures, names - follows the words waited for
+        return q.wait_after(seen, text, timeout, line=True)
 
     q.type_line("cd /home/admin")
     time.sleep(0.5)
@@ -416,7 +412,8 @@ def run(q):
     btn_y = py + ph - pin - d("WV_POP_BTN_H")
     btn_w = (pw - 2 * pin - 10) // 2
     q.click(ox + px + pin + btn_w // 2, oy + btn_y + d("WV_POP_BTN_H") // 2)
-    out = wait_after(seen, "[calendar] deleted")
+    # The save, said after the deletion
+    out = wait_after(seen, "[calendar] saved")
     gone = poll(lambda: block_at(3, 17 * 60), lambda s: s != "Tea with Ania")
     check(f"Delete takes Tea with Ania away ({gone!r})",
           "[calendar] deleted Tea with Ania" in out and

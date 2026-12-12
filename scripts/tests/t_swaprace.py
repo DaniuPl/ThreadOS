@@ -98,7 +98,7 @@ def main():
                  disk=disk, sata=True, ram_mib=RAM_MIB, cpus=THREADS,
                  qemu="qemu-system-x86_64")
         try:
-            start = q.wait_serial("Page swapping:", timeout=90)
+            start = q.wait_serial_line("Page swapping:", timeout=90)
             check("the swap file was created on the disk",
                   re.search(r"Page swapping: \d+ KiB on the disk", start)
                   is not None)
@@ -112,12 +112,10 @@ def main():
 
             seen = len(q.serial())
             q.type_line(f"run swaprace {request} {THREADS} {ROUNDS}")
-            deadline = time.time() + 900
-            while time.time() < deadline:
-                if "[swaprace] done, exit code" in q.serial()[seen:]:
-                    break
-                time.sleep(1)
-            out = q.serial()[seen:].replace("\r", "")
+            # To the end of the shell's line: the exit code is on it
+            out = q.wait_after(seen, "[swaprace] done, exit code", 900,
+                               line=True)
+            out = out.replace("\r", "")
             print(out)
             m = re.search(r"\[swaprace\] done, exit code (-?\d+)", out)
             code = int(m.group(1)) if m else None
@@ -163,12 +161,10 @@ def main():
             # another process makes the memory run short
             seen = len(q.serial())
             q.type_line(f"run swaprace hot {request}")
-            deadline = time.time() + 900
-            while time.time() < deadline:
-                if "[swaprace] done, exit code" in q.serial()[seen:]:
-                    break
-                time.sleep(1)
-            out = q.serial()[seen:].replace("\r", "")
+            # To the end of the shell's line: the exit code is on it
+            out = q.wait_after(seen, "[swaprace] done, exit code", 900,
+                               line=True)
+            out = out.replace("\r", "")
             print(out)
             m = re.search(r"\[swaprace\] done, exit code (-?\d+)", out)
             code = int(m.group(1)) if m else None
@@ -199,11 +195,17 @@ def main():
                   and after[1] - stats[1] > 2000
                   and after[2] - stats[2] > 2000 and after[0] == 0)
 
+            # The words come back at once in the echo of the keys
+            # typed: twice, then - the shell's answer to the line has
+            # them too
             seen = len(q.serial())
             q.type_line("echo still here")
-            time.sleep(2)
+            end = time.time() + 20
+            while q.serial()[seen:].count("still here") < 2 and \
+                    time.time() < end:
+                time.sleep(0.3)
             check("the system goes on afterwards",
-                  "still here" in q.serial()[seen:].split("echo", 1)[-1])
+                  q.serial()[seen:].count("still here") >= 2)
         finally:
             q.close()
     finally:

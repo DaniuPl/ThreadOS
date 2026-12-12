@@ -70,15 +70,10 @@ def node(path):
 
 
 def wait_after(q, seen, text, timeout):
-    """What arrived on the port after 'seen', once it holds the text -
-    the same program's earlier end is further back in the log"""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        out = q.serial()[seen:]
-        if text in out:
-            break
-        time.sleep(0.5)
-    return q.serial()[seen:]
+    """What arrived on the port after 'seen', once it holds the text and
+    its line has ended - the same program's earlier end is further back
+    in the log, and the exit code is the last thing on the line"""
+    return q.wait_after(seen, text, timeout, line=True)
 
 
 def fetch(q, port, name):
@@ -180,8 +175,9 @@ def javascript(q, port):
     check(f"exit(4) is the program's exit code (got {code})", code == 4)
     seen = len(q.serial())
     q.type_line("cat pl.txt")
-    time.sleep(3)
-    raw = q.serial()[seen:].encode("latin1").decode("utf-8", "replace")
+    # Its second line is the last thing cat prints
+    raw = q.wait_after(seen, "line two", 30)
+    raw = raw.encode("latin1").decode("utf-8", "replace")
     check("the kernel's own 'cat' shows the file the script wrote",
           "Zażółć gęślą jaźń" in raw and "line two" in raw)
 
@@ -216,17 +212,27 @@ def console(q):
             q.type_line("'.toUpperCase()")
         else:
             q.type_line(line)
-        time.sleep(1.5)
-        out = q.serial()[mark:].encode("latin1").decode("utf-8", "replace")
-        answers.append((line, want, want in out.replace("\r", "").split("\n")))
+        # Until the answer is a line of its own, ended: a fixed wait
+        # is too short for a loaded host
+        deadline = time.time() + 20
+        while True:
+            out = q.serial()[mark:].encode("latin1")
+            out = out.decode("utf-8", "replace").replace("\r", "")
+            ok = want in out.split("\n")[:-1]
+            if ok or time.time() > deadline:
+                break
+            time.sleep(0.3)
+        answers.append((line, want, ok))
     bad = [a for a in answers if not a[2]]
     check(f"the console answers each line typed ({len(answers) - len(bad)} of "
           f"{len(answers)}; wrong: {bad})", not bad)
     mark = len(q.serial())
     q.type_line("nosuch")
-    time.sleep(1.5)
+    # For both words: "Uncaught " is written on its own, before the
+    # error's name
+    said = q.wait_after(mark, "Uncaught ReferenceError", 20)
     check("a mistake is reported and the console goes on",
-          "Uncaught ReferenceError" in q.serial()[mark:])
+          "Uncaught ReferenceError" in said)
     q.type_line(".exit")
     out = wait_after(q, seen, "[js] done, exit code", 30)
     check("and .exit leaves it", "[js] done, exit code 0" in out)
@@ -252,6 +258,7 @@ def unlinked_after_crash(work, iso, disk):
              qemu="qemu-system-x86_64")
     try:
         q.wait_serial(PROMPT, timeout=90)
+        q.wait_acpica()
         q.wait_serial("] Disk ", timeout=30)
     finally:
         q.close()
@@ -286,6 +293,7 @@ def main():
                  sata=True, qemu="qemu-system-x86_64")
         try:
             q.wait_serial(PROMPT, timeout=90)
+            q.wait_acpica()
             q.wait_serial("] Disk ", timeout=30)
             libc(q, work)
             q.wait_serial("[net] DHCP", timeout=40)

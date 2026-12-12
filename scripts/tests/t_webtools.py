@@ -59,7 +59,9 @@ def tools(e):
     q.sendkey("ctrl-f")
     time.sleep(0.5)
     typed(q, "apple")
-    said = found("1 of 3")
+    # (a line for each key: 'ap' to 'appl' have three matches too,
+    # and the line checked is the whole word's)
+    said = found("'apple': 1 of 3")
     time.sleep(1)
     now, _ = pixels(q, *page, ORANGE)
     check(f"Ctrl+F and a word: three matches, whatever their case, "
@@ -149,13 +151,12 @@ def tools(e):
         q.sendkey("ctrl-f")
         time.sleep(0.5)
         typed(q, "page two")
-        end = time.time() + 10
-        said = ""
-        while time.time() < end and not said:
-            said = next((ln for ln in reversed(
-                q.serial()[seen0:].splitlines()) if "[web] find" in ln),
-                "")
-            time.sleep(0.3)
+        # (a line for each key typed: the whole words' line, to its
+        # end - not the first one there, or a half-written one)
+        out = q.wait_after(seen0, "[web] find 'page two': ", timeout=10,
+                           line=True)
+        said = next((ln for ln in reversed(out.splitlines())
+                     if "[web] find" in ln), "")
         q.sendkey("esc")
         return said
 
@@ -298,7 +299,7 @@ def tools(e):
         while time.time() < end and not got:
             # (to the line's end by \r and \n only: splitlines() would
             # also break at \x85, a byte of UTF-8's "ą" read as latin1)
-            got = re.findall(r"\[web\] title: ([^\r\n]*)",
+            got = re.findall(r"\[web\] title: ([^\r\n]*)\r?\n",
                              q.serial()[seen:])
             time.sleep(0.3)
         check(f"a page's characters as {how} says "
@@ -318,8 +319,11 @@ def tools(e):
         q.mouse_button(False)
         q.mouse_goto(sw - 20, sh // 2)
         time.sleep(1.5)
+    # (the page is drawn again before the words are copied: polled)
     check("a .txt file in windows-1250 reads as the words it holds",
-          "[web] copied: " + on_serial(PL) in q.serial()[seen:])
+          "[web] copied: " + on_serial(PL) in
+          q.wait_after(seen, "[web] copied: " + on_serial(PL),
+                       timeout=15))
 
 
     # --- tabs -------------------------------------------------------------
@@ -336,7 +340,8 @@ def tools(e):
         end = time.time() + timeout
         said = []
         while time.time() < end:
-            said = re.findall(r"\[web\] tabs: (\d+), at (\d+)",
+            # (each line to its end: a figure could be half there)
+            said = re.findall(r"\[web\] tabs: (\d+), at (\d+)\r?\n",
                               q.serial()[seen:])
             if said and said[-1] == want:
                 break
@@ -420,7 +425,10 @@ def tools(e):
     q.n_win -= 1
     q.launch_dock("gweb", w=sw, h=sh)
     got = wait_title(q, geom, "Web: Test page", timeout=60)
-    said = re.findall(r"\[web\] restored (\d+) tabs", q.serial()[seen:])
+    # (the window wears the front tab's title before this line comes)
+    said = re.findall(r"\[web\] restored (\d+) tabs",
+                      q.wait_after(seen, "[web] restored ", timeout=20,
+                                   line=True))
     check(f"closed and opened again, the browser has its two tabs back, "
           f"at the one in front ({said}, {got!r})",
           said[-1:] == ["2"] and got == "Web: Test page")

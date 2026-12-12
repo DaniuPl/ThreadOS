@@ -126,7 +126,7 @@ def main():
               "(%s)" % (before,), before[0] in ("", "(dim) "))
 
         q.click_desktop()
-        out = q.command("wifi test", "networks read", timeout=20)
+        out = q.command("wifi test", "networks read", timeout=20, line=True)
         check("'wifi test' reads three networks out of four frames",
               "networks read: 3" in out)
         W, H = q.size()

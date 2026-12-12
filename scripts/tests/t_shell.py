@@ -83,7 +83,10 @@ def main():
         # then reaped. How soon that happens depends on how loaded the
         # host is, so we look again rather than assume it has happened.
         for _ in range(20):
-            ps = q.command("ps", PROMPT, timeout=20)
+            # To the prompt after the list's header: the prompt after
+            # 'uptime', waited for only to its "ticks", may still be on
+            # its way, and would end a plain wait for the prompt early
+            ps = q.ps(timeout=20)
             if not re.search(r"\bshort\b", ps):
                 break
             time.sleep(1.0)

@@ -276,9 +276,13 @@ def session(slog, disk):
         typed(q, "x")
         q.sendkey("esc")
         time.sleep(1)
+        # A key that got past the card would reach the kernel's shell,
+        # which echoes it and runs nothing until Enter: the echo, a lone
+        # "x", is what would show ("Unknown command" never could, and is
+        # capitalised)
         check("Esc is Cancel, and the key before it went nowhere",
               question(q)[0] == "" and q.proc.poll() is None and
-              "unknown command" not in q.serial()[seen:])
+              not re.search(r"(?<![\w'])x(?!\w)", q.serial()[seen:]))
 
         # Lock Screen locks
         pick(q, "Lock Screen")

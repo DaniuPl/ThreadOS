@@ -359,13 +359,15 @@ def sixty_four():
             seen = len(q.serial())
             q.type_line("run httpget 10.0.2.2 %d /squares.jpg picture.jpg"
                         % http_port)
-            time.sleep(8)
+            # Each step waited for rather than slept through, as a busy
+            # host takes what it takes: the shell says when the program
+            # has ended ('[httpget] done, exit code ...'), and the
+            # listing ends with the line of what is used
+            q.wait_after(seen, "[httpget] done", 60)
             q.type_line("fls")
-            time.sleep(2)
-            got = q.serial()[seen:]
-            # The long-mode shell does not announce a program's exit
-            # code, so the proof that the fetch worked is the file
-            # itself - with the length the server sent.
+            got = q.wait_after(seen, "Used:", 30)
+            # The proof that the fetch worked is the file itself - with
+            # the length the server sent.
             m = re.search(r"picture\.jpg\s+\((\d+) B\)", got)
             check("(64) the machine fetches a JPEG off the network ('%s')"
                   % (m.group(0) if m else got[-60:].replace("\n", " ")),

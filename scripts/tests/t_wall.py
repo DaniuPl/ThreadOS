@@ -76,11 +76,11 @@ def main():
 
             # --- the picture is made by a program in ring 3 ----------
             out = q.command("run mkwall wallpaper.img 1 2", "ended",
-                            timeout=90)
+                            timeout=90, line=True)
             check("the program made a wallpaper", "is ready" in out)
             check("and it ended with no error", "(code 0)" in out)
 
-            fls = q.command("fls", "wallpaper.img", timeout=30)
+            fls = q.command("fls", "wallpaper.img", timeout=30, line=True)
             size = re.search(r"wallpaper\.img\s+\((\d+) B\)", fls)
             check("the file is on the disk and has the size the format says (%s B)"
                   % (size.group(1) if size else "?"),
@@ -91,7 +91,7 @@ def main():
             # put on the screen below, so the count further down means
             # something.
             out = q.command("run mkwall wallpaper.img 4 2", "ended",
-                            timeout=90)
+                            timeout=90, line=True)
             check("and the second pattern - the blend - came out too",
                   "is ready" in out and "(code 0)" in out)
 

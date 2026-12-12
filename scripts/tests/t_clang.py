@@ -117,15 +117,16 @@ def elf_facts(data):
 
 
 def compile_on(q, args, timeout=900):
-    out = q.command("run %s %s" % (CLANG, args), DONE, timeout=timeout)
-    tail = q.wait_serial(PROMPT, timeout=30) if DONE in out else ""
-    return (out + tail).replace("\r", "")
+    # To the end of the shell's line: the exit code is on it
+    out = q.command("run %s %s" % (CLANG, args), DONE, timeout=timeout,
+                    line=True)
+    return out.replace("\r", "")
 
 
 def run_on(q, name, args="", timeout=300):
     done = "[%s] done, exit code" % name
     out = q.command(("run %s %s" % (name, args)).strip(), done,
-                    timeout=timeout)
+                    timeout=timeout, line=True)
     return out.replace("\r", "")
 
 

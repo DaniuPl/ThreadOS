@@ -95,8 +95,18 @@ def main():
             q.sendkey("alt-f2")
             time.sleep(1.0)
             again = q.screen_fbcon()
-            check("a program on the second console survived Ctrl+C on the first",
-                  "[spin64]" in again)
+            # '[spin64]' is on it whether the program lives or not: the
+            # shell's '[spin64] done' has it too. Alive, it has not
+            # ended, and its tick every half second changes the screen
+            later = again
+            end = time.time() + 10
+            while time.time() < end and later == again:
+                time.sleep(0.4)
+                later = q.screen_fbcon()
+            check("a program on the second console survived Ctrl+C on "
+                  "the first",
+                  "[spin64]" in again and later != again and
+                  "done, exit code" not in later)
 
             # Ctrl+C on its own console ends the program. The proof is
             # double: the shell reports the child's end, and the screen

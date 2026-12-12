@@ -275,17 +275,16 @@ def installed_while_running(q, work):
         check("one signed by the key in update.key is: written, and its "
               "programs run now",
               "Package hello 1 installed: Hello" in q.serial()[seen:])
-        end = time.time() + 20
-        while time.time() < end and "a tile for the package hello" not in \
-                q.serial()[seen:]:
-            time.sleep(0.5)
+        out = q.wait_after(seen, "a tile for the package hello", 20,
+                           line=True)
         check("its tile comes into the dock",
-              "[desktop] a tile for the package hello: Hello"
-              in q.serial()[seen:])
+              "[desktop] a tile for the package hello: Hello" in out)
         out = q.command("run tapphi installed-just-now", "exit code",
-                        timeout=60)
+                        timeout=60, line=True)
+        # Twice: once in the shell's echo of the command, once from
+        # the program
         check("and its program runs",
-              "installed-just-now" in out and
+              out.count("installed-just-now") >= 2 and
               "[tapphi] done, exit code 0" in out)
         if "[tapphi] done" not in out:
             print("   | " + "\n   | ".join(
@@ -407,9 +406,11 @@ def main():
             check("the installed system reaches its desktop",
                   q.wait_desktop())
             out = q.command("run %s off-the-installed-disk" % PROBE,
-                            "exit code", timeout=60)
+                            "exit code", timeout=60, line=True)
+            # Twice: once in the shell's echo of the command, once
+            # from the program
             check("and runs a program out of it",
-                  "off-the-installed-disk" in out
+                  out.count("off-the-installed-disk") >= 2
                   and "[%s] done, exit code 0" % PROBE in out)
             installed_while_running(q, work)
         finally:

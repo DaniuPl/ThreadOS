@@ -56,7 +56,7 @@ def sudo(q, command, password, wait, timeout=30):
     what comes after it."""
     q.type_line("sudo " + command)
     time.sleep(1)
-    return q.command(password, wait, timeout=timeout)
+    return q.command(password, wait, timeout=timeout, line=True)
 
 
 def main():
@@ -75,7 +75,8 @@ def main():
             check("the machine comes up as an ordinary user",
                   "guest (user)" in out)
 
-            refused = q.command("set name machine", "set:", timeout=30)
+            refused = q.command("set name machine", "set:", timeout=30,
+                                line=True)
             check("changing a setting is refused",
                   "needs admin" in refused)
             # A refusal that changed the setting anyway would be worse
@@ -96,11 +97,11 @@ def main():
             # file next to it is written by the same program, so what
             # is refused is the system file and not the user.
             ok = q.command("run js -e writeFile('mine.txt','x')",
-                           "done, exit code", timeout=60)
+                           "done, exit code", timeout=60, line=True)
             check("a ring 3 program may write an ordinary file",
                   "done, exit code 0" in ok)
             wr = q.command("run js -e writeFile('swap.sys','x')",
-                           "done, exit code", timeout=60)
+                           "done, exit code", timeout=60, line=True)
             check("a ring 3 program is refused writing over a system file",
                   "writeFile 'swap.sys': Permission denied" in wr)
             check("and it is a refusal, not 'there is no file'",
@@ -109,7 +110,7 @@ def main():
             # --- the password ---------------------------------------
             q.type_line("sudo set name machine")
             time.sleep(1)
-            bad = q.command("invalid", "sudo:", timeout=30)
+            bad = q.command("invalid", "sudo:", timeout=30, line=True)
             check("a wrong password opens nothing", "wrong password" in bad)
             listing = q.command("set", "usage:", timeout=30)
             check("and after a wrong password the setting is still the old one",
@@ -125,19 +126,18 @@ def main():
                   "guest (user)" in out)
 
             # --- an admin session, and the way out of it -------------
-            q.type_line("sudo")
-            time.sleep(1)
-            out = q.command("thread", "admin", timeout=30)
+            q.command("sudo", "password:", timeout=20)
+            out = q.command("thread", "admin", timeout=30, line=True)
             check("'sudo' with no command gives an admin session",
                   "you are admin" in out)
-            out = q.command("whoami", "admin", timeout=30)
+            out = q.command("whoami", "admin", timeout=30, line=True)
             check("and 'whoami' confirms the admin role", "(admin)" in out)
-            out = q.command("set color 14", "saved", timeout=30)
+            out = q.command("set color 14", "saved", timeout=30, line=True)
             check("in an admin session the settings change with no question",
                   "color = 14 (saved)" in out)
             out = q.command("logout", "user", timeout=30)
             check("'logout' ends the session", "an ordinary user" in out)
-            out = q.command("set color 9", "set:", timeout=30)
+            out = q.command("set color 9", "set:", timeout=30, line=True)
             check("and after the logout it is forbidden again",
                   "needs admin" in out)
 
@@ -150,7 +150,7 @@ def main():
                 q.command("wrongpassword", "sudo:", timeout=30)
             q.type_line("sudo set color 9")
             time.sleep(0.8)
-            out = q.command("thread", "sudo:", timeout=30)
+            out = q.command("thread", "sudo:", timeout=30, line=True)
             check("after three wrong attempts even the right password does not work",
                   "wrong password" in out)
             time.sleep(7)               # the lock is about five seconds
@@ -163,11 +163,15 @@ def main():
             q.command("thread", "current password:", timeout=30)
             q.command("thread", "new password:", timeout=30)
             q.command("newpassword", "again:", timeout=30)
-            out = q.command("newpassword", "passwd", timeout=30)
+            # 'passwd' starts only its refusals: waiting for it ran to
+            # the timeout whenever the password did change
+            out = q.command("newpassword", ["password changed", "passwd:"],
+                            timeout=30)
             check("password changed", "password changed" in out)
 
             # The credential is stored only in the protected account DB.
-            f = q.command("cat system.cfg", "background=", timeout=30)
+            # To the prompt: a credential could be anywhere in the file
+            f = q.to_prompt("cat system.cfg", "background=", timeout=30)
             check("the public settings file contains no account credential",
                   "password=" not in f and "newpassword" not in f)
         finally:
@@ -194,7 +198,7 @@ def main():
                   "machine64> " in boot)
             q2.type_line("sudo set color 12")
             time.sleep(1)
-            out = q2.command("thread", "sudo:", timeout=30)
+            out = q2.command("thread", "sudo:", timeout=30, line=True)
             check("the old password no longer works after the restart",
                   "wrong password" in out)
             time.sleep(1)

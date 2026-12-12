@@ -125,7 +125,15 @@ def native():
             # under it, and everything is painted for the new size
             q.sudo("set resolution 1280x960", "saved")
             time.sleep(3)
-            m = mode(q)
+            # The desktop takes the setting up once in FRAME_HZ of its
+            # frames, and an emulated machine on a busy host draws fewer
+            # than fifty a second: asked again until the mode has
+            # changed, or the time is up
+            m, end = mode(q), time.time() + 20
+            while (m is None or m[3:] != (1280, 960)) and \
+                    time.time() < end:
+                time.sleep(1)
+                m = mode(q)
             w, h, at = q.screen_raw()
             check("'resolution 1280x960' changes the mode while the desktop "
                   "runs (%s, %dx%d)" % (m, w, h),

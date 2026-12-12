@@ -103,7 +103,7 @@ def main():
             check("there is no other loader on this disc",
                   "GRUB" not in out and "grub" not in out)
 
-            head = q.wait_serial("ACPI:", timeout=30)
+            head = q.wait_serial_line("ACPI:", timeout=30)
             m = re.search(r"kernel:\s+(\d+) B", head)
             check(f"the loader reads the kernel off the EFI partition "
                   f"({m.group(1) if m else '?'} B, the file is {kbytes} B)",
@@ -131,7 +131,7 @@ def main():
             check("the loader says goodbye to the firmware (ExitBootServices)",
                   "threadboot: handing the machine to the kernel" in gone)
 
-            boot = q.wait_serial("Multiboot OK", timeout=60)
+            boot = q.wait_serial_line("Multiboot OK", timeout=60)
             check("the kernel starts after leaving long mode and coming back to it",
                   "The kernel is running in long mode" in boot)
             check("the kernel recognises the Multiboot 2 tags from our loader",
@@ -142,23 +142,23 @@ def main():
             # loader itself - handed over by name, because a system
             # that may be asked to install itself has to have the
             # FILES, and the kernel in memory is loaded segments
-            mods = q.wait_serial("Modules from the loader:", timeout=30)
+            mods = q.wait_serial_line("Modules from the loader:", timeout=30)
             check("the initrd, the kernel image and the loader itself arrive as modules",
                   "Modules from the loader: 3" in mods)
 
-            fb = q.wait_serial("Framebuffer:", timeout=30)
+            fb = q.wait_serial_line("Framebuffer:", timeout=30)
             m = re.search(r"Framebuffer: (\d+)x(\d+), (\d+) bits", fb)
             check(f"the kernel gets the same framebuffer the loader set "
                   f"({loader_w}x{loader_h})",
                   m is not None and int(m.group(1)) == loader_w
                   and int(m.group(2)) == loader_h)
 
-            acpi = q.wait_serial("ACPI pointer", timeout=30)
+            acpi = q.wait_serial_line("ACPI pointer", timeout=30)
             check("the ACPI pointer passes through a tag to the kernel",
                   re.search(r"ACPI pointer from the loader: [0-9a-f]+",
                             acpi) is not None)
 
-            mem = q.wait_serial("Physical memory:", timeout=30)
+            mem = q.wait_serial_line("Physical memory:", timeout=30)
             m = re.search(r"Physical memory: (\d+) KiB RAM", mem)
             check(f"the UEFI memory map turned into Multiboot 2 makes sense"
                   + (f" ({m.group(1)} KiB)" if m else ""),
@@ -169,9 +169,11 @@ def main():
             # pages went into the map as free, the allocator would hand
             # them out and the program from the initrd would be rubbish
             # by the time anyone ran it.
-            elf = q.wait_serial("ELF64 from the initrd:", timeout=60)
+            elf = q.wait_serial_line("ELF64 from the initrd:", timeout=60)
+            m = re.search(r"ELF64 from the initrd: ring (\d), exit code "
+                          r"(\d+)", elf)
             check("a program from the initrd runs - the loader did not give away its own memory",
-                  "ring 3" in elf and "exit code 7" in elf)
+                  m is not None and m.groups() == ("3", "7"))
 
             q.wait_serial("The 64-bit system is ready", timeout=60)
             # From \EFI\BOOT - a stick - the loader asks for the
@@ -238,12 +240,9 @@ def main():
                  qemu="qemu-system-x86_64", uefi=(OVMF_CODE, nvram))
         try:
             seen = len(q.serial())
-            try:
-                q.wait_serial("threadboot: There is", timeout=90)
-            except RuntimeError:
-                pass
-            time.sleep(1)
-            out = q.serial()[seen:]
+            # To the end of the loader's line: what there is not enough
+            # memory for follows the words
+            out = q.wait_after(seen, "threadboot: There is", 90, line=True)
             check("an initrd bigger than the memory: the loader says there "
                   "is not enough memory for it, not that there is none",
                   "There is not enough memory for initrd64.img" in out and

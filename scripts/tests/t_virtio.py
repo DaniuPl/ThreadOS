@@ -49,11 +49,11 @@ def check_virtio():
         q = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog,
                  nic=VIRTIO_NIC, qemu="qemu-system-x86_64")
         try:
-            start = q.wait_serial("Network:", timeout=90)
+            start = q.wait_serial_line("Network:", timeout=90)
             check("the kernel finds the legacy VirtIO network device",
                   re.search(r"Network: VirtIO-net ([0-9a-f]+:){5}", start)
                   is not None)
-            lease = q.wait_serial("DHCP: granted", timeout=40)
+            lease = q.wait_serial_line("DHCP: granted", timeout=40)
             check("DHCP completes over VirtIO-net",
                   "granted 10.0.2.15" in lease)
 
@@ -64,7 +64,7 @@ def check_virtio():
                   "eth0  VirtIO-net, MAC" in ifc)
 
             pong = q.command("ping 10.0.2.2", "--- statistics:",
-                             timeout=40)
+                             timeout=40, line=True)
             check("VirtIO-net receives every gateway echo reply",
                   "sent 3, received 3" in pong)
         finally:

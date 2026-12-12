@@ -275,6 +275,9 @@ def main():
                                timeout=30)
         check("the kernel reports the graphical boot path",
               "[boot] visual loading screen active" in serial)
+        # The kernel names the framebuffer after the splash is up, not
+        # before: what came with the line above need not hold it yet
+        serial = q.wait_serial_line("Framebuffer:", timeout=30)
         m = re.search(r"Framebuffer: (\d+)x(\d+)", serial)
         check("the splash fills the framebuffer the loader set (%dx%d, "
               "the kernel says %s)" % (w, h, m.group(0) if m else "nothing"),

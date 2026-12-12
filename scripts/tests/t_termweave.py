@@ -111,13 +111,9 @@ def run(q):
         return None
 
     def wait_after(seen, text, timeout=20):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = q.serial()[seen:]
-            if text in out:
-                return out
-            time.sleep(0.2)
-        return q.serial()[seen:]
+        # To the end of the line: what a program says about a
+        # step - figures, names - follows the words waited for
+        return q.wait_after(seen, text, timeout, line=True)
 
     def typed(text):
         for ch in text:

@@ -236,8 +236,10 @@ def main():
         seen = len(q.serial())
         lx, ly = 180, BAR + mid[1]
         q.tap(lx, ly)
-        q.wait_serial("[wintest] the square is", timeout=20)
-        said = q.serial()[seen:].replace("\r", "")
+        # To the end of the square's line: its colour follows the words,
+        # and the click, the press and the release are said before it
+        said = q.wait_after(seen, "[wintest] the square is", 20,
+                            line=True).replace("\r", "")
         px, py = lx, ly - BAR
         events = re.findall(r"^\[wintest\] (click|press|drag|release) "
                             r"(\d+),(\d+)$", said, re.M)
@@ -254,8 +256,9 @@ def main():
         seen = len(q.serial())
         path = [(250, 150), (290, 190), (330, 230)]
         q.touch(path)
-        q.wait_serial("[wintest] release", timeout=20)
-        said = q.serial()[seen:].replace("\r", "")
+        # This drag's release, its line whole: the tap's was said already
+        said = q.wait_after(seen, "[wintest] release", 20,
+                            line=True).replace("\r", "")
         events = [(k, int(x), int(y)) for k, x, y in re.findall(
             r"^\[wintest\] (click|press|drag|release) (\d+),(\d+)$", said,
             re.M)]
@@ -289,7 +292,7 @@ def main():
         seen = len(q.serial())
         q.tap(CORNER // 2, BAR + CORNER // 2)
         q.wait_serial("[mobile] home (its program ended)", timeout=30)
-        out = q.wait_serial("pages free", timeout=30)
+        out = q.wait_serial_line("pages free", timeout=30)
         check("a tap in the corner ends the program with 0, and the phone "
               "goes home",
               "[wintest] bye" in out and
@@ -342,18 +345,23 @@ def thread_full():
                 (A.dock_xy(2, n)[0] + 4) * K,
                 (A.dock_xy(2, n)[1] + A.m("MOB_DOCK_TILE") // 2) * K) ==
                 (0x8E, 0x8E, 0x93)), 4)
+            # Since this tap: the second time here, the first time's
+            # Settings and Navigation have been said already
+            seen = len(q.serial())
             q.tap(*[c + A.m("MOB_DOCK_TILE") // 2 for c in A.dock_xy(2, n)])
-            q.wait_serial("[mobile] Settings (dock)", timeout=20)
+            q.wait_after(seen, "[mobile] Settings (dock)", 20)
+            seen = len(q.serial())
             q.tap(180, A.row_y(A.MAIN["navigation"]))
-            time.sleep(0.5)
+            q.wait_after(seen, "[settings] Navigation", 20)
 
         def to_window():
             knots = A.last_thread(q)
             xs = A.knot_xs(len(knots), knots.index("Settings"))
             seen = len(q.serial())
             q.tap(xs[knots.index("window")], LH - 17)
-            return heard(q, '[mobile] window "Win test" (its knot)') and \
-                '(its knot)' in q.serial()[seen:]
+            # This tap's: the knot brought the window back once before
+            said = '[mobile] window "Win test" (its knot)'
+            return said in q.wait_after(seen, said, 10)
 
         q.touch([(180, LH - 8), (180, 500), (180, 380)])
         q.wait_serial("[mobile] home (swipe up from the edge)", timeout=20)
@@ -412,7 +420,25 @@ def phone_controls():
         check("its window is shown once the phone is opened",
               heard(q, '[mobile] window "Controls"', 20))
         time.sleep(1.5)
-        said = q.serial()
+
+        def place(name, said):
+            # (to the line's end: its last figure may be half there)
+            m = re.findall(r"\[pudemo\] at %s (\d+) (\d+) (\d+) (\d+)\r?\n"
+                           % re.escape(name), said)
+            return tuple(int(v) for v in m[-1]) if m else None
+
+        # The layout for the phone's width, its lines whole: pudemo lays
+        # itself out again once it hears the width, after it is drawn
+        end = time.time() + 20
+        while True:
+            log = q.serial()
+            log = log[log.find("[pudemo] drawn"):]
+            said = log[log.rfind("[pudemo] density"):] \
+                if "[pudemo] density" in log else ""
+            if place("Files", said) and place("Bluetooth", said) or \
+                    time.time() > end:
+                break
+            time.sleep(0.3)
         dens = re.findall(r"\[pudemo\] density (\d+) row (\d+) target (\d+)",
                           said)
         d, row, target = (int(v) for v in dens[-1]) if dens else (0, 0, 0)
@@ -425,12 +451,7 @@ def phone_controls():
                                    _kernel_define("user/ugui.h",
                                                   "PU_TARGET_FINGER")))
 
-        def place(name):
-            m = re.findall(r"\[pudemo\] at %s (\d+) (\d+) (\d+) (\d+)"
-                           % re.escape(name), q.serial())
-            return tuple(int(v) for v in m[-1]) if m else None
-
-        lst, bt = place("Files"), place("Bluetooth")
+        lst, bt = place("Files", said), place("Bluetooth", said)
         check("and says where its list and its switch are (%s, %s)"
               % (lst, bt), lst and bt)
         if not (lst and bt):
@@ -473,7 +494,8 @@ def phone_controls():
         m = None
         end = time.time() + 10
         while time.time() < end and not m:
-            m = re.search(r"\[pudemo\] menu Files at (\d+) (\d+)",
+            # (to the line's end: the menu's top could be half there)
+            m = re.search(r"\[pudemo\] menu Files at (\d+) (\d+)\r?\n",
                           q.serial())
             time.sleep(0.3)
         check("a finger held on a row opens its menu (%s)"

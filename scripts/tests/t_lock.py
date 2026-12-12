@@ -90,8 +90,10 @@ def main():
             seen = len(q.serial())
             typed(q, "uptime\n")
             time.sleep(1.5)
+            # The shell answers 'uptime' with "Uptime: N s" - looked for
+            # in lower case, it is not found whatever the shell did
             check("a command typed at the lock is not run by the shell",
-                  "uptime:" not in q.serial()[seen:])
+                  "Uptime:" not in q.serial()[seen:])
             said = lock_says(q)
             check("it was taken for a password, and a wrong one ('%s')"
                   % said, "Wrong password" in said)

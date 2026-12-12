@@ -32,7 +32,6 @@ import shutil
 import struct
 import sys
 import tempfile
-import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -178,11 +177,8 @@ def run(q, command, timeout=120):
     seen = len(q.serial())
     q.type_line(command)
     name = command.split()[1]
-    end = time.time() + timeout
-    while time.time() < end and f"[{name}] done, exit code" not in \
-            q.serial()[seen:]:
-        time.sleep(0.5)
-    out = q.serial()[seen:]
+    # To the end of the shell's line: the exit code is on it
+    out = q.wait_after(seen, f"[{name}] done, exit code", timeout, line=True)
     start = out.find(f"Program '{name}' from initrd")
     out = out[start:] if start >= 0 else out
     m = re.search(r"\[%s\] done, exit code (-?\d+)" % re.escape(name), out)

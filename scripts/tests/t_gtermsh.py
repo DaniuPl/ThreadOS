@@ -102,8 +102,23 @@ def main():
             check("the terminal knows something is running in it", "running" in body)
 
             # --- what is typed reaches it -----------------------------
+            # The echo of the command holds the word too, and the
+            # terminal draws it before the shell has even read the line:
+            # the wait is for the output on a row of its own under it,
+            # and for the shell's next prompt under that
+            def answered(rs):
+                at = index_of(rs, PROMPT + " echo hello")
+                out = next((i for i in range(at + 1, len(rs))
+                            if rs[i] == "hello"), -1) if at >= 0 else -1
+                return out >= 0 and any(r.startswith(PROMPT)
+                                        for r in rs[out + 1:])
             q.type_line("echo hello")
-            rows = wait_line(q, "hello", geom)
+            rows = []
+            for _ in range(30):
+                rows = read_rows(q, **geom)
+                if answered(rows):
+                    break
+                time.sleep(0.5)
             check("what was typed reached the shell (it echoed the command)",
                   index_of(rows, PROMPT + " echo hello") >= 0)
 
@@ -128,9 +143,15 @@ def main():
 
             # --- and a real command with more output ------------------
             q.type_line("seq 3")
-            rows = wait_line(q, "seq 3", geom)
-            time.sleep(1.5)
+            # "seq 3" is the command's own echo, there before the shell
+            # has run anything: the wait is for the numbers, each on a
+            # row of its own
             rows = read_rows(q, **geom)
+            end = time.time() + 15
+            while time.time() < end and not ("1" in rows and "2" in rows
+                                             and "3" in rows):
+                time.sleep(0.5)
+                rows = read_rows(q, **geom)
             check("the numbers from 'seq 3' show in order",
                   "1" in rows and "2" in rows and "3" in rows)
 

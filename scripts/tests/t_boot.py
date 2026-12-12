@@ -23,7 +23,6 @@ import os
 import re
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
@@ -38,7 +37,7 @@ def main():
 
     q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=slog)
     try:
-        log = q.wait_serial("The 64-bit system is ready", timeout=90)
+        log = q.wait_serial_line("The 64-bit system is ready", timeout=90)
         check("the kernel reached the end of its initialization",
               "The 64-bit system is ready - type 'help'" in log)
 
@@ -87,9 +86,9 @@ def main():
 
         # The IP address comes from slirp's DHCP server after the shell
         # has started
-        lease = q.wait_serial("[net] DHCP", timeout=30)
-        time.sleep(0.5)
-        lease = q.serial()
+        # To the end of the line: the address, the gateway and the DNS
+        # server are printed after the words, one piece at a time
+        lease = q.wait_serial_line("[net] DHCP", timeout=30)
         check("DHCP granted an IP address", "granted 10.0.2.15" in lease)
         check("DHCP handed over a gateway and a DNS server",
               "gateway 10.0.2.2" in lease and "DNS 10.0.2.3" in lease)
@@ -103,16 +102,15 @@ def main():
         for ch in typed:
             q.sendkey("spc" if ch == " " else ch)
         q.sendkey("shift-x")
-        time.sleep(0.5)
-        echo = q.serial()[seen:]
+        # Polled for: the shell echoes each key as it takes it, and a
+        # busy host takes the last ones late
+        echo = q.wait_after(seen, typed + "X", 10)
         check(f"the keyboard echo: '{typed}'", typed in echo)
         check("the keyboard echo with shift: 'X'", typed + "X" in echo)
         q.sendkey("ret")
-        end = time.time() + 20
-        while time.time() < end and "Unknown" not in q.serial()[seen:]:
-            time.sleep(0.3)
+        out = q.wait_after(seen, "Unknown", 20, line=True)
         check("the typed line reaches the shell, which reports it unknown",
-              "Unknown command: %sX" % typed in q.serial()[seen:])
+              "Unknown command: %sX" % typed in out)
     finally:
         q.close()
         for f in (disk, slog):

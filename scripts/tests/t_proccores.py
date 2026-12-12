@@ -77,7 +77,7 @@ def run_cores(q, cmd):
     output. 'runw' gives the prompt back at once, so its end is the
     program's own last line."""
     return q.command(cmd, "exit code" if cmd.startswith("run ")
-                     else "[cores] done", timeout=180)
+                     else "[cores] done", timeout=180, line=True)
 
 
 def run_case(q, ncores, label):
@@ -172,7 +172,8 @@ def main():
         try:
             wait_shell(q)
             run_case(q, 4, "")
-            after_run = q.command("run hello64", "exit code", timeout=60)
+            after_run = q.command("run hello64", "exit code", timeout=60,
+                                  line=True)
             check("the kernel still runs after the attempt",
                   "[hello64] done, exit code 7" in after_run)
         finally:

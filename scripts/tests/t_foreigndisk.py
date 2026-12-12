@@ -134,12 +134,12 @@ def main():
             check("'format 3' says it will erase THAT partition, not the disk",
                   "ERASE PARTITION 3" in said and
                   "partition table stay untouched" in said)
-            said = q.command("YES", "format:", timeout=30)
+            said = q.command("YES", "format:", timeout=30, line=True)
             check("and it creates a TFS4 on it",
                   "this partition is a ThreadOS TFS4 now" in said)
 
             said = q.command("write proof.txt installed-beside-windows",
-                             "write:", timeout=20)
+                             "write:", timeout=20, line=True)
             check("and a file goes onto it", "written" in said)
 
             # A mapped file is read and written straight from its disk
@@ -183,7 +183,8 @@ def main():
                   % next((l.strip() for l in said.splitlines()
                           if "in partition" in l), "no line"),
                   "TFS4: in partition 3" in said)
-            out = q.command("cat proof.txt", "installed", timeout=20)
+            out = q.command("cat proof.txt", "installed", timeout=20,
+                            line=True)
             check("and the file written before the restart is there",
                   "installed-beside-windows" in out)
             out = q.command("run mmapzap64 mapped.txt check", "exit code",
@@ -206,13 +207,13 @@ def main():
     try:
         q, _ = boot(disk2, slog3)
         try:
-            out = q.command("format", "format:", timeout=20)
+            out = q.command("format", "format:", timeout=20, line=True)
             check("a plain user is not let near it",
                   "admin access required" in out)
 
             said = sudo(q, "format", "Type YES")
             # not the word that is asked for
-            said += q.command("yes", "format:", timeout=30)
+            said += q.command("yes", "format:", timeout=30, line=True)
             check("'format' warns what it will erase ('%s')"
                   % next((l.strip() for l in said.splitlines()
                           if "ERASE" in l), "no line"),
@@ -228,7 +229,7 @@ def main():
         q, _ = boot(disk2, slog3)
         try:
             sudo(q, "format", "Type YES")
-            said = q.command("YES", "format:", timeout=30)
+            said = q.command("YES", "format:", timeout=30, line=True)
             check("and a typed YES formats the disk",
                   "the whole disk is a ThreadOS TFS4 now" in said)
         finally:

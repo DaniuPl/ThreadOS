@@ -212,7 +212,7 @@ def playing_part(work):
         q.wait_desktop()
         q.wait_serial("[net] DHCP", timeout=60)
         out = q.command(f"run httpget 10.0.2.2 {port} /tone.wav tone.wav",
-                        "[httpget] done", timeout=60)
+                        "[httpget] done", timeout=60, line=True)
         check("tone.wav reaches the ThreadOS disk",
               "[httpget] done, exit code 0" in out)
         q.mouse_goto(400, 400)

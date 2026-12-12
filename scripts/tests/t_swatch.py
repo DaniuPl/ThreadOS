@@ -120,7 +120,8 @@ def run(q):
     def drawn_after(seen, timeout=60):
         end = time.time() + timeout
         while time.time() < end:
-            m = re.search(r"\[swatch\] drawn (\d+) (\d+)",
+            # To the line's end: the height could still be coming
+            m = re.search(r"\[swatch\] drawn (\d+) (\d+)\r?\n",
                           q.serial()[seen:])
             if m:
                 return int(m.group(1)), int(m.group(2))
@@ -340,7 +341,8 @@ def run(q):
     seen = len(q.serial())
     q.click(ox + lx + lw - sw // 2, oy + ly + 2 + sh // 2)
     q.mouse_goto(*away)
-    q.wait_serial("[swatch] sent", timeout=10)
+    # To the end of the line: the value follows the words
+    q.wait_after(seen, "[swatch] sent PU_CHANGED", 10, line=True)
     time.sleep(0.6)
     _, _, at = q.screen_raw()
     live = at(ox + lx + lw - sw + 20, oy + ly + 2 + 3)
@@ -447,10 +449,12 @@ def run(q):
     check(f"and not on the preview: its corner is the preview's ground "
           f"({corner})", near(corner, at(ox + px + 5, oy + 30), 4))
 
-    # Linen, clicked in the bar: the preview's ground
+    # Linen, clicked in the bar: the preview's ground. Since this click:
+    # the first Swatch said Linen already
+    seen = len(q.serial())
     q.click(xs[1] + parts[1] // 2, gy + L["TSEG_H"] // 2)
     q.mouse_goto(*away)
-    q.wait_serial("[swatch] theme Linen", timeout=10)
+    q.wait_after(seen, "[swatch] theme Linen", 10)
     time.sleep(0.8)
     scr = q.screen_raw()
     _, fills = bar_state(scr)
@@ -476,14 +480,14 @@ def run(q):
     time.sleep(0.4)
     q.mouse_button(True, "right")
     q.mouse_button(False, "right")
-    q.wait_serial("[swatch] sent PU_MENU", timeout=10)
+    q.wait_after(seen, "[swatch] sent PU_MENU", 10)
     rh = max(_kernel_define(UG, "PU_TARGET_POINTER"), 28)
     q.click(ox + lx + 100 + 40, oy + ly + 16 + 5 + rh + rh // 2)
     q.mouse_goto(*away)
-    q.wait_serial("[swatch] sent PU_CHOSEN", timeout=10)
+    # To the end of the line: the choice follows the words
+    said = q.wait_after(seen, "[swatch] sent PU_CHOSEN", 10, line=True)
     check("a right click opens the toolkit's menu; its second line comes "
-          "back as PU_CHOSEN 1",
-          "[swatch] sent PU_CHOSEN 1" in q.serial()[seen:])
+          "back as PU_CHOSEN 1", "[swatch] sent PU_CHOSEN 1" in said)
 
     # pu_sheet: the question over the window
     check("pu_sheet chosen", choose(names_.index("pu_sheet"), "pu_sheet"))
@@ -509,10 +513,10 @@ def run(q):
     seen = len(q.serial())
     q.click(ox + yes_x + bw // 2, oy + by + bh // 2)
     q.mouse_goto(*away)
-    q.wait_serial("[swatch] sent PU_PRESSED 1", timeout=10)
+    said = q.wait_after(seen, "[swatch] sent PU_PRESSED", 10, line=True)
     check(f"its yes is madder ({yes}) and comes back as PU_PRESSED 1",
           near(yes, N["app_danger"], 10) and
-          "[swatch] sent PU_PRESSED 1" in q.serial()[seen:])
+          "[swatch] sent PU_PRESSED 1" in said)
 
     # The other styles' lower bar: the theme bar smaller, left of the
     # Windows style's three buttons, the themes by that style's names in
@@ -565,9 +569,11 @@ def run(q):
             time.sleep(0.3)
         check("and Linen clicked there is chosen",
               "[swatch] theme Linen" in q.serial()[seen:])
+        # Since this click: Night was said in the Weave style's bar
+        seen = len(q.serial())
         q.click(sxs[0] + sparts[0] // 2, sgy + L["TSEG_H_SMALL"] // 2)
         q.mouse_goto(*away)
-        q.wait_serial("[swatch] theme Night", timeout=10)
+        q.wait_after(seen, "[swatch] theme Night", 10)
     q.click(12, H // 2)
     time.sleep(0.5)
     q.sudo("set layout weave", "saved")
@@ -583,7 +589,7 @@ def run(q):
     q.wait_serial("[swatch] template Settings-like", timeout=10)
     q.click(ox + rx + d("RIGHT_W") // 2, oy + ch - 50 + 18)
     q.mouse_goto(*away)
-    out = q.wait_serial("[swatch] made", timeout=15)[seen:]
+    out = q.wait_after(seen, "[swatch] made", 15, line=True)
     m = re.search(r"\[swatch\] made (\S+) from Settings-like", out)
     path = m.group(1) if m else ""
     check(f"Make it: the project from Settings-like ({path})",

@@ -137,7 +137,9 @@ def main():
             # A setting written down puts system.cfg beside swap.sys in
             # the root - two files the list should not offer
             q.sudo("set hidden 0", "saved")
-            on_disk = q.command("fls", "swap.sys", timeout=10)
+            # Up to the listing's last line: the files are listed in
+            # the directory's order, not the order they are looked for
+            on_disk = q.command("fls", "Used:", timeout=10)
 
             q.launch_dock("gfiles")                   # the "Files" tile
             time.sleep(4)
@@ -234,12 +236,13 @@ def main():
             q.mouse_goto(500, 380)
             q.mouse_click()                    # the desktop takes the keys
             time.sleep(1)
-            seen = len(q.serial())
-            q.type_line("cat report.txt")
-            time.sleep(2)
-            after = q.serial()[seen:]
+            # Until the shell has answered, one way or the other: read
+            # before then, the text is missing whether the file has gone
+            # or not
+            after = q.command("cat report.txt", ["there is no file", TEXT],
+                              timeout=15, line=True)
             check("the original path is no longer readable",
-                  TEXT not in after)
+                  "there is no file" in after and TEXT not in after)
 
             trashed = q.command("cat /home/admin/.Trash/report.txt", TEXT,
                                 timeout=15)

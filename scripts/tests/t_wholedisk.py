@@ -153,7 +153,7 @@ def main():
 
             # A word that is not the word - and the disk still has its
             # old table afterwards
-            out = q.command("no", "install:", timeout=20)
+            out = q.command("no", "install:", timeout=20, line=True)
             check("without the word ERASE nothing happens",
                   "nothing was written" in out)
             ok, still, _ = gpt_read(target)
@@ -161,7 +161,7 @@ def main():
                   ok and len(still) == 3 and still[0][3] == before[0][3])
 
             q.command("install text whole", "Type ERASE", timeout=40)
-            out = q.command("ERASE", "Done", timeout=180)
+            out = q.command("ERASE", "Done", timeout=180, line=True)
             check("after ERASE it makes a table, partitions and a filesystem",
                   "partition table (GPT) - done" in out
                   and "EFI partition (FAT32) - done" in out
@@ -250,7 +250,7 @@ def main():
             check("and it starts at its desktop, past the first-run wizard",
                   q2.wait_desktop())
             out = q2.command("write kept.txt on-our-partition", "write:",
-                             timeout=20)
+                             timeout=20, line=True)
             check("and a file can be kept on it", "written" in out)
         finally:
             q2.close()

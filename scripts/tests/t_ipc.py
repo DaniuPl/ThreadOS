@@ -97,8 +97,13 @@ def one(cpus, want):
              cpus=cpus if cpus > 1 else None, append="nodesktop")
     try:
         q.wait_serial("The 64-bit system is ready", timeout=90)
+        # ACPICA reads the firmware's tables beside the shell: its
+        # 'ACPI: ...' lines would land among ipctest's, which are held
+        # to glibc's line by line
+        q.wait_acpica()
         before = free_kib(q.command("mem", "free)", timeout=20))
-        out = q.command("run ipctest", "[ipctest] done, exit code", timeout=180)
+        out = q.command("run ipctest", "[ipctest] done, exit code", timeout=180,
+                        line=True)
         got = lines(out)
         plain = [l for l in got if not l.startswith("~")]
         wanted = [l for l in want if not l.startswith("~")]

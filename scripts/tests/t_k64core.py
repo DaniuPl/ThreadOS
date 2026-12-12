@@ -50,7 +50,7 @@ def main():
         q23 = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog, disk=disk,
                    sata=True, qemu="qemu-system-x86_64")
         try:
-            out = q23.wait_serial("Long mode:", timeout=40)
+            out = q23.wait_serial_line("Long mode:", timeout=40)
             check("the kernel starts in long mode",
                   "The kernel is running in long mode" in out)
             # LMA is set by the processor itself - it is its word, not ours
@@ -60,17 +60,17 @@ def main():
                   "a pointer is 8 bytes" in out)
             check("the memory map read by the same code",
                   re.search(r"Physical memory: \d{5,} KiB RAM",
-                            q23.wait_serial("Physical memory",
-                                            timeout=20)) is not None)
+                            q23.wait_serial_line("Physical memory",
+                                                 timeout=20)) is not None)
             check("the loader's framebuffer was recognised",
                   re.search(r"Framebuffer: \d+x\d+",
-                            q23.wait_serial("Framebuffer",
-                                            timeout=20)) is not None)
+                            q23.wait_serial_line("Framebuffer",
+                                                 timeout=20)) is not None)
 
             # Memory: our own tables built out of frames from the PMM,
             # not the ones laid out statically in the kernel image
-            mem = q23.wait_serial("Four-level paging",
-                                  timeout=20)
+            mem = q23.wait_serial_line("Four-level paging",
+                                       timeout=20)
             m = re.search(r"Four-level paging: (\d+) MiB, execute-disable "
                           r"(\w+)", mem)
             check("our own page tables cover the whole memory"
@@ -81,10 +81,10 @@ def main():
             # A page placed eight gigabytes above the area described
             # one to one - writing and reading through it go the whole
             # four-level path
-            hi = q23.wait_serial("A 4 KiB mapping", timeout=20)
+            hi = q23.wait_serial_line("A 4 KiB mapping", timeout=20)
             check("a 4 KiB mapping far beyond memory works",
                   "read 123456789abcdef" in hi)
-            heap = q23.wait_serial("Kernel heap", timeout=20)
+            heap = q23.wait_serial_line("Kernel heap", timeout=20)
             check("the kernel heap works in long mode",
                   "kmalloc/kfree work" in heap
                   and "after freeing 0 B" in heap)
@@ -92,7 +92,7 @@ def main():
             # Interrupts in long mode: an int3 trap goes the whole
             # way - stub, tables, register frame, iretq - and comes
             # back without stopping the system
-            trap = q23.wait_serial("[INT3]", timeout=20)
+            trap = q23.wait_serial_line("[INT3]", timeout=20)
             check("a trap exception was served and resumed",
                   re.search(r"\[INT3\] a breakpoint at rip=",
                             trap) is not None)
@@ -105,15 +105,15 @@ def main():
             # time manages 30 turns, and one sleeping 50 ms - 12. Broken
             # context switching or sleeping pushes those numbers out of
             # range at once.
-            sch = q23.wait_serial("Threads counting side by side",
-                                  timeout=25)
+            sch = q23.wait_serial_line("Threads counting side by side",
+                                       timeout=25)
             m = re.search(r"A=(\d+), B=(\d+)", sch)
             check("threads run side by side, and a sleep lasts as long as it should"
                   + (f" (A={m.group(1)}, B={m.group(2)})"
                      if m else ""),
                   m is not None and 28 <= int(m.group(1)) <= 32
                   and 11 <= int(m.group(2)) <= 13)
-            zombie = q23.wait_serial("A thread that ends", timeout=20)
+            zombie = q23.wait_serial_line("A thread that ends", timeout=20)
             check("a finished thread goes from the list",
                   "did its work" in zombie
                   and "tasks on the list: 4" in zombie)
@@ -121,13 +121,13 @@ def main():
             # The disk this machine gets is blank: the file system is laid
             # down on it at the first boot, through the AHCI controller's
             # DMA, and the line about the disk names that controller
-            dsk = q23.wait_serial("+ TFS", timeout=40)
+            dsk = q23.wait_serial_line("+ TFS", timeout=40)
             check("TFS formatted the blank disk through AHCI",
                   "TFS4: an empty disk formatted" in dsk
                   and "Disk AHCI (SATA, DMA) + TFS ready" in dsk)
             # The machine is started without -smp: one core, and the
             # system says so instead of reporting cores it woke
-            cores = q23.wait_serial("Processors:", timeout=40)
+            cores = q23.wait_serial_line("Processors:", timeout=40)
             m = re.search(r"Processors: (\d+)([^\n]*)", cores)
             check("on one core the system says so outright",
                   m is not None and m.group(1) == "1"

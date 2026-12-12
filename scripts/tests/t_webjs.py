@@ -49,7 +49,9 @@ def scripts(e):
     seen = len(q.serial())
     got = visit(e, "/js.html", "Web: Scripted 5")
     time.sleep(1)
-    said = q.serial()[seen:]
+    # The title shows as soon as the script sets it, before the rest of
+    # the script and its 'ran' line: those are waited for, not read once
+    said = q.wait_after(seen, "[js] ran 2 scripts", 10)
     check(f"a function from a script file, called by the page's own "
           f"script, names the window ({got!r})", got == "Web: Scripted 5")
     check("console.log reaches the serial line, and both scripts ran",
@@ -60,12 +62,11 @@ def scripts(e):
     q.sendkey("ctrl-f")
     time.sleep(0.5)
     typed(q, "1-4-9")
-    end = time.time() + 10
-    found = ""
-    while time.time() < end and not found:
-        found = next((ln for ln in reversed(q.serial()[seen:].splitlines())
-                      if "[web] find" in ln), "")
-        time.sleep(0.3)
+    # The find for all that was typed, its line ended: what it found
+    # comes last on it
+    out = q.wait_after(seen, "[web] find '1-4-9'", 10, line=True)
+    found = next((ln for ln in reversed(out.splitlines())
+                  if "[web] find '1-4-9'" in ln), "")
     q.sendkey("esc")
     check(f"and the text it wrote is on the page ({found!r})",
           found.endswith("1 of 1"))

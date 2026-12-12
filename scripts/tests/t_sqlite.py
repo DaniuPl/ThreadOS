@@ -82,12 +82,9 @@ def run(q, command, timeout):
     seen = len(q.serial())
     q.type_line(command)
     name = command.split()[1]
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if f"[{name}] done, exit code" in q.serial()[seen:]:
-            break
-        time.sleep(0.5)
-    out = q.serial()[seen:].encode("latin1").decode("utf-8", "replace")
+    # To the end of the shell's line: the exit code is on it
+    out = q.wait_after(seen, f"[{name}] done, exit code", timeout, line=True)
+    out = out.encode("latin1").decode("utf-8", "replace")
     m = re.search(r"\[%s\] done, exit code (-?\d+)" % re.escape(name), out)
     lines = [l.strip("\r") for l in out.replace("\r", "").split("\n")]
     body = [l for l in lines[1:] if l and not l.startswith(
@@ -147,6 +144,7 @@ def main():
                  sata=True, qemu="qemu-system-x86_64", cpus=4)
         try:
             q.wait_serial(PROMPT, timeout=90)
+            q.wait_acpica()
             q.wait_serial("] Disk ", timeout=30)
             q.wait_serial("[net] DHCP", timeout=40)
             for name in ("build.sql", "check.sql", "host.db"):

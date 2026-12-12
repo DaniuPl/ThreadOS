@@ -288,9 +288,10 @@ def recorder(app, raw, outfile):
           0 <= secs[0] <= 2 and 1 <= secs[1] - secs[0] <= 3)
     seen = len(q.serial())
     q.tap(*button)
-    line = q.wait_serial("[recorder] recording 1: ", timeout=20)
-    got = re.search(r"\[recorder\] recording 1: (\d+) frames",
-                    q.serial()[seen:])
+    # The line whole: the count follows the words
+    line = q.wait_after(seen, "[recorder] recording 1: ", timeout=20,
+                        line=True)
+    got = re.search(r"\[recorder\] recording 1: (\d+) frames", line)
     frames = int(got.group(1)) if got else 0
     check("again, it stops: %.2f s recorded" % (frames / RATE),
           frames >= 2 * RATE)

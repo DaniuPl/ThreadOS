@@ -198,7 +198,7 @@ def main():
         # --- the finger
         seen = len(q.serial())
         q.touch([(180, 560), (180, 480), (180, 380), (180, 300)])
-        out = q.wait_serial("[mobile] home", timeout=20)[seen:]
+        out = q.wait_after(seen, "[mobile] home", 20, line=True)
         check("a touch arrives where it was sent: down at 180,560 and up "
               "at 180,300 (%s; %s)" % (said_line(out, "[touch] down"),
                                        said_line(out, "[touch] up")),
@@ -227,7 +227,7 @@ def main():
         # --- About: what QEMU built
         seen = len(q.serial())
         q.tap(gx + tile // 2, gy + tile // 2)
-        out = q.wait_serial("[mobile] About", timeout=20)[seen:]
+        out = q.wait_after(seen, "[mobile] About", 20, line=True)
         check("a tap on the first tile opens About",
               "[mobile] About (About)" in out)
         time.sleep(0.5)
@@ -246,13 +246,15 @@ def main():
 
         # --- home from the edge, then Draw
         seen = len(q.serial())
+        # Its own line: the swipe before it left a "[mobile] home" in
+        # the log
         q.touch([(180, 630), (180, 560), (180, 470)])
-        out = q.wait_serial("[mobile] home", timeout=20)[seen:]
+        out = q.wait_after(seen, "[mobile] home", 20, line=True)
         check("a swipe up from the bottom edge goes home from an app",
               "[mobile] home (swipe up from the edge)" in out)
         seen = len(q.serial())
         q.tap(gx + 2 * step + tile // 2, gy + tile // 2)
-        out = q.wait_serial("[mobile] Draw", timeout=20)[seen:]
+        out = q.wait_after(seen, "[mobile] Draw", 20, line=True)
         check("a tap on the third tile opens Draw", "[mobile] Draw" in out)
         q.touch([(60, 200), (120, 260), (180, 320), (240, 260), (300, 200)])
         time.sleep(0.5)

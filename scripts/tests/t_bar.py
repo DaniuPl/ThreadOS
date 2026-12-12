@@ -203,7 +203,7 @@ def main():
                 q2.wait_serial("thread64>", timeout=60)
                 check("the dock's size is set",
                       "dock = %d (saved)" % size in
-                      q2.sudo("set dock %d" % size, "saved"))
+                      q2.sudo("set dock %d" % size, "saved", line=True))
                 q2.type_line("desktop")
                 # Started from the console, the desktop picks a mode of
                 # its own - measured, not assumed

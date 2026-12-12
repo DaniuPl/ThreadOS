@@ -78,18 +78,18 @@ def main():
                            qemu="qemu-system-x86_64",
                            uefi=(OVMF_CODE, nvram))
                 try:
-                    out = q24.wait_serial("Multiboot OK", timeout=60)
+                    out = q24.wait_serial_line("Multiboot OK", timeout=60)
                     check("the UEFI firmware starts GRUB, and GRUB the kernel",
                           "The kernel is running in long mode" in out)
                     check("the kernel sees the Multiboot 2 tags from EFI GRUB",
                           "Multiboot OK (Multiboot 2)" in out)
                     # Under UEFI the ACPI tables are the only way to learn
                     # anything about the board
-                    acpi = q24.wait_serial("ACPI pointer", timeout=20)
+                    acpi = q24.wait_serial_line("ACPI pointer", timeout=20)
                     check("the loader hands over an ACPI pointer",
                           re.search(r"ACPI pointer from the loader: [0-9a-f]+",
                                     acpi) is not None)
-                    fbl = q24.wait_serial("Framebuffer", timeout=20)
+                    fbl = q24.wait_serial_line("Framebuffer", timeout=20)
                     m = re.search(r"Framebuffer: (\d+)x(\d+), (\d+) "
                                   r"bits per pixel", fbl)
                     check("the firmware's framebuffer was accepted"
@@ -98,20 +98,29 @@ def main():
                           m is not None)
                     check("a pixel format other than 32-bit works too",
                           m is not None and m.group(3) in ("24", "32"))
-                    mem = q24.wait_serial("Physical memory", timeout=20)
+                    mem = q24.wait_serial_line("Physical memory",
+                                               timeout=20)
                     check("the memory map from EFI GRUB makes sense",
                           re.search(r"Physical memory: \d{5,} KiB RAM",
                                     mem) is not None)
-                    r3 = q24.wait_serial("A program in ring 3:", timeout=40)
+                    # (the ring the processor reports, not the words
+                    # waited for - they say "ring 3" whatever happened)
+                    r3 = q24.wait_serial_line("A program in ring 3:",
+                                              timeout=40)
+                    m = re.search(r"A program in ring 3: (.+?), cs=(\w+), "
+                                  r"ring (\d)", r3)
                     check("a ring 3 program starts just as it does under BIOS",
-                          "ring 3" in r3)
+                          m is not None and m.group(1) == "answered"
+                          and m.group(3) == "3")
                     if INITRD64 and os.path.exists(INITRD64):
                         # The module from GRUB EFI arrives by the same path
                         # as under BIOS - through a Multiboot 2 tag
-                        elf = q24.wait_serial("ELF64 from the initrd:", timeout=40)
+                        elf = q24.wait_serial_line("ELF64 from the initrd:",
+                                                   timeout=40)
+                        m = re.search(r"ELF64 from the initrd: ring (\d), "
+                                      r"exit code (\d+)", elf)
                         check("a program from the initrd runs under UEFI too",
-                              "ring 3" in elf
-                              and "exit code 7" in elf)
+                              m is not None and m.groups() == ("3", "7"))
                     q24.wait_serial("The 64-bit system is ready", timeout=30)
                     # And the same on the screen - drawn by our code,
                     # pixel by pixel, with no help from the firmware

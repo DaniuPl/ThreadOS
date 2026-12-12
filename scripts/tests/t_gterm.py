@@ -166,11 +166,19 @@ def main():
                   % last, last.strip().endswith("seq 3"))
 
             q.sendkey("ret")               # and it can be run again
-            rows = wait_for_line(q, "3", **geom)
-            time.sleep(1)
-            rows = read_rows(q, **geom)
+            # The first run's "3" is on the screen already, and the
+            # recalled line, still on the line being edited, is a second
+            # "seq 3" before Enter is even taken: what shows that it ran
+            # is a second "3" of its own
+            rows = []
+            for _ in range(20):
+                rows = read_rows(q, **geom)
+                if rows.count("3") >= 2:
+                    break
+                time.sleep(0.5)
             check("a recalled command can be run",
-                  sum(command_echo([r], "seq 3") for r in rows) >= 2)
+                  sum(command_echo([r], "seq 3") for r in rows) >= 2
+                  and rows.count("3") >= 2)
 
             # --- moving inside the line and inserting -------------------
             # 'eq 4' with the cursor sent home and an 's' typed in front

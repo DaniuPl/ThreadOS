@@ -124,6 +124,9 @@ def forms(e):
     h = row[3] - row[1] + 1
     q.click((row[0] + row[2]) // 2, row[1] + h + h // 2)
     q.mouse_goto(sw - 20, sh // 2)
+    # (a loaded host takes the click late: its line waited for, and the
+    # list closed on the screen after it)
+    q.wait_after(seen, "chose 'Large'", timeout=20)
     time.sleep(1.5)
     gone, _ = pixels(q, page[0], sel[3], page[2], page[3], CHOSEN)
     check("a click on the third option chooses it, and the list "
@@ -194,6 +197,9 @@ def forms(e):
     q.mouse_goto(words[2] + 4, mid)
     time.sleep(0.3)
     q.mouse_button(False)
+    # (the words are lit, then copied, as the button comes up - on a
+    # loaded host late: the line waited for)
+    q.wait_after(seen, "[web] copied: copy these words", timeout=20)
     time.sleep(1.5)
     sel_bg = (0xB4, 0xD5, 0xFE)
     lit, n = pixels(q, *page, sel_bg)

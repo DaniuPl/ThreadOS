@@ -62,9 +62,13 @@ def main():
             check("with PWT and without PCD - PAT entry 1, write-combining "
                   f"({sorted(set(r[2] for r in fb))})",
                   fb and all("T" in r[2] and "C" not in r[2] for r in fb))
-            stray = [r for r in others if "T" in r[2]]
+            # Entry 1 is PWT alone: with PCD too a page takes entry 3,
+            # uncached - as the top-half view of the space past the end
+            # of RAM is (kernel64/paging64.c), device registers there
+            stray = [r for r in others if "T" in r[2] and "C" not in r[2]]
             check(f"and no other page uses that entry ({len(others)} other "
-                  f"entries, {len(stray)} with PWT)", others and not stray)
+                  f"entries, {len(stray)} with PWT alone)",
+                  others and not stray)
         finally:
             q.close()
     finally:

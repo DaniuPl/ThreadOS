@@ -150,7 +150,8 @@ def main():
         q_web2.wait_serial("thread64>", timeout=60)
         q_web2.command("login admin", "password:", timeout=20)
         q_web2.command("thread", "logged in as admin", timeout=20)
-        saved = q_web2.command("cat page.htm", "The second page", timeout=20)
+        saved = q_web2.command("cat page.htm", "The second page", timeout=20,
+                               line=True)
         check("the clicked link fetched the second page (it shows on the disk)",
               "The link worked" in saved)
         check("the page the browser saved survived the restart",

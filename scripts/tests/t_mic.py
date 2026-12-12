@@ -93,7 +93,7 @@ def main():
                            for x in range(W // 3, W))
 
             q.click_desktop()
-            out = q.command("mic", "mic: ", timeout=10)
+            out = q.command("mic", "mic: ", timeout=10, line=True)
             line = next((l for l in out.splitlines()
                          if l.startswith("mic: ")), "")
             check("'mic' names the microphone and its way in ('%s')"
@@ -221,9 +221,7 @@ def main():
             q.mouse_goto(W - 10, H // 2)
             again = wait_dot(True)
             q.click_desktop()
-            q.command("ps", "NAME", timeout=10)
-            time.sleep(0.5)
-            out = q.serial()[q.serial().rfind("NAME"):]
+            out = q.ps()
             pid = next((m.group(1) for m in re.finditer(
                 r"^\s*(\d+)\s+\S+\s+grecord", out, re.M)), None)
             if pid:

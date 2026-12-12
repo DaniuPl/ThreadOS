@@ -46,9 +46,10 @@ def rot_sum(data):
 
 def sudo(q, cmd, text, timeout=30):
     """Writing to a FAT is an administrator's act: the shell asks for
-    the password first, and only then runs the command."""
+    the password first, and only then runs the command. What it says
+    is read to the end of the line: the path comes after the word."""
     q.command("sudo " + cmd, "password:", timeout=20)
-    return q.command("thread", text, timeout=timeout)
+    return q.command("thread", text, timeout=timeout, line=True)
 
 
 def main():
@@ -96,7 +97,7 @@ def main():
         try:
             q.wait_serial("thread64>", timeout=90)
 
-            out = q.command("fat", "cluster", timeout=15)
+            out = q.command("fat", "cluster", timeout=15, line=True)
             check("the system finds the EFI partition in the GPT by itself",
                   "partition 1, sector 2048" in out)
             check("and recognises it as a FAT32 labelled ESPTEST",
@@ -122,14 +123,16 @@ def main():
                   "Microsoft" in out and "BOOT" in out)
 
             out = q.command("fatcat /read-me-without-fail.txt",
-                            "EFI partition", timeout=15)
+                            "EFI partition", timeout=15, line=True)
             check("the file's content character for character",
                   LONG_TEXT.decode().strip() in out)
 
             # A file of two hundred kilobytes is four hundred clusters:
             # read by following a chain, and a chain followed wrongly
             # gives back bytes that look perfectly plausible
-            out = q.command("fatsum /big.bin", "sum", timeout=30)
+            # ", sum ": the command's own echo has "sum" in it already
+            out = q.command("fatsum /big.bin", ", sum ", timeout=30,
+                            line=True)
             m = re.search(r"(\d+) B, sum ([0-9a-f]+)", out)
             check(f"the whole file through the cluster chain "
                   f"({m.group(1) if m else '?'} B)",
@@ -142,7 +145,8 @@ def main():
             # whether it thinks it succeeded.
             # A write is an administrator's act: without the password
             # nothing may reach the partition the machine boots from
-            out = q.command("fatmkdir /EFI/Refused", "FAT write:", timeout=15)
+            out = q.command("fatmkdir /EFI/Refused", "FAT write:",
+                            timeout=15, line=True)
             check("a write without admin rights is refused",
                   "admin access required" in out)
             out = sudo(q, "fatmkdir /EFI/ThreadOS", "fatmkdir:")

@@ -292,7 +292,8 @@ def boot_menu(work, shell_iso, register_iso, nvram):
     try:
         q.wait_serial("The 64-bit system is ready", timeout=120)
         install_text(q)
-        out = q.command("YES", "Done", timeout=90)
+        # The line whole: the entry's number follows "Done." on it
+        out = q.command("YES", "Done", timeout=90, line=True)
         made = re.search(r"boot menu as Boot([0-9A-F]{4}) \(last", out)
         check("the installer adds ThreadOS to the firmware's boot menu "
               "itself - last, since the machine has a system of its own "
@@ -338,8 +339,9 @@ def boot_menu(work, shell_iso, register_iso, nvram):
         time.sleep(1)
         seen = len(q.serial())
         q.type_line("bcfg boot dump")
-        time.sleep(4)
-        dump = q.serial()[seen:]
+        # Until the shell's next prompt: the dump is whole by then, and
+        # a device path read half-written would not end in the file
+        dump = q.wait_after(seen, "Shell> ", timeout=30)
         flat = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", dump)
         ours = re.search(r"Boot%s\s+Desc\s+- ThreadOS\s+DevPath\s+- (\S+)"
                          % number, flat)

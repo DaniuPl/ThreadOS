@@ -738,14 +738,17 @@ def main():
             fetched = 0
             for name in qs.files:
                 out = q.command("run httpget 10.0.2.2 %d /%s %s"
-                                % (port, name, name), "exit code", timeout=90)
+                                % (port, name, name), "exit code", timeout=90,
+                                line=True)
                 fetched += "exit code 0" in out
             check("the questions and the files reach the disk (%d of %d)"
                   % (fetched, len(qs.files)), fetched == len(qs.files))
             start = len(q.serial())
             t0 = time.time()
+            # To the end of the line: the exit code checked below is on it
             out = q.command("run wpedeps questions.txt",
-                            "[wpedeps] done, exit code", timeout=900)
+                            "[wpedeps] done, exit code", timeout=900,
+                            line=True)
             took = time.time() - t0
             out = q.serial()[start:]
             got = answers(out)

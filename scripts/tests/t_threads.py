@@ -217,7 +217,9 @@ def sent(q, key, what):
     q.sendkey(key)
     end = time.time() + 10
     while time.time() < end:
-        found = re.findall(r"\[shuttledemo\] sent %s (-?\d+)" % what,
+        # (a number counts once its line has ended: the port brings it
+        # a digit at a time)
+        found = re.findall(r"\[shuttledemo\] sent %s (-?\d+)\r?\n" % what,
                            q.serial())
         if len(found) > before:
             return int(found[-1])
@@ -229,7 +231,8 @@ def answered(q, num, timeout=8):
     """What shuttledemo heard back for note num: its answer, or None"""
     end = time.time() + timeout
     while time.time() < end:
-        m = re.findall(r"\[shuttledemo\] answered %d (\d+)" % num, q.serial())
+        m = re.findall(r"\[shuttledemo\] answered %d (\d+)\r?\n" % num,
+                       q.serial())
         if m:
             return int(m[-1])
         time.sleep(0.2)
@@ -561,9 +564,11 @@ def run(q):
 
     # --- the other styles: the black island at the top ----------------------
     # A timer set under Weave goes on when the style changes; the Mac
-    # style's island shows its title and its count
+    # style's island shows its title and its count. Since this key: the
+    # first timer said the same
+    seen = len(q.serial())
     q.sendkey("t")
-    q.wait_serial("[shuttledemo] shuttle timer 0", timeout=10)
+    q.wait_after(seen, "[shuttledemo] shuttle timer 0", 10)
     q.click_desktop()
     q.sudo("set layout mac", "saved")
     end = time.time() + 10

@@ -37,7 +37,8 @@ ITEMS = 8                     # user/prodcons.c
 def both(q):
     # The shell's line after the program comes after everything the
     # program printed, so waiting for it never reads half a line
-    out = q.command("run mutex", "[mutex] done, exit code", timeout=60)
+    out = q.command("run mutex", "[mutex] done, exit code", timeout=60,
+                    line=True)
     m = re.search(r"\[mutex\] unprotected=(\d+) with the mutex=(\d+)", out)
     without, with_ = (int(m.group(1)), int(m.group(2))) if m else (None, None)
     check("the race is real: unprotected, updates are lost (%s of %d)"
@@ -45,7 +46,8 @@ def both(q):
     check("with the mutex the count is exact (%s of %d)"
           % (with_, 2 * N), with_ == 2 * N)
 
-    out = q.command("run prodcons", "[prodcons] done, exit code", timeout=60)
+    out = q.command("run prodcons", "[prodcons] done, exit code", timeout=60,
+                    line=True)
     m = re.search(r"taken=(\d+) sum=(\d+) \(expected (\d+)\) in order=(\w+) "
                   r"buffer full=(\d+)", out)
     check("the consumer took every item (%s of %d)"

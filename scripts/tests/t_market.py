@@ -203,13 +203,9 @@ class Market:
         self.cw, self.ch = d("W1"), d("H1")
 
     def wait(self, seen, text, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = self.q.serial()[seen:]
-            if text in out:
-                return out
-            time.sleep(0.2)
-        return self.q.serial()[seen:]
+        # To the end of the line: what Market says after the words - a
+        # size, a reason - is on it
+        return self.q.wait_after(seen, text, timeout, line=True)
 
     def front(self, acc, timeout=30):
         """The window that has the focus: Weave's accent along its top"""
@@ -245,11 +241,9 @@ class Market:
         m = re.search(r"\[market\] drawn (\d+) (\d+)", out)
         if m:
             self.cw, self.ch = int(m.group(1)), int(m.group(2))
-        end = time.time() + 60
-        while time.time() < end and done not in out and \
-                "catalogue refused" not in out:
-            time.sleep(0.3)
-            out = q.serial()[seen:]
+        # To the end of the line: the counts, or why the catalogue was
+        # refused, follow the words
+        out = q.wait_after(seen, [done, "catalogue refused"], 60, line=True)
         self.front(acc)
         time.sleep(0.5)
         return out
@@ -331,12 +325,8 @@ def installed(m, seen, what, version):
     """Get or Update pressed: the password when asked for, and what
     Market and the kernel then said"""
     q, done = m.q, "[market] installed %s %d" % (what, version)
-    end = time.time() + 30
-    out = ""
-    while time.time() < end and done not in out and \
-            "needs the administrator" not in out:
-        time.sleep(0.2)
-        out = q.serial()[seen:]
+    out = q.wait_after(seen, [done, "needs the administrator"], 30,
+                       line=True)
     if done not in out and "needs the administrator" in out:
         time.sleep(0.5)
         q.type_line("thread")
@@ -509,13 +499,16 @@ def run(q, m, pkgs, cats, work, pems):
           "running", "[market] installed strand 13: from the next start"
           in out and "[ OK ] Package strand 13" not in out)
     time.sleep(0.5)
-    check("and the daily check is not added again",
-          "[market] each day" not in q.serial()[seen:])
     y = d("MAIN_Y") + d("H2_H") + d("H2_GAP")
     none = m.read(d("SIDE_W") + d("MAIN_X"), y + d("NOTE_PX") + 4,
                   d("NOTE_PX"), False, 400)
     check(f"Updates is empty then ({none!r})",
           none == "Everything is up to date.")
+    # Read once the empty list is drawn: Market adds the daily check,
+    # when it does, before it draws again, and a read straight after
+    # "installed" could come before the line
+    check("and the daily check is not added again",
+          "[market] each day" not in q.serial()[seen:])
 
     # --- Linen, in Polish ----------------------------------------------
     q.click_desktop()
@@ -554,9 +547,9 @@ def run(q, m, pkgs, cats, work, pems):
     q.click_desktop()
     seen = len(q.serial())
     q.type_line("run gmarket --check")
-    out = m.wait(seen, "[market] catalogue refused", 30)
-    time.sleep(1)
-    out = q.serial()[seen:]
+    # To the program's end, which the shell reports: a "check:" line
+    # would come before it, and a second's wait may not see it
+    out = m.wait(seen, "[gmarket] done, exit code", 30)
     check("one signed by another key is refused by 'gmarket --check', "
           "which then says nothing of updates",
           "[market] catalogue refused: not signed by the right key" in out and

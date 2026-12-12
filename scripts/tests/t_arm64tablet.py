@@ -42,7 +42,7 @@ from ptest import (check, summary, noarm64, Phone, ARM64_INITRD, ROUTES,
                    start_http_server, _kernel_define as define)
 from t_arm64mobile import apps as home_apps
 from t_webkit import TALL, BAND_TOP, BAND_H, find_box, RED, BLUE
-from t_arm64weft import wait_line, WEFT, bar_box
+from t_arm64weft import wait_line, band_top, WEFT, bar_box
 
 PANEL = (1600, 2560)                # as the tablet is given it, upright
 SCREEN = (2560, 1600)               # as it comes up, on its side
@@ -121,8 +121,8 @@ def shell():
         time.sleep(0.6)
         seen = len(q.serial())
         q.tap(LW // 2, row_y(2))
-        q.wait_serial("[mobile] portrait", timeout=30)
-        said = q.serial()[seen:]
+        # To the end of the line: the size follows the word
+        said = q.wait_after(seen, "[mobile] portrait", 30, line=True)
         check(f"Settings, Display, Portrait turns it upright: 800 x 1280",
               "[mobile] portrait, %dx%d" % (LH, LW) in said)
         q.LOGICAL = (LH, LW)
@@ -131,10 +131,10 @@ def shell():
         check(f"a screen of 1600 x 2560 ({w}x{h})", (w, h) == PANEL)
         seen = len(q.serial())
         q.tap(LH // 2, row_y(3))
-        q.wait_serial("[mobile] landscape", timeout=30)
+        said = q.wait_after(seen, "[mobile] landscape", 30, line=True)
         q.LOGICAL = (LW, LH)
         check("and Landscape on its side again",
-              "[mobile] landscape, %dx%d" % (LW, LH) in q.serial()[seen:])
+              "[mobile] landscape, %dx%d" % (LW, LH) in said)
         q.touch([(LW // 2, LH - 20), (LW // 2, LH - 200), (LW // 2, LH - 400)])
         q.wait_serial("[mobile] home (swipe up from the edge)", timeout=20)
         time.sleep(1)
@@ -199,8 +199,7 @@ def browser():
         line = wait_line(q, seen, "[weft] title scrolled ", 120)
         moved = int(line.split()[-1]) if line else 0
         check(f"a drag up scrolls the page ({line})", moved >= 200)
-        # (what went up past the page's top is under the band, unseen)
-        top = max(oy + (BAND_TOP - moved) * K, oy)
+        top = band_top(moved, oy)
         page_end = (LH - m("MOB_SAFE_UP")) * K
         bottom = min(oy + (BAND_TOP + BAND_H - moved) * K, page_end)
         # measured left of the floating toolbar, which may cover the

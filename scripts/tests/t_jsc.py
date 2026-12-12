@@ -32,7 +32,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ptest                 # noqa: E402
@@ -57,12 +56,9 @@ def node(path):
 
 
 def wait_after(q, seen, text, timeout):
-    end = time.time() + timeout
-    while time.time() < end:
-        if text in q.serial()[seen:]:
-            break
-        time.sleep(0.5)
-    return q.serial()[seen:]
+    """What arrived after 'seen', up to the end of the text's line: the
+    exit code is the last thing on the line waited for"""
+    return q.wait_after(seen, text, timeout, line=True)
 
 
 def run(q, command, timeout=60):
@@ -130,6 +126,7 @@ def main():
                  ram_mib=512)
         try:
             check("the desktop came up", q.wait_desktop())
+            q.wait_acpica()
             q.click_desktop()
             got, code = run(q, "run jsc -e print(6*7,typeof(WebAssembly))")
             check(f"jsc evaluates an expression from the command line "

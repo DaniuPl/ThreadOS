@@ -106,8 +106,10 @@ def main():
             q.mouse_home()
             q.mouse_goto(300, 300)
             # A file in the account's home, where the shell behind the
-            # desktop stands
-            q.command("write notes.txt a line to find", "written",
+            # desktop stands. Named so no program is: "notes" would find
+            # the Notes program first - of two as good, a program comes
+            # before a file
+            q.command("write letter.txt a line to find", "written",
                       timeout=20)
 
             # --- notifications --------------------------------------------
@@ -243,10 +245,10 @@ def main():
             q.sendkey("esc")
             time.sleep(0.5)
             before = q.dock_windows()
-            search(q, "notes")
+            search(q, "letter")
             rows = found(q)
             check("a file in the account's home is found (%s)" % rows,
-                  ("notes.txt", "File", True) in rows)
+                  ("letter.txt", "File", True) in rows)
             q.sendkey("ret")
             time.sleep(4)
             check("and taking it opens it in a window of its own",
@@ -260,7 +262,7 @@ def main():
             title = q.window_title(ex, ey)
             check("in the editor ('%s')" % title, title.startswith("Editor"))
             check("and the editor has that file open ('%s')" % title,
-                  "notes.txt" in title)
+                  "letter.txt" in title)
         finally:
             q.close()
     finally:

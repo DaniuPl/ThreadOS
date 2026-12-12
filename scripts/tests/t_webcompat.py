@@ -144,25 +144,21 @@ def compat(e):
 
     seen = len(q.serial())
     visit(e, "/cookie.html", "Web: Cookie")
-    end, line = time.time() + 10, None
-    while time.time() < end and line is None:
-        for ln in q.serial()[seen:].splitlines():
-            if ln.startswith("[js] cookie "):
-                line = ln[len("[js] cookie "):]
-        time.sleep(0.3)
+    # (whole lines only: the port brings a line a character at a time)
+    out = q.wait_after(seen, "[js] cookie ", 10, line=True)
+    line = next((ln[len("[js] cookie "):] for ln in
+                 reversed(out.splitlines())
+                 if ln.startswith("[js] cookie ")), None)
     check(f"document.cookie keeps what scripts set, by name, and drops what "
           f"has expired ({line!r})", line == "[] [b=two] two")
 
     want = node_urls()
     seen = len(q.serial())
     visit(e, "/urls.html", "Web: URLs")
-    end = time.time() + 10
-    got = None
-    while time.time() < end and got is None:
-        for ln in q.serial()[seen:].splitlines():
-            if ln.startswith("[js] urls "):
-                got = json.loads(ln[len("[js] urls "):])
-        time.sleep(0.3)
+    out = q.wait_after(seen, "[js] urls ", 10, line=True)
+    got = next((json.loads(ln[len("[js] urls "):]) for ln in
+                reversed(out.splitlines())
+                if ln.startswith("[js] urls ")), None)
     if want is None:
         check("Node.js is here to compare URL with (it is not: skipped)", True)
         return

@@ -56,15 +56,10 @@ def ui(e):
         q.sendkey("ctrl-f")
         time.sleep(0.5)
         typed(q, text)
-        end = time.time() + 10
-        said = ""
-        while time.time() < end:
-            lines = [ln for ln in q.serial()[seen0:].splitlines()
-                     if ln.startswith(f"[web] find '{text}'")]
-            said = lines[-1] if lines else ""
-            if said:
-                break
-            time.sleep(0.3)
+        # its line ended: how many it found comes last on it
+        out = q.wait_after(seen0, f"[web] find '{text}'", 10, line=True)
+        said = next((ln for ln in reversed(out.splitlines())
+                     if ln.startswith(f"[web] find '{text}'")), "")
         q.sendkey("esc")
         time.sleep(0.3)
         return said
@@ -143,13 +138,11 @@ def ui(e):
     q.sendkey("pgdn")
     time.sleep(1)
     save = click_first((0xE6, 0xE6, 0xEA), page2)
-    end = time.time() + 15
-    while time.time() < end and "settings saved" not in q.serial()[seen:]:
-        time.sleep(0.3)
+    out = q.wait_after(seen, "settings saved", 15, line=True)
     check(f"in the settings, a click unticks JavaScript and the button saves "
           f"it ({n_before} -> {n_after} tick pixels)",
           n_after < n_before and save is not None and
-          "[web] settings saved: javascript=0 images=1" in q.serial()[seen:])
+          "[web] settings saved: javascript=0 images=1" in out)
     seen = len(q.serial())
     got = visit(e, "/js.html", "Web: JS page")
     time.sleep(2)
@@ -171,7 +164,9 @@ def ui(e):
     seen = len(q.serial())
     click_first((0x80, 0x60, 0x40), page2)
     time.sleep(2)
-    blocked = "[web] blocked about:history?clear=all" in q.serial()[seen:]
+    # (polled: on a loaded host the click can be taken later than that)
+    blocked = "[web] blocked about:history?clear=all" in q.wait_after(
+        seen, "[web] blocked about:history?clear=all", 10)
     title = q.window_title(*geom)
     menu(1)
     wait_title(q, geom, "Web: History")
@@ -206,7 +201,9 @@ def ctrl_click(e):
         end = time.time() + timeout
         said = []
         while time.time() < end:
-            said = re.findall(r"\[web\] tabs: (\d+), at (\d+)", q.serial()[seen:])
+            # (each line to its end: a figure could be half there)
+            said = re.findall(r"\[web\] tabs: (\d+), at (\d+)\r?\n",
+                              q.serial()[seen:])
             if said and said[-1] == want:
                 break
             time.sleep(0.3)
@@ -232,7 +229,7 @@ def ctrl_click(e):
     visit(e, "/page.html", "Web: Test page")
     # (the menu's pages are in tabs of their own by now: counted from
     # where things stand)
-    now = re.findall(r"\[web\] tabs: (\d+), at (\d+)", q.serial())
+    now = re.findall(r"\[web\] tabs: (\d+), at (\d+)\r?\n", q.serial())
     n, at = (int(now[-1][0]), int(now[-1][1])) if now else (1, 1)
     page2 = (page[0], page[1] + (tab_h if n > 1 else 0), page[2] - 20, page[3])
     seen = len(q.serial())
@@ -270,7 +267,13 @@ def ctrl_click(e):
     time.sleep(1.5)
     link_click((0x80, 0x60, 0x40), region, button="middle")
     time.sleep(1.5)
+    # (polled: on a loaded host the second refusal can come later)
+    end = time.time() + 10
     said = q.serial()[seen:]
+    while time.time() < end and said.count(
+            "[web] blocked about:history?clear=all") < 2:
+        time.sleep(0.3)
+        said = q.serial()[seen:]
     check(f"Ctrl and the middle button alike refuse a page's link to "
           f"about:history ({said.count('[web] blocked about:history')} "
           f"refused, {q.window_title(*geom)!r})",

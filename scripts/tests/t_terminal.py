@@ -86,10 +86,11 @@ def after(seen, line):
 
 def shell(q, cmd, want):
     """A command for the kernel's own shell: the desktop takes the keys
-    from the terminal, and the answer comes on the serial port"""
+    from the terminal, and the answer comes on the serial port - up to
+    the end of the line 'want' is on"""
     q.click_desktop()
     time.sleep(0.5)
-    out = q.command(cmd, want, timeout=15)
+    out = q.command(cmd, want, timeout=15, line=True)
     q.click(CX + 200, CY + 150)        # the keys back to the terminal
     time.sleep(0.5)
     q.mouse_goto(600, 440)
@@ -114,7 +115,9 @@ def session(q, tag, bits, ram_re):
     # --- files, made here and found by the kernel ---------------------
     # (the kernel's shell starts in the profile's home: into the root)
     shell(q, "cd /", None)
-    shell(q, "write /note.txt the kernel wrote this", "wrote")
+    # "written", the answer: the command itself has "wrote" in it,
+    # and the shell echoes what is typed
+    shell(q, "write /note.txt the kernel wrote this", "written")
     run(q, "cp note.txt copy.txt")
     run(q, "mkdir box")
     run(q, "mv copy.txt box/moved.txt")
@@ -123,7 +126,9 @@ def session(q, tag, bits, ram_re):
     check("%s cp, mkdir and mv put the kernel's file in box/moved.txt - "
           "the kernel's own 'cat' reads it there" % tag,
           "the kernel wrote this" in got)
-    fls = shell(q, "fls", "made.txt")
+    # The whole listing, to its last line: what is checked for, and
+    # what must not be there, can come after made.txt
+    fls = shell(q, "fls", "Used:")
     check("%s touch made an empty file, and the copy left the top "
           "('fls' lists made.txt, box/, not copy.txt)" % tag,
           "made.txt" in fls and "box/" in fls and "copy.txt" not in fls)

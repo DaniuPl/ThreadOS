@@ -67,11 +67,11 @@ def main():
         q64 = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog64, nic="e1000",
                    qemu="qemu-system-x86_64")
         try:
-            start = q64.wait_serial("Network:", timeout=90)
+            start = q64.wait_serial_line("Network:", timeout=90)
             check("the kernel finds the e1000 card and says which it is",
                   re.search(r"Network: e1000 ([0-9a-f]+:){5}", start) is not None)
 
-            lease = q64.wait_serial("DHCP: granted", timeout=40)
+            lease = q64.wait_serial_line("DHCP: granted", timeout=40)
             check("DHCP over the e1000 granted an address",
                   "granted 10.0.2.15" in lease)
 
@@ -84,11 +84,13 @@ def main():
             # ICMP: slirp's gateway answers, so the frame really went
             # out and really came back
             pong = q64.command("ping 10.0.2.2", "--- statistics:",
-                                 timeout=40)
+                                 timeout=40, line=True)
             check("ping over the e1000: every packet came back",
                   "sent 3, received 3" in pong)
 
-            arp = q64.command("arp", "thread64>", timeout=20)
+            # From the gateway's entry to the prompt after it: the
+            # prompt after ping's last line may still be on its way
+            arp = q64.to_prompt("arp", "10.0.2.2", timeout=20)
             check("the ARP table knows the gateway's hardware address",
                   re.search(r"10\.0\.2\.2\s+([0-9a-f]+:){5}", arp)
                   is not None)
@@ -100,7 +102,9 @@ def main():
                   "[httpget] HTTP 200" in page and
                   "ThreadOS TCP works" in page)
 
-            count = q64.command("ifconfig", "thread64>", timeout=20)
+            # From its first line to the prompt after it: the end of
+            # httpget's last line, and its prompt, may still be coming
+            count = q64.to_prompt("ifconfig", "eth0  ", timeout=20)
             m = re.search(r"RX (\d+) packets, TX (\d+) packets", count)
             check("the counters show traffic both ways",
                   m is not None and int(m.group(1)) > 10

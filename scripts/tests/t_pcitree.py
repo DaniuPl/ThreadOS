@@ -34,6 +34,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
@@ -97,7 +98,8 @@ def main():
               "Network: e1000" in out)
         check("and DHCP gives it its address through the bridge",
               "DHCP: granted 10.0.2.15" in out)
-        out = q.command("ping 10.0.2.2", "--- statistics", timeout=40)
+        out = q.command("ping 10.0.2.2", "--- statistics", timeout=40,
+                        line=True)
         m = re.search(r"sent (\d+), received (\d+)", out)
         check("and the host answers a ping through it (%s of %s)"
               % (m.group(2) if m else "-", m.group(1) if m else "-"),
@@ -111,7 +113,7 @@ def main():
         check("the system takes a sound controller with a codec on it",
               "Sound: Intel HDA" in out)
         before = os.path.getsize(wav) - 44 if os.path.exists(wav) else 0
-        out = q.command("beep 440 200", "beep:", timeout=30)
+        out = q.command("beep 440 200", "beep:", timeout=30, line=True)
         check("'beep' does not refuse", "there is no sound" not in out)
         tone = None
         for _ in range(20):
@@ -119,7 +121,7 @@ def main():
                 else None
             if tone and tone[1] >= 150:
                 break
-            q.wait_serial("thread64>", timeout=1)
+            time.sleep(0.5)
         check("the tone comes out of the second controller's codec",
               tone is not None)
         if tone:

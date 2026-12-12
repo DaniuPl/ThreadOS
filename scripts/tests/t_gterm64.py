@@ -205,10 +205,16 @@ def main():
             check("and its output is UNDER the command, not overwritten by the prompt",
                   cmd_at >= 0 and out_at > cmd_at)
 
+            seen = len(q.serial())
             q.sendkey("ctrl-d")
             rows = wait_for(q, "^D", geom)
+            # "^D" is the terminal's own echo of the key, drawn before it
+            # closes the pipe: that the shell has ended, the kernel says
+            out = q.wait_after(seen, "process 'ush64' has ended",
+                               timeout=20)
             check("Ctrl+D ends the shell in long mode too",
-                  "^D" in "\n".join(rows))
+                  "^D" in "\n".join(rows)
+                  and "process 'ush64' has ended" in out)
 
             # --- and the desktop is alive after all that --------------
             w, h, at = q.screen_raw()

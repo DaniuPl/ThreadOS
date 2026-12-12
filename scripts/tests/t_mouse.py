@@ -37,8 +37,9 @@ def main():
     slog = tempfile.mktemp(suffix=".log")
     q = Qemu(KERNEL, INITRD, serial=slog)
     try:
-        boot = q.wait_serial("PS/2 keyboard", timeout=90)
-        time.sleep(0.5)
+        # The check reads the end of the line - the wheel - so the wait
+        # is for the whole line, not its first words and a fixed pause
+        boot = q.wait_serial_line("PS/2 keyboard", timeout=90)
         check("the machine negotiated a fourth byte - the wheel",
               "PS/2 keyboard (IRQ 1) and mouse (IRQ 12), wheel: yes"
               in q.serial())

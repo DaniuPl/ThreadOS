@@ -58,7 +58,7 @@ def main():
 
             # --- the first tone
             before = os.path.getsize(wav) - 44 if os.path.exists(wav) else 0
-            out = q.command("beep 440 200", "beep:", timeout=30)
+            out = q.command("beep 440 200", "beep:", timeout=30, line=True)
             check("'beep' does not refuse", "there is no sound" not in out)
             time.sleep(2)
             tone = wav_tone(wav, max(before, 0))
@@ -83,7 +83,7 @@ def main():
                       850 <= hz <= 910)
                 check("and shorter (%.0f ms)" % ms, 60 <= ms <= 160)
 
-            out = q.command("beep 3 100", "beep:", timeout=20)
+            out = q.command("beep 3 100", "beep:", timeout=20, line=True)
             check("a frequency nobody can hear is refused",
                   "is not a sound" in out)
 
@@ -91,7 +91,7 @@ def main():
             # as it has, so the percentage is of that; what a test can
             # say for certain is that louder is louder, quieter is
             # quieter and silence is silent.
-            out = q.command("volume", "volume:", timeout=20)
+            out = q.command("volume", "volume:", timeout=20, line=True)
             check("the system says how loud it is and what it computes that from",
                   "%" in out and "steps in the codec" in out)
 
@@ -113,7 +113,7 @@ def main():
             check("at 5%% quieter still (%d)" % low, low < third)
             quiet = loud_after("volume mute")
             check("and after 'mute' nothing comes out (%d)" % quiet, quiet == 0)
-            out = q.command("volume mute", "volume:", timeout=20)
+            out = q.command("volume mute", "volume:", timeout=20, line=True)
             check("and a second 'mute' turns it back on",
                   "audible again" in out)
         finally:
@@ -225,7 +225,7 @@ def main():
             out = q2.wait_serial("The 64-bit system is ready", timeout=90)
             check("a machine with no card says so outright",
                   "there is no HDA controller on the PCI bus" in out)
-            out = q2.command("beep", "beep:", timeout=20)
+            out = q2.command("beep", "beep:", timeout=20, line=True)
             check("and 'beep' on it refuses instead of pretending",
                   "there is no sound" in out)
         finally:

@@ -72,16 +72,14 @@ def host_verify(path, pub):
 
 
 def run(q, command, end, timeout=60, password=False):
+    """What came on the port after 'command', to the end of the line
+    'end' is on: the exit code follows it"""
     seen = len(q.serial())
     if password:
         q.sudo(command, end, timeout=timeout)
     else:
         q.type_line(command)
-    deadline = time.time() + timeout
-    while time.time() < deadline and end not in q.serial()[seen:]:
-        time.sleep(0.5)
-    time.sleep(0.3)
-    return q.serial()[seen:]
+    return q.wait_after(seen, end, timeout, line=True)
 
 
 def main():
@@ -179,8 +177,10 @@ def main():
                       "runs tappplain\n" in out.replace("\r", "") and
                       "arm " not in out)
                 out = run(q, "run tapphi out of a package", "[tapphi] done")
+                # Twice: the shell echoes the line typed, then the
+                # program prints its words
                 check("a package's program runs by its name",
-                      "out of a package" in out and
+                      out.count("out of a package") >= 2 and
                       "[tapphi] done, exit code 0" in out)
 
                 out = run(q, "run tapp verify hello", "[tapp] done")
@@ -237,13 +237,10 @@ def main():
                       name == "Hello")
                 seen = len(q.serial())
                 q.click(*dock_tile(DOCK_N, n_l=DOCK_N + 1, **q._wh({})))
-                end = time.time() + 30
-                while time.time() < end and "'tapphi' has ended" not in \
-                        q.serial()[seen:]:
-                    time.sleep(0.5)
+                out = q.wait_after(seen, "'tapphi' has ended", 30,
+                                   line=True)
                 check("and a click on it starts hello's program",
-                      "process 'tapphi' has ended (code 0)"
-                      in q.serial()[seen:])
+                      "process 'tapphi' has ended (code 0)" in out)
 
                 # --- the window a package opens in: on a system that was
                 # not started from its disk, Install is told what the

@@ -82,7 +82,7 @@ def main():
             # What DHCP handed over has to be what slirp gives: the
             # address, the gateway and the name server are slirp's
             # fixed ones, and the card is the one QEMU was given
-            ifc = q.command("ifconfig", "RX ", timeout=25)
+            ifc = q.command("ifconfig", "RX ", timeout=25, line=True)
             check("ifconfig names the card that answered",
                   "eth0  RTL8139, MAC" in ifc)
             check("ifconfig shows the address, the gateway and the DNS "
@@ -96,7 +96,7 @@ def main():
             seen = len(q.serial())
             q.type_line("ping 10.0.2.2")
             q.type_line("dns 10.0.2.3")
-            pong = q.wait_serial("DNS server set to", timeout=40)[seen:]
+            pong = q.wait_serial_line("DNS server set to", timeout=40)[seen:]
             m = re.search(r"sent (\d+), received (\d+)", pong)
             check("ping: every echo came back from the gateway"
                   + (f" ({m.group(2)}/{m.group(1)})" if m else ""),
@@ -125,10 +125,9 @@ def main():
                 finally:
                     dns_stop()
 
-            seen = len(q.serial())
-            q.type_line(f"run unet64 10.0.2.2 {http_port}")
-            out = q.wait_serial("[unet64] done, exit code",
-                                timeout=60)[seen:]
+            out = q.command(f"run unet64 10.0.2.2 {http_port}",
+                            "[unet64] done, exit code", timeout=60,
+                            line=True)
 
             m = re.search(r"my address (\d+\.\d+\.\d+\.\d+), "
                           r"gateway (\d+\.\d+\.\d+\.\d+)", out)
@@ -159,13 +158,13 @@ def main():
             # the file is emptied when it is opened, not just written
             # from its start (O_TRUNC, which the 64-bit side of the
             # shared programs used to drop on the way to the kernel)
+            # Each download's own end: the first one's is in the log
+            # when the second starts
             for name in ("long.txt", "short.txt"):
-                seen = len(q.serial())
-                q.type_line(f"run httpget 10.0.2.2 {http_port} /{name} got.txt")
-                q.wait_serial("[httpget] done, exit code", timeout=60)
-            seen = len(q.serial())
-            q.type_line("run ucat64 got.txt")
-            out = q.wait_serial("[ucat64] done, exit code", timeout=30)[seen:]
+                q.command(f"run httpget 10.0.2.2 {http_port} /{name} got.txt",
+                          "[httpget] done, exit code", timeout=60)
+            out = q.command("run ucat64 got.txt", "[ucat64] done, exit code",
+                            timeout=30)
             check("a shorter download over a longer file leaves only the "
                   "shorter one", SHORT.decode().strip() in out and
                   "the first download" not in out)
@@ -176,7 +175,8 @@ def main():
                 m = re.search(r"RX (\d+) packets, TX (\d+) packets", text)
                 return (int(m.group(1)), int(m.group(2))) if m else None
             before = counters(ifc)
-            after = counters(q.command("ifconfig", "RX ", timeout=25))
+            after = counters(q.command("ifconfig", "RX ", timeout=25,
+                                       line=True))
             check(f"the RX/TX packet counters grow ({before} -> {after})",
                   before is not None and after is not None
                   and after[0] > before[0] and after[1] > before[1])

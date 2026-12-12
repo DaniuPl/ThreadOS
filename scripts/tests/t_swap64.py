@@ -91,7 +91,7 @@ def main():
         q = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog, disk=disk,
                  sata=True, ram_mib=RAM_MIB, qemu="qemu-system-x86_64")
         try:
-            start = q.wait_serial("Page swapping:", timeout=90)
+            start = q.wait_serial_line("Page swapping:", timeout=90)
             check("the swap file was created on the disk",
                   re.search(r"Page swapping: \d+ KiB on the disk \(swap\.sys\)",
                             start) is not None)
@@ -102,7 +102,7 @@ def main():
             free_kib = int(m.group(1)) if m else RAM_MIB * 1024
             request = -(-free_kib // 1024) + OVER_MIB
             q.type_line("run swaptest64 %d" % request)
-            out = q.wait_serial("[swaptest64] all", timeout=240)
+            out = q.wait_serial_line("[swaptest64] all", timeout=240)
             check("the program got more memory than the machine has free "
                   "(%d MiB, %d KiB free)" % (request, free_kib),
                   m is not None
@@ -113,7 +113,9 @@ def main():
             # Without this the test would pass even if swapping never
             # started at all
             # Only what this 'mem' says: the one above is on the port too
-            stan = q.command("mem", "thread64>", timeout=20)
+            # Read to the prompt after its answer: the prompt that ends
+            # the program's run can still come after 'mem' is typed
+            stan = q.to_prompt("mem", "Memory:", timeout=20)
             m = re.search(r"Swap: \d+/\d+ pages on disk "
                           r"\(evicted (\d+), fetched (\d+)\)", stan)
             # At least the pages beyond the free memory went out - over
@@ -152,8 +154,10 @@ def main():
             # lies on the disk has no frame to share, and when the copy
             # passed over it the child found a fresh page of zeros
             # there. Both read everything back, the child first.
+            # mem's answer to the prompt after it: the prompt that ends
+            # the second pass can still come after 'mem' is typed
             m = re.search(r"\((\d+) KiB free\)",
-                          q.command("mem", "thread64>", timeout=20))
+                          q.to_prompt("mem", "Memory:", timeout=20))
             free_kib = int(m.group(1)) if m else RAM_MIB * 1024
             evicted = swap_stat(q)
             request = free_kib // 1024 + FORK_OVER_MIB
@@ -190,7 +194,7 @@ def main():
             free_kib = int(m.group(1)) if m else RAM_MIB * 1024
             request = -(-free_kib // 1024) + EDGE_OVER_MIB
             out = q.command("run swaptest64 %d edge" % request,
-                            "[swaptest64] done", timeout=300)
+                            "[swaptest64] done", timeout=300, line=True)
             m = re.search(r"edge: (\d+) of (\d+) new tables with one frame "
                           r"left, all \d+ pages came back whole", out)
             check("a page that needs a new table, touched with one frame "
@@ -218,8 +222,10 @@ def main():
             start = len(q.serial())
             q.type_line("runw swaptest64 %d shrink /shrunk" % request)
             end = time.time() + 240
+            # Until the line has ended: the size is at its end
             while (time.time() < end and
-                   "[swaptest64] gave back" not in q.serial()[start:]):
+                   q.line_end(q.serial()[start:],
+                              "[swaptest64] gave back") < 0):
                 time.sleep(0.5)
             given = ("[swaptest64] gave back %d MiB" % request
                      in q.serial()[start:])

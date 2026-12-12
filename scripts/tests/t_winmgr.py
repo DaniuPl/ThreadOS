@@ -119,7 +119,10 @@ def main():
             q.mouse_goto(600, 430)
             time.sleep(1)
 
-            log = q.serial()
+            # (polled: on a loaded host the program can take longer
+            # than the four seconds above to end)
+            log = q.wait_after(0, "process 'gterm' has ended",
+                               timeout=20, line=True)
             check("the program ended BY ITSELF, with code zero",
                   "process \'gterm\' has ended (code 0)" in log)
 
@@ -158,7 +161,10 @@ def main():
             q2.mouse_goto(600, 430)
             time.sleep(1)
 
-            log = q2.serial()
+            # (the grace is counted in the desktop's frames, and a
+            # loaded host draws fewer of them: polled, not read once)
+            log = q2.wait_after(0, ["killed", "code -9",
+                                    "the 'gdeaf' process"], timeout=30)
             check("the desktop stopped asking and killed the program",
                   "killed" in log or "code -9" in log or
                   "the 'gdeaf' process" in log)

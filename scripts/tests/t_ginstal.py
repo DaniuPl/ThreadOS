@@ -224,7 +224,7 @@ def main():
             # there is nowhere to save the setting - it holds for this
             # boot, which is all the installer needs.
             q.command("sudo set language pl", "password:", timeout=30)
-            said = q.command("thread", "set:", timeout=30)
+            said = q.command("thread", "set:", timeout=30, line=True)
             check("the language is set for this boot, with no disk to "
                   "keep it on", "could not write 'language'" in said)
             seen = len(q.serial())

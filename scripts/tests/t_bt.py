@@ -72,7 +72,7 @@ def with_adapter(eir):
         try:
             q.wait_serial("thread64>", timeout=90)
             try:
-                q.wait_serial("[ OK ] Bluetooth:", timeout=60)
+                q.wait_serial_line("[ OK ] Bluetooth:", timeout=60)
             except Exception:
                 pass
             line = next((l for l in q.serial().splitlines()
@@ -86,7 +86,8 @@ def with_adapter(eir):
                   "inquiry results (bit 46) through (%016x)" % mask,
                   mask >> 61 & 1 and mask >> 46 & 1)
 
-            out = q.command("bt scan 4", "bt: devices heard", timeout=90)
+            out = q.command("bt scan 4", "bt: devices heard", timeout=90,
+                            line=True)
             found = dict(re.findall(r"^\s+([0-9a-f:]{17})\s+(.*?)\s*$", out,
                                     re.M))
             check("the phone is found by its name (%s)"
@@ -135,14 +136,10 @@ WATCH, KEYBOARD = "c0:ff:ee:00:11:22", "d0:0d:fe:ed:00:33"
 
 
 def said(q, mark, text, timeout):
-    """What the port said from 'mark' on, once 'text' is in it (or the
-    time is up)"""
-    end = time.time() + timeout
-    out = q.serial()[mark:]
-    while text not in out and time.time() < end:
-        time.sleep(0.3)
-        out = q.serial()[mark:]
-    return out
+    """What the port said from 'mark' on, once 'text' is in it and the
+    line it is on has ended (or the time is up): how a pairing went -
+    encrypted, the key kept, why not - follows the words waited for"""
+    return q.wait_after(mark, text, timeout, line=True)
 
 
 def le_pairing(q, bt):
@@ -235,7 +232,7 @@ def pairing():
             q.command("bt scan 4", "bt: devices heard", timeout=90)
             seen = len(q.serial())
             q.type_line("bt pair " + PHONE)
-            q.wait_serial("does it show", timeout=60)
+            q.wait_serial_line("does it show", timeout=60)
             line = next((l for l in q.serial()[seen:].splitlines()
                          if "does it show" in l), "")
             check("the number both screens show is the controller's, six "
@@ -250,13 +247,19 @@ def pairing():
             check("asked for a key it does not have, it says so (a negative "
                   "reply)", len(bt.sent(LINK_KEY_NEG)) == 1)
             seen = len(q.serial())
-            out = q.command("bt yes", "[bt] paired with", timeout=30)
+            out = q.command("bt yes", "[bt] paired with", timeout=30,
+                            line=True)
             check("confirmed: paired, and the link encrypted ('%s')"
                   % next((l.strip() for l in out.splitlines()
                           if "paired with" in l), ""),
                   "[bt] paired with Pixel 8, encrypted" in out and
                   len(bt.sent(USER_CONFIRM)) == 1 and
                   len(bt.sent(SET_ENCRYPTION)) == 1)
+            # bt.c says it paired before it closes the link, and the
+            # Disconnect still has to reach the adapter: polled for
+            end = time.time() + 10
+            while time.time() < end and not bt.sent(DISCONNECT):
+                time.sleep(0.3)
             check("and the connection closed after (dedicated bonding)",
                   len(bt.sent(DISCONNECT)) == 1)
             out = q.command("bt", "( 'bt scan'", timeout=20)
@@ -264,7 +267,7 @@ def pairing():
                   "paired:  %s  Pixel 8" % PHONE in out)
             # Again: the key kept, nothing asked
             out = q.command("bt pair " + PHONE, "[bt] paired with",
-                            timeout=60)
+                            timeout=60, line=True)
             replies = bt.sent(LINK_KEY_REPLY)
             check("paired again: the key kept answers the controller - the "
                   "very key it gave - and nothing is asked",
@@ -289,17 +292,21 @@ def pairing():
             check("after a restart, still paired (the key kept on the "
                   "disk)", "paired:  %s  Pixel 8" % PHONE in out)
             out = q.command("bt pair " + PHONE, "[bt] paired with",
-                            timeout=60)
+                            timeout=60, line=True)
             replies = bt.sent(LINK_KEY_REPLY)
             check("and the kept key still answers for it",
                   "(the key kept from before)" in out and
                   replies and replies[-1][6:] == bt.link_key)
-            out = q.command("bt forget " + PHONE, "bt:", timeout=20)
+            out = q.command("bt forget " + PHONE, "bt:", timeout=20,
+                            line=True)
             check("'bt forget' forgets it", "forgotten" in out)
             q.command("bt scan 4", "bt: devices heard", timeout=90)
+            # Since this pairing: the first one asked the same
+            seen = len(q.serial())
             q.type_line("bt pair " + PHONE)
-            q.wait_serial("does it show", timeout=60)
-            out = q.command("bt no", "[bt] not paired", timeout=30)
+            q.wait_after(seen, "does it show", 60)
+            out = q.command("bt no", "[bt] not paired", timeout=30,
+                            line=True)
             check("forgotten, it is asked again; refused here, not paired "
                   "('%s')" % next((l.strip() for l in out.splitlines()
                                    if "not paired" in l), ""),
@@ -348,7 +355,7 @@ def main():
             q.wait_serial("thread64>", timeout=90)
 
             # --- the machine has no adapter, and has to say so --------
-            out = q.command("bt", "bt:", timeout=20)
+            out = q.command("bt", "bt:", timeout=20, line=True)
             check("the system does not pretend to have Bluetooth",
                   "there is no adapter" in out)
             check("and says why there is none",
@@ -404,7 +411,7 @@ def main():
                   "00:1a:7d:da:71:13" in out)
 
             # A scan with no adapter must refuse, not pretend
-            out = q.command("bt scan 1", "bt:", timeout=30)
+            out = q.command("bt scan 1", "bt:", timeout=30, line=True)
             check("a scan with no adapter refuses instead of showing an empty list",
                   "there is no adapter" in out
                   and "devices heard" not in out)

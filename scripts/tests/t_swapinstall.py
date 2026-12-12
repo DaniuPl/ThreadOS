@@ -94,21 +94,15 @@ def blank(path, mib):
         fh.truncate(mib * 1024 * 1024)
 
 
-def after(q, start, texts, timeout):
+def after(q, start, texts, timeout, line=False):
     """What the port got since 'start' once one of 'texts' is in it (or
-    the time is up)"""
-    end = time.time() + timeout
-    while time.time() < end:
-        fresh = q.serial()[start:]
-        if any(t in fresh for t in texts):
-            return fresh
-        time.sleep(0.5)
-    return q.serial()[start:]
+    the time is up) - with line=True once its line has ended too"""
+    return q.wait_after(start, texts, timeout, line)
 
 
 def mem(q):
     """(KiB free, (pages in the swap file, its size, evicted, fetched))"""
-    out = q.command("mem", "Swap:", timeout=30)
+    out = q.command("mem", "Swap:", timeout=30, line=True)
     m = re.search(r"\((\d+) KiB free\)", out)
     s = re.search(r"Swap: (\d+)/(\d+) pages on disk "
                   r"\(evicted (\d+), fetched (\d+)\)", out)
@@ -122,7 +116,8 @@ def hold(q, mib, name, timeout):
     start = len(q.serial())
     q.type_line("runw swaptest64 %d hold /%s" % (mib, name))
     out = after(q, start, ["[swaptest64 /%s] holding" % name,
-                           "[swaptest64 /%s] sbrk" % name], timeout)
+                           "[swaptest64 /%s] sbrk" % name], timeout,
+                line=True)
     return "[swaptest64 /%s] holding %d MiB" % (name, mib) in out
 
 
@@ -528,7 +523,7 @@ def format_over(work):
               swap is not None and swap[0] >= LEAST_SWAPPED)
 
         said = q.sudo("format", "Type YES")
-        said += q.command("YES", "format:", timeout=120)
+        said += q.command("YES", "format:", timeout=120, line=True)
         check("with the swapped pages unable to come back, 'format' says "
               "so and formats nothing",
               "nothing was formatted" in said and
@@ -546,7 +541,7 @@ def format_over(work):
               swap is not None and swap[0] >= LEAST_SWAPPED)
 
         said = q.sudo("format", "Type YES")
-        said += q.command("YES", "format:", timeout=300)
+        said += q.command("YES", "format:", timeout=300, line=True)
         m = re.search(r"Page swapping: off, (\d+) pages back in memory", said)
         check("with room, the swapped pages come back into memory before "
               "the disk is formatted (%s)" % (m.group(1) if m else "-"),

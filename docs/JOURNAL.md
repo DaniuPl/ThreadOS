@@ -13226,3 +13226,88 @@ works and is checked by `make test`.
       copies a page out before it clears the page's dirty bit, so what
       another thread writes in between is not written back unless the
       page is written to again.
+
+- [x] **Serial checks wait for what they read: a mode that cuts the log
+      where the wait stopped, and what it found**
+      (scripts/ptest.py, 159 files in scripts/tests/)
+      QEMU writes the serial log a byte at a time. A wait that returns
+      as soon as its text is in, followed by a check that reads past
+      that text - the rest of its line, the next one, a program's
+      answer after the shell's echo of the command - passes on an idle
+      machine and fails now and then on a loaded one. The previous
+      entry met one: threadboot read the loader's ACPI line
+      half-written.
+      PTEST_SERIAL_CUT=1 turns that "now and then" into "every time":
+      a wait hands back only what it is sure of, the log up to the
+      text it waited for (to the end of that text's line, for a wait
+      on a line), and a FAIL that follows names the wait it was cut
+      after. Run over all 227 groups it gave 4547 checks passed and
+      322 failed in 88 groups, 183 of them naming their wait.
+      The helpers the tests now wait with: wait_after(since, text,
+      timeout, line) reads from an offset taken before a command, a
+      click or a key, takes a list of texts any of which will do, and
+      with line=True waits for the end of the line its text is on;
+      command() and sudo() take line= as well; to_prompt() reads a
+      command's answer to the prompt after it, for a listing whose
+      every line counts or a check that a line is NOT there; ps()
+      gives the kernel's task list whole; wait_acpica() waits for
+      ACPICA's start to end, because its "ACPI:" lines come from a
+      thread of their own beside the shell and on a busy host land
+      among a program's output that is held to glibc's line by line
+      (fourteen groups wait for it, t_libc and t_pthread among them).
+      command() and sudo() also type only once every console's shell
+      has printed its first prompt (shells_up). The four print theirs
+      in whatever order their threads run - the first console's often
+      last, after its list of commands - and a command typed after the
+      first prompt could take another console's for its own, or a
+      word of that list for its answer. foreigndisk and usbmouse did,
+      in 3 runs of 3 under load before and in none of 5 after.
+      sudo() with no text to wait for looked for "\nthread64" to know
+      the command was done; the port ends a line with "\n\r"
+      (kernel/serial.c), so it never matched and every such call ran
+      to its timeout. It waits for the prompt now; no test called it
+      that way yet.
+      Besides the half-read lines, the sweep found waits that could
+      not end early and checks that could not fail. t_usbnet waited
+      for "statystyki", a word the English ping never prints, and
+      t_users for "passwd", which a successful passwd does not print:
+      each ran to its timeout every time and passed anyway. t_tapp
+      checked that a packaged program's words were in its output, and
+      the shell's echo of the command line held them already: they
+      must be there twice now. t_session's Esc check looked for
+      "unknown command", which the kernel's shell never writes in
+      lower case, and a stray key is echoed long before any Enter: it
+      looks for that echo now. Fixed sleeps followed by one read of
+      the log became polls with a timeout (t_winkeys, t_winmgr,
+      t_webui, t_multiuser and others).
+      Three failures were not races. t_wc counted every page with PWT
+      as a user of PAT entry 1, but a page with PCD too takes entry 3,
+      uncached, as the kernel's view of the space past the end of RAM
+      does: it counts PWT alone now. t_notify searched for "notes" to
+      find a file and got the Notes program, which of two as good
+      comes first: the file is letter.txt. t_arm64tablet modelled the
+      status bar as the shell's own colour; it takes the window's top
+      row (mobile.c, winmob_edge_colour), so while Weft's red test band
+      lies across that row the red begins at the screen's top
+      (band_top in t_arm64weft, which both tests use). arm64libs
+      failed on a stale aarch64 glibtest left in a build directory, and
+      passed once it was rebuilt.
+      Reviewers then read every test the change touched, in 17
+      batches, for the same faults left behind or brought in, and a
+      second reader tried to refute each finding before it counted: 87
+      of 89 held. Waits matched by a line an earlier step had printed
+      (a shade opened twice, Notes opened from the dock twice, the
+      prompt of the command before), checks met by the shell's echo,
+      reads made before the answer could be there. All but two are in:
+      one was folded into another, and one would have deleted the
+      claim that a tap on Weft's hidden toolbar clicks nothing on the
+      phone - the page it uses answers clicks only near its top, so
+      that claim cannot fail as it stands. It stays, and wants a page
+      that listens where the tap lands. The review also found a
+      setting nothing read (the next entry but one).
+      Before the review, 139 groups rerun cut gave 3173 checks passed
+      and 14 failed, all in six groups whose causes are above or in the
+      next entry. With everything in, the 71 groups rerun after it
+      passed 842 and 785 checks with none failed but isoinstall's two,
+      whose disc was older than its kernel until it was rebuilt; the
+      whole suite, 227 groups, passed 4963 checks with none failed.

@@ -71,13 +71,7 @@ def wait_fresh(q, since, text, timeout=10):
     """What arrived on the serial port after 'since', once 'text' is in
     it (or when the time runs out - the assertion belongs to the
     caller)."""
-    end = time.time() + timeout
-    while time.time() < end:
-        fresh = q.serial()[since:]
-        if text in fresh:
-            return fresh
-        time.sleep(0.3)
-    return q.serial()[since:]
+    return q.wait_after(since, text, timeout)
 
 
 def wait_shells(q, timeout=90):

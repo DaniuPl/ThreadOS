@@ -47,7 +47,8 @@ def main():
         time.sleep(0.5)
 
         # A ring 3 process writes and reads a file with syscalls
-        out = q.command("run fileio64", "[fileio64] done", timeout=40)
+        out = q.command("run fileio64", "[fileio64] done", timeout=40,
+                        line=True)
         check("a ring 3 process wrote and read a file off the disk",
               "written and read back match byte for byte" in out
               and "[fileio64] done, exit code 0" in out)
@@ -71,7 +72,8 @@ def main():
 
         # A ring 3 'cat': it reads a file through a descriptor and
         # writes to descriptor 1 - the file the kernel shell wrote
-        out = q.command("run ucat64 greeting", "[ucat64] done", timeout=30)
+        out = q.command("run ucat64 greeting", "[ucat64] done", timeout=30,
+                        line=True)
         check("a ring 3 cat reads the shell's file through an fd",
               TEXT in out.split("run ucat64 greeting", 1)[-1]
               and "[ucat64] done, exit code 0" in out)
@@ -99,7 +101,8 @@ def main():
         check("the file written by ring 3 survived the restart", RING3 in out)
 
         # --- a new name, without moving a single block ---------------
-        out = q2.command("run core mv greeting powitanie", "[core] done")
+        out = q2.command("run core mv greeting powitanie", "[core] done",
+                         line=True)
         check("mv ends without an error", "[core] done, exit code 0" in out)
         out = q2.command("fls", "Used:")
         check("mv gives a new name, and the old one goes",
@@ -110,11 +113,13 @@ def main():
         # The rules a rename has: the name must be free, and the source
         # must exist. A rename that overwrites is a delete nobody asked
         # for.
-        out = q2.command("run core mv powitanie zring3", "[core] done")
+        out = q2.command("run core mv powitanie zring3", "[core] done",
+                         line=True)
         check("it does not allow a name that is taken",
               "mv: cannot move 'powitanie' to 'zring3'" in out
               and "[core] done, exit code 1" in out)
-        out = q2.command("run core mv nosuchfile whatever", "[core] done")
+        out = q2.command("run core mv nosuchfile whatever", "[core] done",
+                         line=True)
         check("and it does not rename something that is not there",
               "mv: cannot move 'nosuchfile'" in out
               and "[core] done, exit code 1" in out)

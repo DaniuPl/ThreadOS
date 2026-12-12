@@ -145,7 +145,8 @@ def run(q):
         return t
 
     q.type_line("runw gswatch")
-    out = q.wait_serial("[swatch] drawn", timeout=60)
+    # The line whole: its size follows the words
+    out = q.wait_serial_line("[swatch] drawn", timeout=60)
     m = re.search(r"\[swatch\] drawn (\d+) (\d+)", out)
     cw, ch = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
     sw = front()
@@ -165,7 +166,8 @@ def run(q):
         q.type_line(proj, enter=False)
         q.click(ox + rx + d("RIGHT_W") // 2, oy + ch - 50 + 18)
         q.mouse_goto(*away)
-        out = q.wait_serial("[swatch] made", timeout=20)[seen:]
+        # This one's line: the template before it left one in the log
+        out = q.wait_after(seen, "[swatch] made", 20, line=True)
         m = re.search(r"\[swatch\] made (\S+) from (.+)", out)
         made = (m.group(1), m.group(2).strip()) if m else ("", "")
         check(f"{tpl}: made as {proj} ({made})",
@@ -197,11 +199,7 @@ def run(q):
 
         seen = len(q.serial())
         q.sendkey("alt-f4")
-        end = time.time() + 30
-        while time.time() < end and \
-                "[code] finished" not in q.serial()[seen:]:
-            time.sleep(0.5)
-        log = q.serial()[seen:]
+        log = q.wait_after(seen, "[code] finished", 30, line=True)
         check(f"{tpl}: Alt+F4 closes it, and it ends with code 0",
               "[code] finished, exit code 0" in log)
         # a window that goes takes the focus with it: Alt+Tab to Code

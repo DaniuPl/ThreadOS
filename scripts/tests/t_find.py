@@ -250,13 +250,9 @@ def run(q, tree):
         return front_title(4).startswith("Find")
 
     def wait_after(seen, text, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = q.serial()[seen:]
-            if text in out:
-                return out
-            time.sleep(0.3)
-        return q.serial()[seen:]
+        # To the end of the line: what a program says about a
+        # step - figures, names - follows the words waited for
+        return q.wait_after(seen, text, timeout, line=True)
 
     def search(word):
         seen = len(q.serial())
@@ -362,8 +358,16 @@ def run(q, tree):
     for _ in range(total):            # one more than there are: it stays
         q.sendkey("down")
         time.sleep(0.25)
+    # Every stop's line whole - the keys are taken one at a time, and a
+    # line number at a line's end can be half there - then a moment
+    # more, for a stop too many
+    stop = r"\[find\] at ([^:\s]+):(\d+)\r?\n"
+    end = time.time() + 20
+    while time.time() < end and \
+            len(re.findall(stop, q.serial()[seen:])) < total:
+        time.sleep(0.3)
     time.sleep(0.8)
-    stops = re.findall(r"\[find\] at ([^:\s]+):(\d+)", q.serial()[seen:])
+    stops = re.findall(stop, q.serial()[seen:])
     walked = {}
     order = []
     for name, line in stops:

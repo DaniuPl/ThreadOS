@@ -87,7 +87,8 @@ def main():
         q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=slog)
         try:
             q.wait_serial(PROMPT, timeout=60)
-            out = q.command("run longpath64", "exit code", timeout=90)
+            out = q.command("run longpath64", "exit code", timeout=90,
+                            line=True)
             said = lines_of(out, "[longpath64]")
             for want in LONGPATH:
                 check("longpath64: " + want, want in said)
@@ -109,7 +110,9 @@ def main():
             check("pathtest found nothing wrong (%s)" % fails, not fails)
             check("pathtest ended with 'all done'", "all done" in said)
 
-            out = q.command("pwd", PROMPT, timeout=20)
+            # pwd's own answer, not a prompt: the one after pathtest's
+            # line may still be on its way when pwd is typed
+            out = q.command("pwd", "/", timeout=20, line=True)
             check("the kernel is still answering afterwards ('%s')"
                   % out.strip().splitlines()[-1:],
                   "/" in out)

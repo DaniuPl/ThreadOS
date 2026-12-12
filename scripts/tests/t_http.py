@@ -50,11 +50,12 @@ def main():
 
         def get(args, timeout=60):
             return q.command("run httpget 10.0.2.2 %d %s" % (http_port, args),
-                             "[httpget] done, exit code", timeout=timeout)
+                             "[httpget] done, exit code", timeout=timeout,
+                             line=True)
 
         def size_in_fls(name):
             m = re.search(r"%s  \((\d+) B\)" % re.escape(name),
-                          q.command("fls", "Used:", timeout=20))
+                          q.command("fls", "Used:", timeout=20, line=True))
             return int(m.group(1)) if m else None
 
         http_port, http_stop = start_http_server()
@@ -69,7 +70,9 @@ def main():
 
             # Network -> disk: an HTTP body written to TFS and read back
             get("/ page.htm")
-            saved = q.command("cat page.htm", PROMPT)
+            # To the prompt after the file's first words: the one after
+            # httpget may still be on its way when cat is typed
+            saved = q.to_prompt("cat page.htm", "<html>")
             check("content from the network written to the TFS and read "
                   "off the disk", "<html>ThreadOS TCP works</html>" in saved)
             check("only the content went into the file, without the HTTP "
@@ -85,7 +88,7 @@ def main():
                   got is not None and int(got.group(1)) == len(BIG_PAGE))
             check("a file past the indirect block's start written at its "
                   "full size", size_in_fls("big.htm") == len(BIG_PAGE))
-            usage = q.command("fls", "Used:", timeout=20)
+            usage = q.command("fls", "Used:", timeout=20, line=True)
             check("the listing shows the disk usage in blocks",
                   re.search(r"Used: \d+/\d+ blocks of 4096 B", usage)
                   is not None)
@@ -135,7 +138,7 @@ def main():
         q2.wait_serial(PROMPT, timeout=90)
         q2.wait_serial("[net] DHCP", timeout=30)
         time.sleep(0.5)
-        listing = q2.command("fls", "Used:", timeout=20)
+        listing = q2.command("fls", "Used:", timeout=20, line=True)
         check("a big file (>100 KiB) survived the restart at its full size",
               "big.htm  (%d B)" % len(BIG_PAGE) in listing)
         check("and the one past the indirect block too",

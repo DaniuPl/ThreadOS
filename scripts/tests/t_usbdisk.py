@@ -52,9 +52,10 @@ MIN_SECTORS_PER_WRITE = 16
 
 def sudo(q, cmd, text, timeout=30):
     """Writing to a FAT is an administrator's act: the shell asks for
-    the password first, and only then runs the command."""
+    the password first, and only then runs the command. What it says
+    is read to the end of the line: the path comes after the word."""
     q.command("sudo " + cmd, "password:", timeout=20)
-    return q.command("thread", text, timeout=timeout)
+    return q.command("thread", text, timeout=timeout, line=True)
 
 
 def usb_disk_number(listing):
@@ -121,7 +122,9 @@ def behind_hub():
                   "A USB hub" in boot)
             check("and the disk BEHIND it", "USB disk:" in boot)
 
-            out = q.command("disks", "sectors", timeout=25)
+            # The whole list, to the prompt after it: every disk's line
+            # has 'sectors' in it, and the stick is not the first disk
+            out = q.command("disks", "thread64>", timeout=25)
             usbno = usb_disk_number(out)
             check("the disk behind the hub is on the list like any other "
                   "(disk %d)" % usbno, usbno > 0)
@@ -174,7 +177,7 @@ def hotplug():
                  sata=True, usbkbd="xhci", qemu="qemu-system-x86_64")
         try:
             q.wait_serial("thread64>", timeout=90)
-            out = q.command("disks", "sectors", timeout=20)
+            out = q.command("disks", "thread64>", timeout=20)
             check("at the start the stick is not on the list",
                   "USB (mass storage)" not in out)
 
@@ -187,7 +190,7 @@ def hotplug():
             check("the system notices a stick plugged in while it runs",
                   "USB disk" in found)
 
-            out = q.command("disks", "sectors", timeout=20)
+            out = q.command("disks", "thread64>", timeout=20)
             usbno = usb_disk_number(out)
             check("and adds it to the disk list (disk %d)" % usbno,
                   usbno > 0)
@@ -199,7 +202,8 @@ def hotplug():
             # stick.
             check("it can be read at once, and as a FAT32",
                   "FAT32" in out and "LATER" in out)
-            out = q.command("fatcat /later.txt", "plugged in", timeout=20)
+            out = q.command("fatcat /later.txt", "plugged in", timeout=20,
+                            line=True)
             check("together with the file the host left on it",
                   "plugged in while it runs" in out)
 
@@ -210,7 +214,7 @@ def hotplug():
             check("the system notices the stick being pulled out",
                   "pulled out of socket" in gone)
 
-            out = q.command("disks", "sectors", timeout=20)
+            out = q.command("disks", "thread64>", timeout=20)
             check("and it says it is gone instead of pretending",
                   "pulled out of the socket" in out)
 
@@ -241,7 +245,7 @@ def hotplug():
             q.wait_serial("thread64>", timeout=90)
             check("the hub alone, with nothing in it",
                   "A USB hub" in q.serial())
-            out = q.command("disks", "sectors", timeout=25)
+            out = q.command("disks", "thread64>", timeout=25)
             check("and no USB disk for now",
                   "USB (mass storage)" not in out)
 
@@ -254,7 +258,7 @@ def hotplug():
             check("a stick put into the hub is "
                   "noticed", "USB disk" in found)
 
-            out = q.command("disks", "sectors", timeout=25)
+            out = q.command("disks", "thread64>", timeout=25)
             usbno = usb_disk_number(out)
             check("and it lands on the disk list (disk %d)" % usbno, usbno > 0)
             out = q.command("fat 1 %d" % usbno, "cluster", timeout=30)
@@ -318,7 +322,10 @@ def install_to_stick():
             # takes every key; signed in, with no window focused, the
             # keys reach the console's shell
             q.wait_desktop()
-            out = q.command("disks", "sectors", timeout=20)
+            # To the prompt after the whole list - a '#' one: whoever
+            # wait_desktop signs in is an administrator, and so is the
+            # shell behind the desktop
+            out = q.to_prompt("disks", "disk 1:", timeout=20)
             usbno = usb_disk_number(out)
             check("the installer has a choice: its own disk and the stick"
                   " (the stick is disk %d)" % usbno, usbno > 0)
@@ -461,7 +468,7 @@ def main():
                   m is not None and int(m.group(2)) == STICK_MIB * 2048)
 
             # --- and the block layer sees it as a disk ---------------
-            out = q.command("disks", "sectors", timeout=20)
+            out = q.command("disks", "thread64>", timeout=20)
             check("the stick is on the disk list beside our own disk",
                   "USB (mass storage)" in out and "AHCI" in out)
             usbno = usb_disk_number(out)
@@ -482,7 +489,8 @@ def main():
             check("we see the file the host wrote there",
                   "fromhost.txt" in out)
 
-            out = q.command("fatcat /fromhost.txt", "mtools", timeout=20)
+            out = q.command("fatcat /fromhost.txt", "mtools", timeout=20,
+                            line=True)
             check("the content of the file from the stick was read character for character",
                   FROM_HOST.decode().strip() in out)
 
@@ -491,7 +499,8 @@ def main():
             # of the system must not have moved.
             q.command("write attempt.txt the-stick-did-not-move-the-disk",
                       "written", timeout=20)
-            out = q.command("cat attempt.txt", "did-not-move", timeout=20)
+            out = q.command("cat attempt.txt", "did-not-move", timeout=20,
+                            line=True)
             check("the TFS on our own disk still works, despite the USB mount",
                   "the-stick-did-not-move-the-disk" in out)
 

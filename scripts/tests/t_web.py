@@ -171,6 +171,9 @@ def pages(e):
     seen = len(q.serial())
     q.click(*on_link(q, link, BROWN))
     q.mouse_goto(sw - 20, sh // 2)
+    # (a loaded host takes the click late: its line waited for, and the
+    # page scrolled on the screen after it)
+    q.wait_after(seen, "[web] went to #end", timeout=20)
     time.sleep(1.5)
     box, n = pixels(q, *page, PURPLE)
     check(f"a click on '#end' scrolls to it - the heading shows "

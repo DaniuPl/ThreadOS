@@ -189,13 +189,9 @@ def run(q):
         return None
 
     def wait_after(seen, text, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = q.serial()[seen:]
-            if text in out:
-                return out
-            time.sleep(0.3)
-        return q.serial()[seen:]
+        # To the end of the line: what a program says about a
+        # step - figures, names - follows the words waited for
+        return q.wait_after(seen, text, timeout, line=True)
 
     q.type_line("runw gmend")
     out = wait_after(0, "[mend] drawn", 60)
@@ -249,7 +245,9 @@ def run(q):
     seen = len(q.serial())
     q.click(ox + d("PAD_X") + w0 + 10 + 30, oy + by + d("BTN_H") // 2)
     q.mouse_goto(*away)
-    out = wait_after(seen, "[mend] days 2", 60)
+    # The copy's last line: the days are said before the nightly copy
+    # is asked for
+    out = wait_after(seen, "[mend] each night", 60)
     m = re.search(r"\[mend\] days 2: %s (\S+)" % OLD, out)
     today = m.group(1) if m else None
     check(f"Copy now: copied to the stick, and the thread has a second day "

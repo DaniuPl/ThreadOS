@@ -44,7 +44,7 @@ def main():
         q = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog,
                  qemu="qemu-system-x86_64")
         try:
-            start = q.wait_serial("ACPI:", timeout=60)
+            start = q.wait_serial_line("ACPI:", timeout=60)
             check("the ACPI tables were found at boot",
                   re.search(r"ACPI: tables from '\S", start) is not None)
             q.wait_serial("thread64>", timeout=30)

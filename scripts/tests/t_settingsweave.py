@@ -121,13 +121,9 @@ def run(q):
         return None
 
     def wait_after(seen, text, timeout=20):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = q.serial()[seen:]
-            if text in out:
-                return out
-            time.sleep(0.2)
-        return q.serial()[seen:]
+        # To the end of the line: what a program says about a
+        # step - figures, names - follows the words waited for
+        return q.wait_after(seen, text, timeout, line=True)
 
     def typed(text):
         for ch in text:
@@ -143,7 +139,8 @@ def run(q):
         while time.time() < end:
             out = q.serial()[seen:]
             if "[settings] set " + name + "=" in out:
-                return out
+                # the value and ': saved' follow in writes of their own
+                return wait_after(seen, "[settings] set " + name + "=", 15)
             if "asks for the password" in out:
                 typed("thread")
                 q.sendkey("ret")

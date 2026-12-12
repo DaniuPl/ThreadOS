@@ -72,7 +72,7 @@ def three_gib(work):
         check(f"(3 GiB) 'mem' says nearly all of it is free, not 512 MiB "
               f"({before} KiB)", before is not None and before > 2900 * 1024)
         out = q.command("run bigram 2048", "[bigram] done, exit code",
-                        timeout=600)
+                        timeout=600, line=True)
         got = [l.strip() for l in out.replace("\r", "").split("\n")
                if l.strip().endswith((": yes", ": no", "refused"))]
         check(f"(3 GiB) bigram says yes to every question "
@@ -97,6 +97,9 @@ def acpi_in_the_programs_gigabyte(work):
     try:
         check("(1.5 GiB) the system came up",
               q.wait_serial("The 64-bit system is ready", timeout=120))
+        # ACPICA reads the tables in a thread of its own, beside the
+        # shell: its lines can come after the system says it is ready
+        q.wait_acpica()
         log = q.serial()
         rsdt = re.search(r"ACPI: RSDT 0x([0-9A-F]+)", log)
         at = int(rsdt.group(1), 16) if rsdt else 0
@@ -106,7 +109,7 @@ def acpi_in_the_programs_gigabyte(work):
         check("(1.5 GiB) and ACPI read them: the firmware's AML runs",
               "the firmware's AML runs" in log)
         out = q.command("run bigram 512", "[bigram] done, exit code",
-                        timeout=300)
+                        timeout=300, line=True)
         check("(1.5 GiB) a program fills 512 MiB beside them and ends with "
               "code 0", "[bigram] done, exit code 0" in out and
               "512 MiB written, every page read back intact: yes" in out)

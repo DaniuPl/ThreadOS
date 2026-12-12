@@ -2110,6 +2110,18 @@ def start_http_server():
     return srv.server_address[1], srv.shutdown
 
 
+# Set PTEST_SERIAL_CUT=1 and a wait on the serial port hands back only
+# what it is sure of: the port up to the text it waited for (to the end
+# of that text's line, for wait_serial_line). Whatever comes after may
+# or may not be in the log when the wait looks - the port reaches it a
+# byte at a time - so a check that reads past its wait passes on an
+# idle machine and fails now and then on a loaded one. Cut, it fails
+# every time.
+SERIAL_CUT = os.environ.get("PTEST_SERIAL_CUT") == "1"
+# ...and where the last such wait was made, for the FAIL that follows
+_LAST_WAIT = []
+
+
 class Qemu:
     def __init__(self, kernel, initrd=None, disk=None, hostfwd_port=None,
                  append=None, ram_mib=None, sata=False, nvme=False,
@@ -3515,33 +3527,35 @@ class Qemu:
         with open(self.serial_path, "rb") as fh:
             return fh.read().decode("latin1")
 
-    def command(self, cmd, text=None, timeout=20):
+    def command(self, cmd, text=None, timeout=20, line=False):
         """Types a command and hands back WHAT ARRIVED on the port after it.
 
         Without cutting off the older content a false alarm is easy: the
         shell echoes the typed line, so the file name is on the port even
         when the command found nothing - and the previous command's
-        result lies there until the end of the run."""
+        result lies there until the end of the run.
+
+        With line=True the text's line has to have ended as well - for
+        a check that reads what follows the text on it (see
+        wait_serial_line)."""
+        self.shells_up()
         start = len(self.serial())
         self.type_line(cmd)
         if text is None:
             time.sleep(0.5)
             return self.serial()[start:]
-        end = time.time() + timeout
-        while time.time() < end:
-            fresh = self.serial()[start:]
-            if text in fresh:
-                return fresh
-            time.sleep(0.3)
-        return self.serial()[start:]
+        return self.wait_after(start, text, timeout, line)
 
-    def sudo(self, cmd, text=None, timeout=30, password="thread"):
+    def sudo(self, cmd, text=None, timeout=30, password="thread",
+             line=False):
         """'sudo cmd' at the kernel's shell, and what arrived on the port
-        after it - until 'text' did, when it is given. The shell asks
+        after it - until 'text' did, when it is given (and its line
+        ended, with line=True, as for command()). The shell asks
         for the password only when it is not already the administrator's
         (the shell behind a desktop signed in as one is), so the
         password is typed only when asked for: typed unasked it would
         be a command of its own."""
+        self.shells_up()
         start = len(self.serial())
         self.type_line("sudo " + cmd)
         end = time.time() + timeout
@@ -3551,12 +3565,72 @@ class Qemu:
             if not asked and "password: " in fresh:
                 asked = True
                 self.type_line(password)
-            elif text is not None and text in fresh:
-                return fresh
-            elif text is None and "\nthread64" in fresh:
-                return fresh           # the prompt is back: it is done
+            elif text is not None and line and \
+                    self.line_end(fresh, text) >= 0:
+                return self.sure(fresh, self.line_end(fresh, text))
+            elif text is not None and not line and text in fresh:
+                return self.sure(fresh, fresh.find(text) + len(text))
+            elif text is None and re.search(r"64[>#] ", fresh):
+                # the prompt is back: it is done. Not "\nthread64": the
+                # port ends a line with "\n\r" (kernel/serial.c)
+                done = re.search(r"64[>#] ", fresh)
+                return self.sure(fresh, done.end())
             time.sleep(0.3)
         return self.serial()[start:]
+
+    def to_prompt(self, cmd, text, timeout=20):
+        """What the kernel's shell says to 'cmd', to the prompt after
+        it: for a listing whose every line counts, or a check that a
+        line is NOT there - the answer reaches the port a byte at a
+        time, and a read once 'text' is in can miss what follows. The
+        prompt is looked for after 'text' (the first words of the
+        answer): the last command's may still be on its way."""
+        start = len(self.serial())
+        self.command(cmd, text, timeout=timeout)
+        head = max(self.serial().find(text, start), start)
+        tail = self.wait_after(head, ["64> ", "64# "], timeout)
+        return self.serial()[start:head] + tail
+
+    def ps(self, timeout=10):
+        """The kernel shell's 'ps' list, whole"""
+        return self.to_prompt("ps", "NAME", timeout)
+
+    # Every console runs a shell of its own (kernel64/shell64.c)
+    CONSOLES = _kernel_define("kernel/include/vga.h", "CONSOLE_COUNT")
+
+    def shells_up(self, timeout=30):
+        """Until every console's shell has printed its first prompt, in
+        the boot the log is in now - command() and sudo() type only
+        then. The four print theirs in whatever order their threads
+        run - the keyboard's, the first console's, after its list of
+        commands, often last - and a command typed once the first
+        prompt is in could take what is still to come for what it
+        waits for: another console's prompt for its own, a word of the
+        list for its answer. A boot into the installer starts no
+        shell."""
+        end = time.time() + timeout
+        while time.time() < end:
+            out = self.serial()
+            ready = out.rfind("The 64-bit system is ready")
+            if ready < 0 or "The installer is starting" in out[ready:] or \
+                    len(re.findall(r"64[>#]", out[ready:])) >= self.CONSOLES:
+                return
+            time.sleep(0.1)
+
+    # How ACPICA's start ends (kernel/power.c), whichever way it goes,
+    # or that it had no tables to read (kernel64/kmain64.c)
+    ACPICA_SAID = ["ACPI: the firmware's AML runs", "ACPI: ACPICA stopped",
+                   "ACPI: no tables"]
+
+    def wait_acpica(self, timeout=120):
+        """Until ACPICA has said what it says at the start: it reads
+        the firmware's tables in a thread of its own, beside the
+        shell, and on a busy host its lines come after the prompt -
+        among what the first program run prints, for a test that
+        holds that to the host's line by line. True once it has."""
+        said = self.wait_after(0, self.ACPICA_SAID, timeout)
+        return any(t in said for t in self.ACPICA_SAID)
+
     def frame_rate(self):
         """How many frames a second the desktop draws now, by its own
         count ('screen' in the kernel's shell, which must have the keys);
@@ -3573,9 +3647,75 @@ class Qemu:
         while time.time() < deadline:
             out = self.serial()
             if text in out:
-                return out
+                return self.sure(out, out.find(text) + len(text))
             time.sleep(0.3)
         raise RuntimeError(f"timeout: '{text}' did not appear on the serial port")
+
+    @staticmethod
+    def sure(out, upto):
+        """What a wait hands back: all of 'out', or under
+        PTEST_SERIAL_CUT only the first 'upto' characters - the part
+        the wait made sure of."""
+        if not SERIAL_CUT:
+            return out
+        f = sys._getframe(1)
+        while f and f.f_code.co_filename == __file__:
+            f = f.f_back
+        if f:
+            _LAST_WAIT[:] = ["%s:%d" % (os.path.basename(f.f_code.co_filename),
+                                        f.f_lineno)]
+        return out[:upto]
+
+    @staticmethod
+    def line_end(out, text):
+        """Just past the newline that ends the line of the text's
+        latest appearance in 'out' - and with it every line before; -1
+        while there is no such line yet"""
+        at = out.rfind(text)
+        end = out.find("\n", at) if at >= 0 else -1
+        return end + 1 if end >= 0 else -1
+
+    def wait_serial_line(self, text, timeout=20):
+        """wait_serial for a check that reads what follows the text on
+        its line. The port reaches the log a byte at a time, so a read
+        can land between a line's first words and the rest of it - with
+        four machines at once, the UEFI loader's "ACPI:" was once there
+        without its address. The line counts once its newline is in
+        (line_end)."""
+        deadline = time.time() + timeout + self.boot_grace()
+        while time.time() < deadline:
+            out = self.serial()
+            upto = self.line_end(out, text)
+            if upto >= 0:
+                return self.sure(out, upto)
+            time.sleep(0.3)
+        raise RuntimeError(f"timeout: the line with '{text}' did not end "
+                           "on the serial port")
+
+    def wait_after(self, since, text, timeout=20, line=False):
+        """What arrived on the port from offset 'since' on - the log's
+        length taken before a command, a click or a key - once 'text'
+        is in it; with line=True once the line it is on has ended too,
+        for a check that reads what follows the text on it. 'text' may
+        be a list of texts, any of which will do. A timeout does not
+        raise: what came is handed back for the checks to judge."""
+        texts = [text] if isinstance(text, str) else list(text)
+        end = time.time() + timeout
+        while time.time() < end:
+            fresh = self.serial()[since:]
+            ends = []
+            for t in texts:
+                if line:
+                    upto = self.line_end(fresh, t)
+                else:
+                    at = fresh.find(t)
+                    upto = at + len(t) if at >= 0 else -1
+                if upto >= 0:
+                    ends.append(upto)
+            if ends:
+                return self.sure(fresh, min(ends))
+            time.sleep(0.3)
+        return self.serial()[since:]
 
     def wait_exit(self, timeout=20):
         """Waits until QEMU ends by itself (a power off)."""
@@ -3664,6 +3804,8 @@ def check(name, cond):
     print(("OK:   " if cond else "FAIL: ") + name)
     if not cond:
         failures.append(name)
+        if _LAST_WAIT:
+            print("      (cut after the wait at %s)" % _LAST_WAIT[0])
         where = os.environ.get("PTEST_SHOTS")
         for i, q in enumerate(_LIVE if where else []):
             try:
@@ -4140,7 +4282,11 @@ def arm64_boot(machine="virt", cpu="cortex-a72", mib=256, cores=1,
             if os.path.exists(log):
                 with open(log, "rb") as f:
                     text = f.read().decode(errors="replace")
-                if ARM64_READY in text or "stopping" in text:
+                # A check reads the stopping line to its end, and QEMU
+                # is killed as soon as this loop ends: the line counts
+                # once its newline is in, as in wait_serial_line
+                if ARM64_READY in text or \
+                        Qemu.line_end(text, "stopping") >= 0:
                     break
             time.sleep(0.2)
     finally:

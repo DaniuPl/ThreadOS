@@ -51,7 +51,7 @@ def inspect(iso, via_uefi):
     try:
         q.wait_serial("thread64>", timeout=60)
         q.type_line("gfx")
-        out = q.wait_serial("gfx: drawing", timeout=30)
+        out = q.wait_serial_line("gfx: drawing", timeout=30)
         m = re.search(r"gfx: drawing (\d+)x(\d+), (\d+) bits", out)
         check(f"{label}: the kernel draws on the firmware's buffer"
               + (f" ({m.group(1)}x{m.group(2)}, {m.group(3)} b/px)"

@@ -136,13 +136,9 @@ def run(q, times):
         return None
 
     def wait_after(seen, text, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
-            out = q.serial()[seen:]
-            if text in out:
-                return out
-            time.sleep(0.3)
-        return q.serial()[seen:]
+        # To the end of the line: what a program says about a
+        # step - figures, names - follows the words waited for
+        return q.wait_after(seen, text, timeout, line=True)
 
     q.type_line("runw gnotes")
     out = wait_after(0, "[notes] drawn", 60)

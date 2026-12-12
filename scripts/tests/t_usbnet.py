@@ -65,7 +65,7 @@ def main():
             check("with the hardware address the card itself gave",
                   "52:54:0:12:34:56" in boot)
 
-            got = q.wait_serial("DHCP: granted", timeout=60)
+            got = q.wait_serial_line("DHCP: granted", timeout=60)
             check("DHCP over USB: an address was granted",
                   "granted 10.0.2.15" in got)
 
@@ -75,7 +75,8 @@ def main():
             check("and the packet counters move both ways",
                   "RX 0 packets" not in out and "TX 0 packets" not in out)
 
-            out = q.command("ping 10.0.2.2", "statystyki", timeout=40)
+            out = q.command("ping 10.0.2.2", "--- statistics:", timeout=40,
+                            line=True)
             check("a ping over the USB card gets there and back",
                   "received 3" in out)
 

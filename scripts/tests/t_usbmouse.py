@@ -59,7 +59,7 @@ def machines(logs):
         # The drivers report what they find from threads of their own,
         # which may come after the prompt
         q.wait_serial("thread64>", timeout=60)
-        boot = q.wait_serial("A USB mouse", timeout=30)
+        boot = q.wait_serial_line("A USB mouse", timeout=30)
         check("the kernel found the USB mouse and says where ('%s')"
               % (re.search(r"A USB mouse[^\n]*", boot).group(0)
                  if re.search(r"A USB mouse[^\n]*", boot) else "none"),

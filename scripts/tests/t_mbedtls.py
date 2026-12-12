@@ -25,7 +25,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
@@ -101,14 +100,13 @@ def main():
                  qemu="qemu-system-x86_64", cpu_model="max")
         try:
             q.wait_serial(PROMPT, timeout=90)
+            q.wait_acpica()
             seen = len(q.serial())
             q.type_line("run mbedtest")
-            deadline = time.time() + 600
-            while time.time() < deadline:
-                if "[mbedtest] done, exit code" in q.serial()[seen:]:
-                    break
-                time.sleep(0.5)
-            out = q.serial()[seen:].replace("\r", "")
+            # To the end of the shell's line: the exit code is on it
+            out = q.wait_after(seen, "[mbedtest] done, exit code", 600,
+                               line=True)
+            out = out.replace("\r", "")
         finally:
             q.close()
         m = re.search(r"\[mbedtest\] done, exit code (-?\d+)", out)

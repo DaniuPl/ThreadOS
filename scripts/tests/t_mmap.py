@@ -76,12 +76,12 @@ def main():
 
             # --- A small file: read whole through a mapping ---
             make_it = q.command("run mkmap64 map.txt 12", "exit code",
-                               timeout=60)
+                               timeout=60, line=True)
             check("a file with the pattern was created on the disk",
                   "[mkmap64] wrote 12288 B of the pattern" in make_it)
 
             read_out = q.command("run mmapfile64 map.txt", "exit code",
-                               timeout=90)
+                               timeout=90, line=True)
             addr = re.search(r"the file at address (\d+)", read_out)
             check("the file got an address in the mapping area",
                   addr is not None and
@@ -102,9 +102,9 @@ def main():
             # This is the real proof of paging on demand: a mapping
             # costs as much as was taken from it
             q.command("run mkmap64 big.txt 400", "exit code",
-                        timeout=120)
+                        timeout=120, line=True)
             one = q.command("run mmapfile64 big.txt 1", "exit code",
-                            timeout=90)
+                            timeout=90, line=True)
             check("mapping a big file works",
                   "I never touched the rest of the file" in one)
             check("touching one byte costs one page, "
@@ -112,7 +112,7 @@ def main():
 
             # ...and reading the whole of it costs as much as it has pages
             many = q.command("run mmapfile64 big.txt", "exit code",
-                               timeout=120)
+                               timeout=120, line=True)
             check("reading the whole file pulls in every one of its pages",
                   pages_from_files(many) == 400 * 1024 // 4096)
 
@@ -125,7 +125,7 @@ def main():
 
             # A file that does not exist is an error, not an empty address
             missing = q.command("run mmapfile64 nosuchthing",
-                               "exit code", timeout=60)
+                               "exit code", timeout=60, line=True)
             check("a file that is not there is reported as an error",
                   "the file cannot be mapped" in missing)
 
@@ -134,7 +134,7 @@ def main():
             # way back it checks whether every frame is still its own.
             # Adding pages on top of overwriting somebody else's frames
             # would look the same halfway.
-            stack = q.command("run deep64", "exit code", timeout=60)
+            stack = q.command("run deep64", "exit code", timeout=60, line=True)
             check("the stack grows on demand: the recursion goes past "
                   "four pages", "[deep64] I went down to level 40" in stack)
             check("and every frame survived untouched",

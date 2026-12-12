@@ -76,7 +76,8 @@ VERDICTS = [
 
 
 def attempts(q):
-    out = q.command("run hostile64", "[hostile64] done", timeout=120)
+    out = q.command("run hostile64", "[hostile64] done", timeout=120,
+                    line=True)
     check("the honest program off the disk runs (exit code 42) - the "
           "loader takes a well-made one",
           "the honest program ended with 42" in out)
@@ -93,14 +94,18 @@ def attempts(q):
     check("nothing got through (%s)" % (m.group(0) if m else "no summary"),
           m is not None and m.group(2) == "0" and m.group(3) == "0"
           and int(m.group(1)) == len(VERDICTS))
+    # whoami's answer, then the prompt after it: the prompt after
+    # hostile64's end may still be on its way when whoami is typed
+    said = q.to_prompt("whoami", " (user)", timeout=30)
     check("and the kernel is still standing",
-          "thread64>" in q.command("whoami", "thread64>", timeout=30))
+          re.search(r" \(user\)\r?\n.*thread64>", said, re.S) is not None)
 
 
 def other_accounts_program(q):
     # The guest leaves a program behind; signing in as somebody else
     # ends only a real account's processes (kernel/user.c), so it stays
-    out = q.command("run hostile64 hold", "holding, pid", timeout=60)
+    out = q.command("run hostile64 hold", "holding, pid", timeout=60,
+                    line=True)
     m = re.search(r"holding, pid (\d+)", out)
     check("the guest leaves a program running", m is not None)
     if not m:
@@ -118,22 +123,24 @@ def other_accounts_program(q):
     q.command("alicepass", "logged in as alice", timeout=30)
 
     # alice, a plain user like the guest: the same level, another account
-    out = q.command("run hostile64 kill " + pid, "[hostile64] kill", timeout=60)
+    out = q.command("run hostile64 kill " + pid, "[hostile64] kill", timeout=60,
+                    line=True)
     check("another account's program, at the same level, may not kill it "
           "(%s)" % next((l for l in out.splitlines() if "] kill" in l), ""),
           "[hostile64] kill %s: -2" % pid in out)
-    out = q.command("kill " + pid, "kill:", timeout=20)
+    out = q.command("kill " + pid, "kill:", timeout=20, line=True)
     check("nor may that account's shell", "is not yours to end" in out)
 
     q.command("login admin", "password:", timeout=20)
     q.command("thread", "logged in as admin", timeout=30)
-    out = q.command("kill " + pid, "kill:", timeout=20)
+    out = q.command("kill " + pid, "kill:", timeout=20, line=True)
     check("an admin may - so it was there to be killed",
           "kill: %s ended" % pid in out)
 
 
 def guessing(q):
-    out = q.command("run hostile64 guess thread", "11 s into it", timeout=90)
+    out = q.command("run hostile64 guess thread", "11 s into it", timeout=90,
+                    line=True)
     m = re.search(r"6 s into the second lock: (-?\d+), 11 s into it: (-?\d+)",
                   out)
     check("the right password is refused six seconds into the second lock "
@@ -160,7 +167,8 @@ def smep():
             check("on every core, as QEMU reads CR4 (%s)"
                   % ", ".join("%x" % v for v in cr4),
                   len(cr4) == 2 and all(v & (1 << 20) for v in cr4))
-            out = q.command("run hostile64", "[hostile64] done", timeout=120)
+            out = q.command("run hostile64", "[hostile64] done", timeout=120,
+                            line=True)
             check("and programs run beside it, the attempts refused as "
                   "before", "0 holes, 0 unproven" in out)
         finally:

@@ -64,7 +64,7 @@ def main():
         try:
             q.wait_serial("thread64>", timeout=60)
             out = q.command("run shmwrite64", "done, exit code",
-                              timeout=40)
+                              timeout=40, line=True)
             print(out)
 
             check("the writer got a region of shared memory",
@@ -112,7 +112,8 @@ def main():
             print(again)
             check("the region still holds what the writer wrote before",
                   "[shmread64] value=12345" in again)
-            out = q.command("run shmwrite64", "done, exit code", timeout=40)
+            out = q.command("run shmwrite64", "done, exit code", timeout=40,
+                            line=True)
             print(out)
             check("and both roads still go through it",
                   "[shmread64] after the fork=12347" in out

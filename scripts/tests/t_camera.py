@@ -95,7 +95,7 @@ def machine(bulk):
         try:
             q.wait_serial("thread64>", timeout=90)
             try:
-                q.wait_serial("[ OK ] Camera:", timeout=60)
+                q.wait_serial_line("[ OK ] Camera:", timeout=60)
             except Exception:
                 pass
             line = next((l for l in q.serial().splitlines()
@@ -109,8 +109,9 @@ def machine(bulk):
                   in line)
 
             out = q.command("camera", "modes", timeout=20)
-            # (the mode lines follow the header; wait for the last one)
-            q.wait_serial("  mode %d:" % (len(MODES) - 1), timeout=10)
+            # (the mode lines follow the header; wait for the last one
+            # to end: each of them is compared whole)
+            q.wait_serial_line("  mode %d:" % (len(MODES) - 1), timeout=10)
             text = q.serial()[q.serial().rfind("camera: "):]
             head = text.splitlines()[0] if text else ""
             check("'camera' names it and its port ('%s')" % head,
@@ -142,14 +143,16 @@ def machine(bulk):
                   not commits and alts and all(a == ("set_alt", 1, 0)
                                                for a in alts))
 
-            out = q.command("devices", "usb socket", timeout=20)
-            dev = next((l for l in q.serial().splitlines()
+            # The camera's own line, ended: its state and driver close it
+            out = q.command("devices", "0c45:6366", timeout=20, line=True)
+            dev = next((l for l in reversed(out.splitlines())
                         if "0c45:6366" in l and "usb socket" in l), "")
             check("'devices' shows it working under uvc ('%s')" % dev.strip(),
                   dev.rstrip().endswith("working (uvc)"))
 
             if bulk:
-                out = q.command("camera grab 0 1", "camera: ", timeout=20)
+                out = q.command("camera grab 0 1", "camera: ", timeout=20,
+                                line=True)
                 check("a bulk camera does not stream yet, and says so",
                       "a bulk camera" in out)
             else:
@@ -357,9 +360,7 @@ def app_machine():
             q.mouse_goto(W - 10, H // 2)
             check("opened again, the dot again", wait_dot(True, 20))
             q.click_desktop()
-            out = q.command("ps", "NAME", timeout=10)
-            time.sleep(0.5)
-            out = q.serial()[q.serial().rfind("NAME"):]
+            out = q.ps()
             pid = next((m.group(1) for m in re.finditer(
                 r"^\s*(\d+)\s+\S+\s+gcamera", out, re.M)), None)
             stops = cam.requests.count(("stop_iso", 0x81))

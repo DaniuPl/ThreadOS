@@ -237,7 +237,7 @@ def connections(q):
     threading.Thread(target=accept, daemon=True).start()
     try:
         out = q.command("run hostile64 conns 10 10.0.2.2 %d" % port,
-                        "connections open at once", timeout=120)
+                        "connections open at once", timeout=120, line=True)
         m = re.search(r"connections open at once: (\d+) of 10", out)
         check("a program opens ten connections at once (%s)"
               % (m.group(1) if m else "-"),

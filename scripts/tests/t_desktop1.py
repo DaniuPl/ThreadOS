@@ -39,7 +39,7 @@ def main():
         q3 = Qemu(KERNEL, INITRD, cdrom=iso,
                   serial=tempfile.mktemp(suffix=".log"))
         q3.wait_serial("thread64>", timeout=60)
-        said = q3.command("gfx", "gfx: drawing", timeout=30)
+        said = q3.command("gfx", "gfx: drawing", timeout=30, line=True)
         m = re.search(r"gfx: drawing (\d+)x(\d+)", said)
         gw, gh, at = q3.screen_raw()
         check("graphics mode is on, at the screen's size (%s)"
@@ -192,10 +192,10 @@ def main():
         # The Trash deleted from the shell: the shortcut makes it again
         # rather than lead nowhere
         q5.click_desktop()
-        who = q5.command("whoami", "(", timeout=20)
+        who = q5.command("whoami", "(", timeout=20, line=True)
         m = re.search(r"(\S+) \((?:admin|user)\)", who)
         gone = q5.command("rm /home/%s/.Trash" % (m.group(1) if m else "?"),
-                          "rm:", timeout=20)
+                          "rm:", timeout=20, line=True)
         check("the Trash folder is deleted (%s)" % gone.strip()[-40:],
               "removed" in gone)
         open_desktop_icon(224, icon_y, "/.Trash")

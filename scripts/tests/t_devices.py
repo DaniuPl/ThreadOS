@@ -135,9 +135,9 @@ def main():
         q.mouse_home()
         truth = qemu_pci(q)
         q.click_desktop()
-        out = q.command("devices", "usb socket", timeout=20)
-        time.sleep(1)
-        out = q.serial()[q.serial().rfind("devices"):]
+        # Every line counts, and each is printed in pieces: the list
+        # whole, to the shell's prompt after it
+        out = q.to_prompt("devices", "usb socket", timeout=20)
         pci, usb = {}, []
         for line in out.splitlines():
             m = LINE.match(line)

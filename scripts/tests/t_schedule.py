@@ -158,10 +158,7 @@ def main():
                  serial=os.path.join(work, "s2.log"))
         try:
             check("the second start reaches its desktop", q.wait_desktop())
-            end = time.time() + 30
-            while time.time() < end and "[schedule]" not in q.serial():
-                time.sleep(0.5)
-            out = q.serial()
+            out = q.wait_after(0, "[schedule]", 30, line=True)
             check("a ~/.schedule that is not the person's own is passed over",
                   "~/.schedule is not admin's own: passed over" in out)
             time.sleep(3)
@@ -182,10 +179,7 @@ def guest_now(t0):
 def first_start(q, t0, work):
     check("the desktop came up", q.wait_desktop())
     # the overdue task, at the first look after sign-in
-    end = time.time() + 40
-    while time.time() < end and not started(q.serial(), "gcalc"):
-        time.sleep(0.3)
-    out = q.serial()
+    out = q.wait_after(0, "[schedule] started 'gcalc'", 40, line=True)
     g = guest_now(t0)
     check(f"the task missed while the machine was off is started at sign-in "
           f"(guest clock {g:%H:%M:%S})",
@@ -207,11 +201,9 @@ def first_start(q, t0, work):
           started(out, "gclock") and started(out, "gmend --copy") and
           two - datetime.timedelta(seconds=3) <= g <=
           two + datetime.timedelta(seconds=15))
-    end = time.time() + 60
-    while time.time() < end and "[mend] copied" not in q.serial():
-        time.sleep(0.3)
+    out = q.wait_after(0, "[mend] copied", 60, line=True)
     m = re.search(r"\[mend\] copied (\d+) files, (\d+) new or changed, to "
-                  r"MENDSTICK", q.serial())
+                  r"MENDSTICK", out)
     check(f"Mend, with no window, copies the home to the stick "
           f"({m.group(0) if m else 'nothing'})", m and int(m.group(1)) >= 1)
     out = q.serial()
@@ -225,11 +217,9 @@ def first_start(q, t0, work):
     q.click_desktop()
     seen = len(q.serial())
     q.type_line("run schedule")
-    end = time.time() + 20
-    while time.time() < end and "is not a task" not in q.serial()[seen:]:
-        time.sleep(0.3)
-    time.sleep(1)
-    listing = q.serial()[seen:]
+    # The whole listing: the shell says the program has ended after its
+    # last line, and tasks may follow the line that is not one
+    listing = q.wait_after(seen, "[schedule] done, exit code", 20)
     now = guest_now(t0)
     tasks = [ln for ln in SCHEDULE.splitlines()
              if ln and not ln.startswith("#") and not ln.startswith("dayly")]
@@ -246,16 +236,18 @@ def first_start(q, t0, work):
     check("and names the line that is not a task",
           'line 7 is not a task: "dayly 03:00 oops"' in listing)
 
-    out = q.command("run schedule add weekly sun 10:00 gtasks", "scheduled:")
+    out = q.command("run schedule add weekly sun 10:00 gtasks", "scheduled:",
+                    line=True)
     due = next_due("weekly sun 10:00 gtasks", guest_now(t0))
     check(f"'schedule add' adds a task and says when it first runs ({due:%a %d %b})",
           "scheduled: weekly sun 10:00 gtasks - first %s %d %s 10:00" %
           (due.strftime("%a"), due.day, due.strftime("%b")) in out)
-    out = q.command("run schedule add weekly sun 10:00 gtasks", "already")
+    out = q.command("run schedule add weekly sun 10:00 gtasks", "already",
+                    line=True)
     check("the same task twice is not added", "already scheduled" in out)
     out = q.command("run schedule add daily 25:00 gtasks", "not a task")
     check("an hour that is not one is refused", "schedule: not a task" in out)
-    out = q.command("run schedule remove 1", "removed")
+    out = q.command("run schedule remove 1", "removed", line=True)
     check("'schedule remove 1' takes the first task out",
           "removed: daily 02:00 gclock" in out)
     time.sleep(1)

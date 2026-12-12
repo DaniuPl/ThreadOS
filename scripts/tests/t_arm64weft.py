@@ -75,15 +75,29 @@ UD_PX = define("user/udraw.h", "UD_PX")
 
 def wait_line(q, seen, prefix, timeout):
     """The first line from 'seen' on that starts so - read as UTF-8, as
-    the programs write it (q.serial() hands back bytes as Latin-1)"""
+    the programs write it (q.serial() hands back bytes as Latin-1). Only
+    a line that has ended: the port brings it a character at a time"""
     end = time.time() + timeout
     while time.time() < end:
         out = q.serial()[seen:].encode("latin1").decode("utf-8", "replace")
-        for l in out.replace("\r", "").split("\n"):
+        for l in out.replace("\r", "").split("\n")[:-1]:
             if l.startswith(prefix):
                 return l
         time.sleep(0.5)
     return None
+
+
+def band_top(moved, oy):
+    """Where the red begins on the screen with the tall page scrolled
+    'moved' CSS pixels: at the band's top, or at the window's own once
+    the band's has gone up past it - and at the screen's top while the
+    band lies across the window's top row, whose colour the status bar
+    takes to carry the program's on to the screen's edge (mobile.c,
+    winmob_edge_colour). How far a drag carries the page depends on how
+    fast the host delivers the finger's steps."""
+    if BAND_TOP <= moved < BAND_TOP + BAND_H:
+        return 0
+    return max(oy + (BAND_TOP - moved) * K, oy)
 
 
 def main():
@@ -363,7 +377,7 @@ def fingers():
         line = wait_line(q, seen, "[weft] title scrolled ", 120)
         moved = int(line.split()[-1]) if line else 0
         check(f"a drag up scrolls the page ({line})", moved >= 450)
-        want = (ox, oy + (BAND_TOP - moved) * K, ox + PANEL[0],
+        want = (ox, band_top(moved, oy), ox + PANEL[0],
                 min(oy + (BAND_TOP + BAND_H - moved) * K, PANEL[1]))
         band = None
         end = time.time() + 60

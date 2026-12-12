@@ -70,15 +70,9 @@ FFMPEG = shutil.which("ffmpeg")
 
 def said(q, mark, texts, timeout):
     """What the port said from 'mark' on, once one of 'texts' is in it
-    (or the time is up)"""
-    if isinstance(texts, str):
-        texts = (texts,)
-    end = time.time() + timeout
-    out = q.serial()[mark:]
-    while not any(t in out for t in texts) and time.time() < end:
-        time.sleep(0.3)
-        out = q.serial()[mark:]
-    return out
+    and the line it is on has ended (or the time is up): the codec, the
+    frames, the reason follow the words waited for"""
+    return q.wait_after(mark, texts, timeout, line=True)
 
 
 def line_with(out, text):
@@ -141,9 +135,10 @@ def played(q, sink, cmd, frames, timeout=60):
     back the program's output and the SBC it put on the air"""
     at, n_susp = len(sink.sbc), len(sink.suspends)
     tone = cmd.startswith("run sndtone")
-    out = q.command(cmd, "sndtone:" if tone else "beep:", timeout=timeout)
+    mark = len(q.serial())
+    out = q.command(cmd, "sndtone:" if tone else "beep:", timeout=timeout,
+                    line=True)
     if tone:
-        mark = len(q.serial()) - len(out)
         out = said(q, mark, ("frames played", "stopped", "no sound"),
                    timeout)
     suspended_after(sink, n_susp)
@@ -465,7 +460,8 @@ def second_boot(work, disk, key):
               sink.errors == [] and sink.late == 0)
 
         # --- forgotten -------------------------------------------------------
-        out = q.command("bt forget " + HEADPHONES, "bt:", timeout=20)
+        out = q.command("bt forget " + HEADPHONES, "bt:", timeout=20,
+                        line=True)
         check("'bt forget' forgets them", "bt: forgotten" in out)
         check("and lets them go at once",
               wait_for(lambda: not hp.connected, 5) and

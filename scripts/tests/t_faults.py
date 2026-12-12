@@ -54,7 +54,8 @@ COUNTERS = re.compile(r"Page faults: without the lock (\d+), with it (\d+)")
 
 def faults(q, timeout=60):
     """(served without the big lock, served with it)."""
-    m = COUNTERS.search(q.command("smp", "Page faults:", timeout=timeout))
+    m = COUNTERS.search(q.command("smp", "Page faults:", timeout=timeout,
+                                  line=True))
     return tuple(int(x) for x in m.groups()) if m else None
 
 
@@ -159,7 +160,8 @@ def main():
             # waits for it: 'run' once took its exit for its own
             check("after it 'run' still waits for its own program "
                   "(exit code 7)", "[hello64] done, exit code 7" in
-                  q.command("run hello64", "done, exit code", timeout=60))
+                  q.command("run hello64", "done, exit code", timeout=60,
+                            line=True))
         finally:
             q.close()
 

@@ -200,7 +200,8 @@ def main():
 
             check("the system still runs after the attempt",
                   "[hello64] done, exit code 7" in
-                  q.command("run hello64", "done, exit code", timeout=60))
+                  q.command("run hello64", "done, exit code", timeout=60,
+                            line=True))
         finally:
             q.close()
 

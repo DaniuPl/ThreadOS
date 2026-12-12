@@ -61,7 +61,7 @@ def main():
             # system, so we ask about it only now
             check("the swap file was created on the NVMe disk",
                   re.search(r"Page swapping: \d+ KiB",
-                            q64.wait_serial("Page swapping:", timeout=20))
+                            q64.wait_serial_line("Page swapping:", timeout=20))
                   is not None)
 
             q64.command("write file64 content-from-long-mode", "write:")
@@ -71,7 +71,7 @@ def main():
 
             # A ring 3 process by the same path: syscall -> TFS -> NVMe
             ring3 = q64.command("run fileio64", "[fileio64] done, exit code",
-                                timeout=40)
+                                timeout=40, line=True)
             check("a ring 3 process writes and reads a file over NVMe",
                   "[fileio64] done, exit code 0" in ring3
                   and "match byte for byte" in ring3)

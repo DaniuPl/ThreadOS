@@ -48,15 +48,11 @@ from ptest import *          # noqa: F401,F403
 from ptest import check, summary
 
 
-def until(q, start, text, timeout=30):
-    """What came on the port since 'start', once 'text' is in it"""
-    end = time.time() + timeout
-    while time.time() < end:
-        fresh = q.serial()[start:]
-        if text in fresh:
-            return fresh
-        time.sleep(0.3)
-    return q.serial()[start:]
+def until(q, start, text, timeout=30, line=False):
+    """What came on the port since 'start', once 'text' is in it - with
+    line=True once the line it is on has ended too, for a check that
+    reads the exit code or the frames after it"""
+    return q.wait_after(start, text, timeout, line)
 
 
 def no_leak(said, name):
@@ -90,7 +86,8 @@ def host_sigtest(work):
 def sigtest_here(q, start):
     """sigtest from the kernel's shell: what it printed, its exit code"""
     q.type_line("run sigtest")
-    out = until(q, start, "[sigtest] done, exit code", timeout=180)
+    out = until(q, start, "[sigtest] done, exit code", timeout=180,
+                line=True)
     m = re.search(r"\[sigtest\] done, exit code (-?\d+)", out)
     lines = [l.strip("\r") for l in out.replace("\r", "").split("\n")]
     # (the echo of the command, and what the kernel says about the
@@ -123,6 +120,10 @@ def sigtest_on_four(want):
     q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=slog, cpus=4)
     try:
         q.wait_serial("thread64>", timeout=90)
+        # ACPICA reads the firmware's tables beside the shell, and its
+        # "ACPI:" lines can come after the prompt - among sigtest's,
+        # which are held to glibc's line by line
+        q.wait_acpica()
         time.sleep(0.5)
         got, code = sigtest_here(q, len(q.serial()))
         compare_sigtest(want, got, code, 4)
@@ -161,7 +162,7 @@ def main():
         until(q, seen, "[sigtest64] waiting", timeout=30)
         time.sleep(1)
         q.sendkey("ctrl-c")
-        out = until(q, seen, "[sigtest64] done, exit code")
+        out = until(q, seen, "[sigtest64] done, exit code", line=True)
         check("Ctrl+C reaches the program as a signal, and its own handler "
               "runs in ring 3", "[sigtest64] the handler: I got a signal"
               in out)
@@ -188,8 +189,11 @@ def main():
             q.sendkey("alt-f2")
             time.sleep(0.5)
             q.type_line("run core kill " + args)
-            out = until(q, start, wait)
-            out = until(q, start, "[core] done, exit code")
+            # Both lines whole: the two consoles' shells end them in
+            # either order, so what came is read to the later of them
+            first = until(q, start, wait, line=True)
+            out = until(q, start, "[core] done, exit code", line=True)
+            out = max(first, out, key=len)
             q.sendkey("alt-f1")
             time.sleep(0.5)
             return out
@@ -231,7 +235,7 @@ def main():
         q.sendkey("alt-f2")
         time.sleep(0.5)
         q.type_line("run core kill nosuchprogram")
-        out = until(q, start, "[core] done, exit code")
+        out = until(q, start, "[core] done, exit code", line=True)
         check("'kill' of a name nobody has is refused in words",
               "kill: no such process 'nosuchprogram'" in out
               and "[core] done, exit code 1" in out)
@@ -260,7 +264,7 @@ def main():
               is not None and "halfway" not in out)
         start = len(q.serial())
         q.type_line("exit")
-        out = until(q, start, "[ush64] done, exit code")
+        out = until(q, start, "[ush64] done, exit code", line=True)
         check("the interrupted shell leaves cleanly (code 0)",
               "[ush64] done, exit code 0" in out)
 

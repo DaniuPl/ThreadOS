@@ -41,7 +41,7 @@ def run_kernel():
         try:
             q.wait_serial("thread64>", timeout=90)
 
-            out = q.command("whoami", "guest", timeout=30)
+            out = q.command("whoami", "guest", timeout=30, line=True)
             check("the maintenance shell starts without an account",
                   "guest (user)" in out)
 
@@ -55,7 +55,8 @@ def run_kernel():
             # A fresh disk has no settings file until a setting is saved,
             # and refusing to touch a file that is not there proves
             # nothing - so the checks on system.cfg below need one first
-            out = q.command("set name thread", "saved", timeout=20)
+            out = q.command("set name thread", "saved", timeout=20,
+                            line=True)
             check("the administrator saves a setting, which makes system.cfg",
                   "name = thread (saved)" in out)
 
@@ -68,7 +69,9 @@ def run_kernel():
                             "could not write", timeout=20)
             check("normalized paths cannot bypass system-file ownership",
                   "could not write" in out)
-            out = q.command("cat /system.cfg", "background=", timeout=20)
+            # The whole file, to the prompt: a line it should not have
+            # could come after the one waited for
+            out = q.to_prompt("cat /system.cfg", "background=", timeout=20)
             check("and the settings file kept its contents",
                   "name=thread" in out and "tampered" not in out)
             q.command("login admin", "password:", timeout=20)
@@ -92,7 +95,10 @@ def run_kernel():
             check("a fresh admin password allows account creation",
                   "account created" in out)
 
-            out = q.command("write admin.txt ADMIN_PRIVATE", timeout=20)
+            # Until the shell says it is written: with no text to wait
+            # for, command() reads once, half a second after Enter
+            out = q.command("write admin.txt ADMIN_PRIVATE", "written",
+                            timeout=20)
             check("the admin can create a file in the home folder",
                   "wrote" in out or "written" in out)
 
@@ -112,7 +118,8 @@ def run_kernel():
                             timeout=20)
             check("Alice cannot read the admin's private file",
                   "ADMIN_PRIVATE" not in out and "there is no file" in out)
-            out = q.command("write alice.txt ALICE_PRIVATE", timeout=20)
+            out = q.command("write alice.txt ALICE_PRIVATE", "written",
+                            timeout=20)
             check("Alice can create a private home file",
                   "wrote" in out or "written" in out)
 
@@ -134,7 +141,7 @@ def run_kernel():
                             timeout=30)
             check("dropping admin blocks writes through an existing mapping",
                   "a dropped admin cannot flush the file" in out)
-            out = q.command("cat /system.cfg", "background=", timeout=20)
+            out = q.to_prompt("cat /system.cfg", "background=", timeout=20)
             check("the dropped admin left system settings unchanged",
                   "name=" in out and "Xame=" not in out)
             q.command("useradd bob", "admin password:", timeout=20)

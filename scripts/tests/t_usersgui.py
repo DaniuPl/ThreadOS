@@ -111,9 +111,18 @@ def main():
             # The admin session is already authenticated, so a normal
             # system operation should not open a second password prompt.
             q.type_line("sudo cp termout system.cfg")
-            rows = wait_row(q, "sudo cp", geom)
-            body = "\n".join(rows)
+            # "sudo cp" is on the line being typed before its Enter is
+            # taken. Once it is, an admin's sudo puts the command above
+            # a second time as it runs it - or the line asks for the
+            # password
+            body = ""
+            for _ in range(15):
+                body = "\n".join(read_rows(q, **geom))
+                if body.count("sudo cp") >= 2 or "password:" in body:
+                    break
+                time.sleep(0.5)
             check("sudo uses the existing session without prompting",
+                  body.count("sudo cp") >= 2 and
                   "password:" not in body and
                   "no permission" not in body.split("sudo cp")[-1])
 

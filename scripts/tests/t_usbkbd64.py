@@ -48,14 +48,14 @@ def main():
         q = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog, usbkbd=True,
                  qemu="qemu-system-x86_64")
         try:
-            start = q.wait_serial("A USB keyboard", timeout=60)
+            start = q.wait_serial_line("A USB keyboard", timeout=60)
             check("the USB keyboard was recognised on the bus",
                   re.search(r"A USB keyboard \(HID, UHCI\) on port \d+",
                             start) is not None)
 
             q.wait_serial("thread64>", timeout=30)
             q.type_line("uptime")
-            out_text = q.wait_serial("Uptime:", timeout=20)
+            out_text = q.wait_serial_line("Uptime:", timeout=20)
             check("a command typed on the USB keyboard runs",
                   "ticks of" in out_text)
 
@@ -121,11 +121,8 @@ def main():
                 time.sleep(0.012)
             time.sleep(1)
             q.sendkey("ret")
-            end = time.time() + 20
-            while (time.time() < end
-                   and "Unknown command" not in q.serial()[seen:]):
-                time.sleep(0.3)
-            said = [ln.strip() for ln in q.serial()[seen:].splitlines()
+            out = q.wait_after(seen, "Unknown command", 20, line=True)
+            said = [ln.strip() for ln in out.splitlines()
                     if "Unknown command" in ln]
             check("eighty keys a second all arrive, in order (%s)"
                   % (said[-1] if said else "-"),

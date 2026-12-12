@@ -52,7 +52,8 @@ def one(cpus):
     try:
         q.wait_serial("The 64-bit system is ready", timeout=90)
         before = q.command("mem", "free)", timeout=20)
-        out = q.command("run bigmap", "[bigmap] done, exit code", timeout=120)
+        out = q.command("run bigmap", "[bigmap] done, exit code", timeout=120,
+                        line=True)
         after = q.command("mem", "free)", timeout=20)
         got = [l.strip() for l in out.replace("\r", "").split("\n")
                if ": yes" in l or ": no" in l or "refused" in l]

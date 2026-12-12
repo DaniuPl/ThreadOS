@@ -60,7 +60,7 @@ def main():
             # would end in a page fault.
             # One line speaks about both layers: what the driver
             # found and whether the file system stood on it
-            dsk = q23.wait_serial("] Disk ", timeout=30)
+            dsk = q23.wait_serial_line("] Disk ", timeout=30)
             m = re.search(r"\] Disk (.+?) \+ TFS (\w+) "
                           r"\((\d+) sectors\)", dsk)
             check("the 64-bit kernel finds the disk through PCI and AHCI"
@@ -78,10 +78,7 @@ def main():
 
             # Writing a raw sector is the admin's to do: the shell
             # starts as a plain user, so it goes through sudo
-            q23.type_line("sudo disk")
-            q23.wait_serial("password:", timeout=30)
-            q23.type_line("thread")
-            io = q23.wait_serial("disk: sector", timeout=30)
+            io = q23.sudo("disk", "disk: sector", line=True)
             m = re.search(r"disk: sector (\d+) written and "
                           r"read back, differences (\d+)", io)
             check("writing and reading a sector through DMA give the same thing back"
@@ -96,10 +93,9 @@ def main():
             # the way: the compiler vectorizes its loop copying 4 KiB
             # and puts a movdqa there, which without SSE enabled ends
             # in an exception.
-            seen = len(q23.serial())
-            q23.type_line("run heap64")
-            hp = q23.wait_serial("[heap64] done, exit code",
-                                 timeout=45)[seen:]
+            # The bill is on the same line as the exit code, after it
+            hp = q23.command("run heap64", "[heap64] done, exit code",
+                             timeout=45, line=True)
             m = re.search(r"asking for (\d+) KiB \((\d+) pages\)", hp)
             check("the program asks the kernel for memory as it runs"
                   + (f" ({m.group(1)} KiB)" if m else ""),
@@ -126,12 +122,13 @@ def main():
             # The program's arguments. Until now 'echo' had to be
             # built into the shell, because there was no way of
             # passing a program a single word.
-            seen = len(q23.serial())
-            q23.type_line("run uecho64 one two three")
-            ue = q23.wait_serial("[uecho64] done, exit code",
-                                 timeout=40)[seen:]
+            ue = q23.command("run uecho64 one two three",
+                             "[uecho64] done, exit code", timeout=40,
+                             line=True)
+            # On a line of its own: the echo of the command holds the
+            # same three words
             check("the program gets its arguments from the command line",
-                  "one two three" in ue)
+                  re.search(r"\n\r?one two three\r?\n", ue) is not None)
             check("and it ends with no error",
                   "[uecho64] done, exit code 0" in ue)
 
@@ -140,18 +137,15 @@ def main():
             # it with a descriptor and reads
             q23.type_line("write zargv content for ucat")
             q23.wait_serial("write: 'zargv' written", timeout=30)
-            seen = len(q23.serial())
-            q23.type_line("run ucat64 zargv")
-            uc = q23.wait_serial("[ucat64] done, exit code",
-                                 timeout=40)[seen:]
+            uc = q23.command("run ucat64 zargv", "[ucat64] done, exit code",
+                             timeout=40, line=True)
             check("the program reads the file named in the argument",
                   "content for ucat" in uc
                   and "[ucat64] done, exit code 0" in uc)
 
-            seen = len(q23.serial())
-            q23.type_line("run ucat64")
-            ub = q23.wait_serial("[ucat64] done, exit code",
-                                 timeout=40)[seen:]
+            # Its own end: the run before left the same line in the log
+            ub = q23.command("run ucat64", "[ucat64] done, exit code",
+                             timeout=40, line=True)
             check("with no argument the program says what it is missing",
                   "ucat64: give a file name" in ub
                   and "exit code 1" in ub)
@@ -159,11 +153,11 @@ def main():
             # The network: the card, the IP layer, DHCP and TCP. The
             # card driver needs explicit casts of addresses, because
             # the card addresses memory with 32 bits.
-            kar = q23.wait_serial("] Network: RTL8139", timeout=40)
+            kar = q23.wait_serial_line("] Network: RTL8139", timeout=40)
             check("the 64-bit kernel finds the network card",
                   re.search(r"Network: RTL8139 ([0-9a-f]+:){5}",
                             kar) is not None)
-            dh = q23.wait_serial("[net] DHCP", timeout=40)
+            dh = q23.wait_serial_line("[net] DHCP", timeout=40)
             m = re.search(r"DHCP: granted (\d+\.\d+\.\d+\.\d+), "
                           r"gateway (\d+\.\d+\.\d+\.\d+)", dh)
             check("the IP address comes off the network through DHCP"
@@ -171,27 +165,22 @@ def main():
                      if m else ""),
                   m is not None)
 
-            seen = len(q23.serial())
-            q23.type_line("ifconfig")
-            ifc = q23.wait_serial("RX ", timeout=25)[seen:]
+            ifc = q23.command("ifconfig", "RX ", timeout=25)
             check("ifconfig shows the address, netmask, gateway and DNS",
                   re.search(r"IP \d+\.\d+\.\d+\.\d+  netmask ", ifc)
                   is not None)
 
             # The gateway's answer is the only proof that frames really
             # go out and come back - the rest is only configuration
-            seen = len(q23.serial())
-            q23.type_line("ping 10.0.2.2")
-            pg = q23.wait_serial("--- statistics", timeout=40)[seen:]
+            pg = q23.command("ping 10.0.2.2", "--- statistics", timeout=40,
+                             line=True)
             m = re.search(r"sent (\d+), received (\d+)", pg)
             check("the gateway answers a ping"
                   + (f" ({m.group(2)}/{m.group(1)})" if m else ""),
                   m is not None and m.group(1) == m.group(2)
                   and int(m.group(2)) > 0)
 
-            seen = len(q23.serial())
-            q23.type_line("arp")
-            ar = q23.wait_serial("10.0.2.2  ", timeout=25)[seen:]
+            ar = q23.command("arp", "10.0.2.2  ", timeout=25, line=True)
             check("the ARP table knows the gateway's hardware address",
                   re.search(r"10\.0\.2\.2  ([0-9a-f]+:){5}", ar)
                   is not None)
@@ -204,43 +193,39 @@ def main():
                                  timeout=25)
             check("the shell creates a directory",
                   "mkdir: 'project' created" in mk)
-            seen = len(q23.serial())
             q23.type_line("cd project")
-            q23.type_line("pwd")
-            pw = q23.wait_serial("/project", timeout=25)[seen:]
+            pw = q23.command("pwd", "/project", timeout=25)
             check("going into a directory changes the working path",
                   "/project" in pw)
 
             q23.type_line("write plan directories work")
             q23.wait_serial("write: 'plan' written", timeout=25)
-            seen = len(q23.serial())
-            q23.type_line("run uls64")
-            ul = q23.wait_serial("uls64: entries", timeout=40)[seen:]
+            ul = q23.command("run uls64", "uls64: entries", timeout=40,
+                             line=True)
             check("a program inherits the working directory from the shell",
                   "uls64: /project" in ul)
             check("and it sees only its own entries in there",
                   "plan  (17 B)" in ul and "uls64: entries 1" in ul)
 
-            seen = len(q23.serial())
+            # Its own count: the run above left the same words behind
             q23.type_line("cd ..")
-            q23.type_line("run uls64")
-            ul2 = q23.wait_serial("uls64: entries", timeout=40)[seen:]
+            ul2 = q23.command("run uls64", "uls64: entries", timeout=40,
+                              line=True)
             check("going up comes back to the root directory",
                   "uls64: /" in ul2)
             check("a directory shows as a directory, not a file",
                   "project/  (directory)" in ul2)
 
-            q23.type_line("rm nosuchthing")
-            rm = q23.wait_serial("rm: there is no", timeout=25)
+            rm = q23.command("rm nosuchthing", "rm: there is no", timeout=25,
+                             line=True)
             check("removing a file that is not there does not fake success",
                   "rm: there is no 'nosuchthing'" in rm)
 
             # A file as seen by the PROGRAM: a descriptor is an
             # ordinary number in its own table, and the inode that
             # number points at is known only to the kernel
-            q23.type_line("run fileio64")
-            fio = q23.wait_serial("[fileio64] done, exit code",
-                                  timeout=45)
+            fio = q23.command("run fileio64", "[fileio64] done, exit code",
+                              timeout=45, line=True)
             check("a ring 3 program creates a file and writes into it",
                   "creating a file and writing into it from ring 3" in fio)
             m = re.search(r"match byte for byte \((\d+) B\)", fio)
@@ -253,23 +238,20 @@ def main():
                   "[fileio64] done, exit code 0" in fio)
 
             # The disk seen through the block layer, from the shell
-            q23.type_line("write note writes to the disk")
-            wr = q23.wait_serial("write: 'note' written",
-                                 timeout=30)
+            wr = q23.command("write note writes to the disk",
+                             "write: 'note' written", timeout=30, line=True)
             check("the shell writes a file to the disk",
                   re.search(r"write: 'note' written \(\d+ B\)",
                             wr) is not None)
-            q23.type_line("fls")
-            fl = q23.wait_serial("Used:", timeout=25)
+            fl = q23.command("fls", "Used:", timeout=25)
             check("the file shows in the root directory listing",
                   re.search(r"note  \(\d+ B\)", fl) is not None)
-            seen = len(q23.serial())
-            q23.type_line("cat note")
-            ct = q23.wait_serial("writes to the disk", timeout=25)[seen:]
+            # What cat prints, not the echo of the 'write' above
+            ct = q23.command("cat note", "writes to the disk", timeout=25)
             check("reading the file gives back what was written",
                   "writes to the disk" in ct)
 
-            ticks = q23.wait_serial("The timer ticks:", timeout=25)
+            ticks = q23.wait_serial_line("The timer ticks:", timeout=25)
             m = re.search(r"The timer ticks: (\d+) -> (\d+)", ticks)
             check("hardware interrupts arrive (the timer ticks"
                   + (f" {m.group(1)} -> {m.group(2)})" if m else ")"),
@@ -292,28 +274,21 @@ def main():
         q2 = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog2, disk=disk,
                   sata=True, qemu="qemu-system-x86_64")
         try:
-            again = q2.wait_serial("+ TFS", timeout=60)
+            again = q2.wait_serial_line("+ TFS", timeout=60)
             check("a second boot finds the filesystem ready",
                   "+ TFS ready" in again
                   and "formatted" not in again)
             q2.wait_serial("thread64>", timeout=40)
-            q2.type_line("fls")
-            fl2 = q2.wait_serial("Used:", timeout=25)
+            fl2 = q2.command("fls", "Used:", timeout=25)
             check("the file survived the machine being switched off",
                   re.search(r"note  \(\d+ B\)", fl2) is not None)
-            seen = len(q2.serial())
-            q2.type_line("cat note")
-            ct2 = q2.wait_serial("writes to the disk",
-                                   timeout=25)[seen:]
+            ct2 = q2.command("cat note", "writes to the disk", timeout=25)
             check("and it holds exactly the same content",
                   "writes to the disk" in ct2)
             # A file written by a PROGRAM is to survive too - the
             # path through a descriptor ends on the same disk as the
             # path through the kernel
-            seen = len(q2.serial())
-            q2.type_line("cat zring3")
-            ct3 = q2.wait_serial("written from ring 3",
-                                   timeout=25)[seen:]
+            ct3 = q2.command("cat zring3", "written from ring 3", timeout=25)
             check("a file written by a program survived the restart too",
                   "ThreadOS 64: a file written from ring 3" in ct3)
         finally:

@@ -59,12 +59,8 @@ def run(q, command, timeout):
     seen = len(q.serial())
     q.type_line(command)
     name = command.split()[1]
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if f"[{name}] done, exit code" in q.serial()[seen:]:
-            break
-        time.sleep(0.5)
-    out = q.serial()[seen:]
+    # To the end of the shell's line: the exit code is on it
+    out = q.wait_after(seen, f"[{name}] done, exit code", timeout, line=True)
     m = re.search(r"\[%s\] done, exit code (-?\d+)" % re.escape(name), out)
     lines = [l.strip("\r") for l in out.replace("\r", "").split("\n")]
     body = [l for l in lines[1:] if l and not l.startswith(
@@ -74,10 +70,7 @@ def run(q, command, timeout):
 
 def tasks_named(q, name):
     """How many tasks 'ps' lists with this name"""
-    seen = len(q.serial())
-    q.type_line("ps")
-    time.sleep(2)
-    return sum(1 for l in q.serial()[seen:].split("\n")
+    return sum(1 for l in q.ps().split("\n")
                if re.search(r"\b%s\b" % name, l))
 
 
@@ -93,6 +86,10 @@ def one_machine(work, want, cpus):
              qemu="qemu-system-x86_64", cpus=cpus if cpus > 1 else None)
     try:
         q.wait_serial(PROMPT, timeout=90)
+        # ACPICA reads the firmware's tables beside the shell: its
+        # 'ACPI: ...' lines must not land among pthreadtest's, which are
+        # held to glibc's line by line
+        q.wait_acpica()
         q.wait_serial("] Disk ", timeout=30)
         threads_before = tasks_named(q, "thread")
         got, code, raw = run(q, "run pthreadtest", timeout=240)
@@ -136,11 +133,16 @@ def one_machine(work, want, cpus):
               f"{tasks_named(q, 'thread')} after)",
               tasks_named(q, "thread") == threads_before)
         # And the kernel's own shell still answers
+        # The words come back at once in the echo of the keys typed:
+        # twice, then - the shell's answer to the line has them too
         seen = len(q.serial())
         q.type_line("echo still here")
-        time.sleep(2)
+        end = time.time() + 20
+        while q.serial()[seen:].count("still here") < 2 and \
+                time.time() < end:
+            time.sleep(0.3)
         check(f"{cpus} core(s): the system goes on afterwards",
-              "still here" in q.serial()[seen:].split("echo", 1)[-1])
+              q.serial()[seen:].count("still here") >= 2)
     finally:
         q.close()
 

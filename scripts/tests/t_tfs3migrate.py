@@ -61,7 +61,7 @@ def boot(disk, log):
 
 def login(q, name, password):
     q.command("login " + name, "password:", timeout=20)
-    out = q.command(password, "logged in as", timeout=30)
+    out = q.command(password, "logged in as", timeout=30, line=True)
     return "logged in as " + name in out
 
 
@@ -81,7 +81,7 @@ def make_tfs3_system(disk, log, partition):
             q.command("thread", "new account password:", timeout=20)
             q.command(name + "pass", "again:", timeout=20)
             ok &= "account created" in q.command(name + "pass", "account",
-                                                 timeout=30)
+                                                 timeout=30, line=True)
         q.command("write admin-note.txt kept by the administrator", PROMPT)
         ok &= login(q, "alice", "alicepass")
         q.command("write alice.txt alice-wrote-this-under-tfs3", PROMPT)
@@ -89,7 +89,7 @@ def make_tfs3_system(disk, log, partition):
         q.command("cd letters", PROMPT)
         q.command("write deep.txt a-file-two-levels-down", PROMPT)
         out = q.command("run mkmap64 big.bin %d" % BIG_KIB, "exit code",
-                        timeout=120)
+                        timeout=120, line=True)
         ok &= "exit code 0" in out
         ok &= login(q, "bob", "bobpass")
         q.command("write bob.txt bobs-own", PROMPT)

@@ -81,12 +81,9 @@ def run(q, mode, timeout):
     """'run forkrace <mode>' in the kernel's shell: its lines and exit code"""
     seen = len(q.serial())
     q.type_line(f"run forkrace {mode}")
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if "[forkrace] done, exit code" in q.serial()[seen:]:
-            break
-        time.sleep(0.5)
-    out = q.serial()[seen:].replace("\r", "")
+    # To the end of the shell's line: the exit code is on it
+    out = q.wait_after(seen, "[forkrace] done, exit code", timeout, line=True)
+    out = out.replace("\r", "")
     m = re.search(r"\[forkrace\] done, exit code (-?\d+)", out)
     return out, int(m.group(1)) if m else None
 
@@ -148,11 +145,16 @@ def four_cores(work):
         check(f"spawn: the threads ran on more than one core "
               f"({cores_of(out, 'spawn')})", len(cores_of(out, "spawn")) >= 2)
 
+        # The words come back at once in the echo of the keys typed:
+        # twice, then - the shell's answer to the line has them too
         seen = len(q.serial())
         q.type_line("echo still here")
-        time.sleep(2)
+        end = time.time() + 20
+        while q.serial()[seen:].count("still here") < 2 and \
+                time.time() < end:
+            time.sleep(0.3)
         check("4 cores: the system goes on afterwards",
-              "still here" in q.serial()[seen:].split("echo", 1)[-1])
+              q.serial()[seen:].count("still here") >= 2)
     finally:
         q.close()
 

@@ -90,8 +90,15 @@ def typed(q, text):
 
 
 def password(q, word):
-    """Answers the panel - after checking it is there"""
-    asked = q.gset_asks(CX, CY)
+    """Answers the panel - once it is there: on a loaded host it can
+    take longer to come than the pause after the click allows, and the
+    password typed before it would go to the window under it"""
+    asked = ""
+    end = time.time() + 15
+    while not asked and time.time() < end:
+        asked = q.gset_asks(CX, CY)
+        if not asked:
+            time.sleep(0.5)
     typed(q, word)
     q.sendkey("ret")
     time.sleep(2)
@@ -112,7 +119,7 @@ def kernel_says(q, name):
     """The value the kernel holds, from its shell"""
     q.click_desktop()
     time.sleep(0.5)
-    out = q.command("set " + name, "%s = " % name, timeout=15)
+    out = q.command("set " + name, "%s = " % name, timeout=15, line=True)
     m = re.search(r"%s = (\S*)" % re.escape(name), out)
     return m.group(1) if m else None
 

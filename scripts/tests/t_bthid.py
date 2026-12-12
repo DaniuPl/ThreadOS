@@ -46,14 +46,10 @@ KEYBOARD = "d0:0d:fe:ed:00:33"
 
 
 def said(q, mark, text, timeout):
-    """What the port said from 'mark' on, once 'text' is in it (or the
-    time is up)"""
-    end = time.time() + timeout
-    out = q.serial()[mark:]
-    while text not in out and time.time() < end:
-        time.sleep(0.3)
-        out = q.serial()[mark:]
-    return out
+    """What the port said from 'mark' on, once 'text' is in it and the
+    line it is on has ended (or the time is up): what the keyboard
+    turned out to be follows the words waited for"""
+    return q.wait_after(mark, text, timeout, line=True)
 
 
 def lines(q, mark):
@@ -257,7 +253,8 @@ def forgotten(work, disk, keys):
         said(q, 0, "ThreadOS Keyboard connected", 60)
         check("connected at start-up once more, and typing works",
               typed_reaches_shell(q, bt, "still-here"))
-        out = q.command("bt forget " + KEYBOARD, "bt:", timeout=20)
+        out = q.command("bt forget " + KEYBOARD, "bt:", timeout=20,
+                        line=True)
         check("'bt forget' forgets it", "bt: forgotten" in out)
         check("and closes its link at once",
               not bt.keyboard.connected and bt.le_disconnects >= 1)

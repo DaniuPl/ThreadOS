@@ -53,8 +53,11 @@ DARK = theme("dark")
 def stats(q):
     seen = len(q.serial())
     q.type_line("screen")
-    time.sleep(1.5)
-    said = q.serial()[seen:]
+    # Polled to the frames line, the last the command prints: a busy
+    # host can be slower than any fixed wait. The pause after it keeps
+    # the three looks in three different seconds.
+    said = q.wait_after(seen, "of them drawn", 15)
+    time.sleep(1)
     m = re.search(r"frames:\s+(\d+) a second, (\d+)% of it drawing, "
                   r"(\d+) of them drawn", said)
     rows = re.search(r"last frame:\s+(\d+) rows", said)

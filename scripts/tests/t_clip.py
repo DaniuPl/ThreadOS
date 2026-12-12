@@ -177,7 +177,9 @@ def main():
             check("the pasted line appeared on the SECOND console",
                   "console 2" in screen and line in screen)
             q2.sendkey("ret")
-            out = q2.wait_fbcon("DNS server set to", timeout=20)
+            # The address is printed after the words, by a call of its
+            # own: a screen caught between the two would lack it
+            out = q2.wait_fbcon("DNS server set to 10.0.2.77", timeout=20)
             check("and it ran as if it had been typed",
                   "DNS server set to 10.0.2.77" in out)
         finally:

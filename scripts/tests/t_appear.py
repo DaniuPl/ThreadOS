@@ -276,7 +276,7 @@ def main():
             q.wait_serial("process 'gappear' has ended", timeout=15)
             q.click_desktop()
             time.sleep(0.5)
-            said = q.command("set", "motion =", timeout=15)
+            said = q.command("set", "motion =", timeout=15, line=True)
             check("'Still' writes motion 0",
                   re.search(r"motion = 0\b", said) is not None)
         finally:

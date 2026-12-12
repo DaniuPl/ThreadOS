@@ -73,7 +73,8 @@ STEPS = {
 
 def login(q, name, password):
     q.command("login " + name, "password:", timeout=20)
-    out = q.command(password, "logged in as" if name else PROMPT, timeout=30)
+    out = q.command(password, "logged in as" if name else PROMPT, timeout=30,
+                    line=True)
     return "logged in as " + name in out
 
 
@@ -120,7 +121,8 @@ def main():
                 q.command("useradd " + name, "admin password:", timeout=20)
                 q.command("thread", "new account password:", timeout=20)
                 q.command(name + "pass", "again:", timeout=20)
-                out = q.command(name + "pass", "account", timeout=30)
+                out = q.command(name + "pass", "account", timeout=30,
+                                line=True)
                 check("an account for " + name, "account created" in out)
             for step in ("alice", "bob", "alice2", "bob2"):
                 who = step.rstrip("2")

@@ -52,7 +52,7 @@ def measure(q, cmd_text, label):
     # in the next command's output. 'runw' gives the prompt back at
     # once, so its end is the program's own last line.
     out = q.command(cmd_text, "exit code" if cmd_text.startswith("run ")
-                    else "[syscalls] done", timeout=300)
+                    else "[syscalls] done", timeout=300, line=True)
     proc = [(int(m.group(2)), int(m.group(3)), int(m.group(4)),
              int(m.group(5))) for m in PATTERN.finditer(out)]
 
@@ -153,7 +153,8 @@ def main():
         try:
             wait_shell(q)
             run_case(q, 4, "")
-            after_run = q.command("run hello64", "exit code", timeout=60)
+            after_run = q.command("run hello64", "exit code", timeout=60,
+                                  line=True)
             check("the kernel still runs after the attempt",
                   "[hello64] done, exit code 7" in after_run)
         finally:

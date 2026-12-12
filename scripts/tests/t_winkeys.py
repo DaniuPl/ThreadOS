@@ -260,7 +260,10 @@ def main():
             time.sleep(3)
             w, h, at = q.screen_raw()
 
-            log = q.serial()
+            # (polled: with the whole suite running, three seconds are
+            # sometimes not enough for the program to end)
+            log = q.wait_after(0, "process 'gsettings' has ended",
+                               timeout=20, line=True)
             # Not dropped - ASKED. A window pulled out from under a
             # process leaves it running; this one ended itself, which
             # is what its own exit code says.
@@ -467,7 +470,9 @@ def main():
             q.sendkey("alt-f4")
             time.sleep(3)
             w, h, at = q.screen_raw()
-            log = q.serial()
+            # (polled, as for the settings above)
+            log = q.wait_after(0, "process 'gclock' has ended",
+                               timeout=20, line=True)
             check("Alt+F4 closes a window started from the menu too",
                   "process \'gclock\' has ended (code 0)" in log)
             gone = q.gclock_time(WX + 1, WY + CONTENT_DY)

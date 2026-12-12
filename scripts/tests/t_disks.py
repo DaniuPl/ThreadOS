@@ -114,7 +114,8 @@ def main():
             # The second disk: no table, so there is nothing to install
             # beside - and the system says which disk it is talking
             # about rather than which disk it happens to be using
-            out = q.command("install text 2", "install:", timeout=40)
+            out = q.command("install text 2", "install:", timeout=40,
+                            line=True)
             check("the second disk can be asked about",
                   "400 MiB  <-" in out)
             check("and it tells the truth about the second: it has no table",
@@ -140,7 +141,9 @@ def main():
             # still boots, and one day a repair tool says the table is
             # damaged. This test found that; the assertion is what
             # keeps it found.
-            out = q.command("disk", "thread64>", timeout=20)
+            # To the prompt after its first line, '>' or '#': signed in
+            # as the administrator, the shell's prompt is "thread64# "
+            out = q.to_prompt("disk", "Disk: ", timeout=20)
             check("'disk' on a disk with a table only reads it",
                   "I only read it" in out)
             ok, after, why2 = gpt_read(first)

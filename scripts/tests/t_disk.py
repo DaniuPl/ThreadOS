@@ -54,11 +54,11 @@ def main():
             q.wait_serial("TFS ready", timeout=90)
             q.wait_serial("thread64>", timeout=30)
 
-            missing = q.command("run " + ON_DISK, "run:")
+            missing = q.command("run " + ON_DISK, "run:", line=True)
             check("before the copy the program is not on the disk",
                   "run: there is no program" in missing)
 
-            copied = q.command("cp hello64 " + ON_DISK, "cp:")
+            copied = q.command("cp hello64 " + ON_DISK, "cp:", line=True)
             check("'cp' copies a program from the initrd onto the disk",
                   "cp: 'hello64' -> '%s'" % ON_DISK in copied)
 
@@ -83,8 +83,9 @@ def main():
                   sata=True, qemu="qemu-system-x86_64")
         try:
             q2.wait_serial("thread64>", timeout=90)
-            after = q2.command("run " + ON_DISK, "[hello64] ending",
-                              timeout=30)
+            # The exit code is the shell's line after the program's last
+            after = q2.command("run " + ON_DISK, "done, exit code",
+                               timeout=30, line=True)
             check("the program survived the restart and still starts",
                   "Program '%s' from the disk" % ON_DISK in after)
 

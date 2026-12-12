@@ -133,8 +133,8 @@ def walk_on(img, slog, label):
     q = Qemu(KERNEL, INITRD, img, sata=True, append=TEXT_MODE, serial=slog)
     try:
         boot = q.wait_serial(PROMPT, timeout=90)
-        out = q.command("run fswalk /", "END dirs=", timeout=600)
-        out += q.wait_serial(PROMPT, timeout=30)
+        # To the end of the END line: the counts follow the words
+        out = q.command("run fswalk /", "END dirs=", timeout=600, line=True)
     finally:
         q.close()
     got = [l.strip() for l in out.splitlines()

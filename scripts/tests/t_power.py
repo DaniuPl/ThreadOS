@@ -132,7 +132,7 @@ def acpica_up(q):
 
 
 def battery_line(q):
-    out = q.command("battery", "battery:", timeout=20)
+    out = q.command("battery", "battery:", timeout=20, line=True)
     for line in out.splitlines():
         if line.startswith("battery:"):
             return line.strip()

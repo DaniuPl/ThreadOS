@@ -442,9 +442,11 @@ def main():
             # the focus.
             q.click_desktop()
             time.sleep(1)
+            seen = len(q.serial())
             q.type_line("cat note")
-            time.sleep(2)
-            log = q.serial()
+            # Until the file's last line is out: on a busy host the shell
+            # can take longer than any fixed wait to print it
+            log = q.wait_after(seen, "jumps over", timeout=20)
             check("the file is on the disk and holds what was written",
                   "The quick brown fox" in log and "jumps over" in log)
 

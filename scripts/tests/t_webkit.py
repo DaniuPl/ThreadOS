@@ -250,11 +250,12 @@ def find_box(at, w, h, colour, area=None):
 
 def wait_line(q, seen, prefix, timeout):
     """The first line after 'seen' on the serial port that starts with
-    the prefix, or None"""
+    the prefix, or None - a line that has ended: the port brings it a
+    character at a time"""
     end = time.time() + timeout
     while time.time() < end:
         out = q.serial()[seen:].encode("latin1").decode("utf-8", "replace")
-        for line in out.replace("\r", "").split("\n"):
+        for line in out.replace("\r", "").split("\n")[:-1]:
             if line.startswith(prefix):
                 return line
         time.sleep(1)

@@ -147,11 +147,10 @@ def make_live_iso(work, kernel, initrd):
     return iso
 
 
-def after(q, seen, text, timeout):
-    deadline = time.time() + timeout
-    while time.time() < deadline and text not in q.serial()[seen:]:
-        time.sleep(0.5)
-    return q.serial()[seen:]
+def after(q, seen, text, timeout, line=False):
+    """What came on the port since 'seen' once 'text' is in it - with
+    line=True once its line has ended, for the exit code after it"""
+    return q.wait_after(seen, text, timeout, line)
 
 
 def signed_in(q):
@@ -195,7 +194,7 @@ def run(q, line, end="[update] done", timeout=240, password=False):
     if password:
         after(q, seen, "password:", 30)
         q.type_line("thread")
-    return after(q, seen, end, timeout)
+    return after(q, seen, end, timeout, line=True)
 
 
 def main():

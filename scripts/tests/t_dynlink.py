@@ -102,7 +102,10 @@ def check_shared(q, lib_base):
           "writing to the library's code worked" not in corrupt)
 
     # Sizes: the four heaviest programs together lighter than the library
-    listing = q.command("ls", "dynlib", timeout=20)
+    # 'run dynlib write' may still be printing its last lines, that the
+    # task was killed and that it is done - both name dynlib: the
+    # listing from its head to the prompt after it
+    listing = q.to_prompt("ls", "initrd (", timeout=20)
     lib = size(listing, "libthread.so")
     check("the library is in the initrd and weighs what it weighs",
           lib is not None and lib > 60000)

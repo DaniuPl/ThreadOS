@@ -230,8 +230,9 @@ def main():
                     break
                 except OSError:
                     time.sleep(0.5)
-            q.wait_serial("[nettest] done, exit code", timeout=60)
-            out = q.serial()[seen:].replace("\r", "")
+            # To the end of the shell's line: the exit code is on it
+            out = q.wait_after(seen, "[nettest] done, exit code", 60,
+                               line=True).replace("\r", "")
         finally:
             q.close()
 

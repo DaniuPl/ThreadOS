@@ -32,7 +32,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
@@ -45,12 +44,9 @@ HOST = os.path.join(BUILD, "litehtml", "host", "layouttest")
 
 
 def wait_after(q, seen, text, timeout):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if text in q.serial()[seen:]:
-            break
-        time.sleep(0.5)
-    return q.serial()[seen:]
+    """What arrived after 'seen', up to the end of the text's line: the
+    exit code is the last thing on the line waited for"""
+    return q.wait_after(seen, text, timeout, line=True)
 
 
 def run(q, command, timeout=120):
@@ -102,6 +98,7 @@ def main():
                  qemu="qemu-system-x86_64")
         try:
             q.wait_serial(PROMPT, timeout=90)
+            q.wait_acpica()
             q.wait_serial("[net] DHCP", timeout=60)
             _, code = run(q, f"run httpget 10.0.2.2 {http_port} "
                              "/layouttest layouttest")

@@ -96,7 +96,7 @@ def main():
         q = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog, disk=disk,
                  sata=True, cpus=4, qemu="qemu-system-x86_64")
         try:
-            st = q.wait_serial("Processors:", timeout=90)
+            st = q.wait_serial_line("Processors:", timeout=90)
             m = re.search(r"Processors: (\d+) \(woken (\d+)", st)
             check("the system lists every processor from the ACPI table",
                   m is not None and int(m.group(1)) == 4)
@@ -107,16 +107,16 @@ def main():
 
             # After waking the cores the system is to work as it did
             # before
-            up = q.command("uptime", "Uptime:")
+            up = q.command("uptime", "Uptime:", line=True)
             m = re.search(r"Uptime: \d+ s \((\d+) ticks", up)
             check("the timer ticks once the other cores are woken",
                   m is not None and int(m.group(1)) > 0)
 
-            prog = q.command("run hello64", "exit code", timeout=40)
+            prog = q.command("run hello64", "exit code", timeout=40, line=True)
             check("a ring 3 program runs as before",
                   "[hello64] ending politely" in prog)
 
-            files = q.command("write smptest multicore", "write:")
+            files = q.command("write smptest multicore", "write:", line=True)
             check("the disk works as before",
                   "write: 'smptest' written" in files)
             read_res = q.command("cat smptest", "multicore")
@@ -125,7 +125,7 @@ def main():
             # The work distributed across the cores: the result is to
             # match bit for bit the one computed on a single core. The
             # page fault counters are the last line of the report.
-            work = q.command("smp", "Page faults:", timeout=90)
+            work = q.command("smp", "Page faults:", timeout=90, line=True)
             check("the result of the divided work matches the single-core "
                   "one", "matches" in work and "DOES NOT MATCH" not in work)
             m = re.search(r"Cores that counted: (\d+)", work)
@@ -165,7 +165,8 @@ def main():
 
             # A single reading proves nothing - the counters are to GROW
             time.sleep(1.5)
-            again = values(q.command("smp", "Page faults:", timeout=90),
+            again = values(q.command("smp", "Page faults:", timeout=90,
+                                     line=True),
                            "Core clocks:")
             check("the secondary cores' clocks keep running (%s -> %s)"
                   % (clocks, again),
@@ -174,7 +175,7 @@ def main():
 
             # And the scheduler still hands the cores out: a program
             # started after all this runs to its own end
-            prog = q.command("run hello64", "exit code", timeout=40)
+            prog = q.command("run hello64", "exit code", timeout=40, line=True)
             check("the scheduler still runs programs after the work",
                   "[hello64] done, exit code 7" in prog)
         finally:
@@ -185,7 +186,7 @@ def main():
         q1 = Qemu(KERNEL, INITRD, cdrom=iso, serial=slog1,
                   qemu="qemu-system-x86_64")
         try:
-            start = q1.wait_serial("Processors:", timeout=90)
+            start = q1.wait_serial_line("Processors:", timeout=90)
             check("on one core the system says so outright and wakes "
                   "nobody", re.search(r"Processors: 1\b", start)
                   is not None and "woken" not in start)

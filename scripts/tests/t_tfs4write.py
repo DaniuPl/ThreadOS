@@ -120,12 +120,12 @@ def main():
             check("fswrite: done", "done" in said)
 
             out = q.command("run sqlite3 -init /w/build.sql /w/test.db .quit",
-                            "exit code", timeout=600)
+                            "exit code", timeout=600, line=True)
             check("sqlite3 builds its database on TFS4",
                   "exit code 0" in out)
 
-            out = q.command("run fswalk /w", "END dirs=", timeout=300)
-            out += q.wait_serial(PROMPT, timeout=30)
+            out = q.command("run fswalk /w", "END dirs=", timeout=300,
+                            line=True)
             seen = [l.strip() for l in out.splitlines()
                     if l.strip()[:2] in ("D ", "F ", "M ")]
         finally:

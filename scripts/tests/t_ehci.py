@@ -60,7 +60,7 @@ def sudo(q, cmd, text, timeout=30):
     """Writing to a FAT is an administrator's act: the shell asks for
     the password first, and only then runs the command."""
     q.command("sudo " + cmd, "password:", timeout=20)
-    return q.command("thread", text, timeout=timeout)
+    return q.command("thread", text, timeout=timeout, line=True)
 
 
 def usb_disk_number(listing):
@@ -72,7 +72,7 @@ def crc_matches(q, stick, disk_no, lba, count):
     """One large read by the system, the same bytes read by the host.
     Returns (ok, what the system said)."""
     out = q.command("disks read %d %d %d" % (disk_no, lba, count),
-                    "crc32", timeout=30)
+                    "crc32", timeout=30, line=True)
     m = re.search(r"crc32 ([0-9a-f]{8})", out)
     with open(stick, "rb") as f:
         f.seek(lba * 512)
@@ -120,11 +120,14 @@ def stick_alone():
               % (STICK_MIB * 2048),
               m is not None and int(m.group(2)) == STICK_MIB * 2048)
 
-        out = q.command("hardware", "USB:", timeout=20)
+        out = q.command("hardware", "USB:", timeout=20, line=True)
         check("'hardware' names the controller",
               re.search(r"USB:\s+EHCI,", out) is not None)
 
-        out = q.command("disks", "sectors", timeout=20)
+        # The whole list: the stick is not the first disk on it. To the
+        # prompt after its first line: the rest of what 'hardware' says,
+        # and its prompt, may still be on their way
+        out = q.to_prompt("disks", "disk 1: ", timeout=20)
         n = usb_disk_number(out)
         check("the stick is on the disk list (disk %d)" % n, n > 0)
 
@@ -201,7 +204,7 @@ def board_layout():
         check("while the stick stays on EHCI",
               re.search(r"USB disk: .*\(port 3, EHCI\)", boot) is not None)
 
-        out = q.command("hardware", "USB:", timeout=20)
+        out = q.command("hardware", "USB:", timeout=20, line=True)
         check("'hardware' names both controllers and the keyboard",
               re.search(r"USB:\s+EHCI \+ UHCI, keyboard yes", out)
               is not None)
@@ -210,7 +213,9 @@ def board_layout():
         check("a command typed on the companion's keyboard runs",
               "Uptime:" in out)
 
-        out = q.command("disks", "sectors", timeout=20)
+        # To the prompt after the list's first line: the rest of the
+        # 'uptime' line, and its prompt, may still be on their way
+        out = q.to_prompt("disks", "disk 1: ", timeout=20)
         n = usb_disk_number(out)
         ok, said = crc_matches(q, stick, n, 2048, 256)
         check("and the stick beside it reads 128 KiB correctly (%s)" % said,
@@ -261,7 +266,7 @@ def hotplug():
              devices=["-device", "usb-ehci,id=ehci"])
     try:
         q.wait_serial("thread64>", timeout=90)
-        out = q.command("disks", "sectors", timeout=20)
+        out = q.command("disks", "thread64>", timeout=20)
         check("at the start there is no stick", "USB" not in out)
         q.hmp("drive_add 0 if=none,id=pd,format=raw,file=" + stick)
 
@@ -270,8 +275,10 @@ def hotplug():
             q.cmd({"execute": "device_add",
                    "arguments": {"driver": "usb-storage", "bus": "ehci.0",
                                  "drive": "pd", "id": "pendrive"}})
+            # Until the line with its number has ended - the first
+            # "USB disk" line comes before it
             for _ in range(60):
-                if "USB disk" in q.serial()[seen:]:
+                if q.line_end(q.serial()[seen:], "it is disk") >= 0:
                     break
                 time.sleep(0.5)
             check("(%d) the stick is noticed while the machine runs"

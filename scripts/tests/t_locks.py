@@ -116,13 +116,15 @@ def main():
                  qemu="qemu-system-x86_64")
         try:
             wait_shell(q)
-            out = q.command("smpmem", "Cores that counted", timeout=120)
+            out = q.command("smpmem", "Cores that counted", timeout=120,
+                            line=True)
             verify(out, "", 4)
 
             # The system is to live on after all this: if the locks
             # left a broken heap behind them, the next program would
             # have nothing to come into being from
-            after_run = q.command("run hello64", "exit code", timeout=60)
+            after_run = q.command("run hello64", "exit code", timeout=60,
+                                  line=True)
             check("the kernel still runs after the attempt",
                   "[hello64] done, exit code 7" in after_run)
         finally:
@@ -136,7 +138,8 @@ def main():
                   qemu="qemu-system-x86_64")
         try:
             wait_shell(q1)
-            out = q1.command("smpmem", "Cores that counted", timeout=120)
+            out = q1.command("smpmem", "Cores that counted", timeout=120,
+                             line=True)
             verify(out, " (one core)", 1)
         finally:
             q1.close()

@@ -215,12 +215,9 @@ def make_certs(work):
 def run(q, command, timeout=120):
     seen = len(q.serial())
     q.type_line(command)
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if "[curl] done, exit code" in q.serial()[seen:]:
-            break
-        time.sleep(0.3)
-    out = q.serial()[seen:].replace("\r", "")
+    # To the end of the shell's line: the exit code is on it
+    out = q.wait_after(seen, "[curl] done, exit code", timeout, line=True)
+    out = out.replace("\r", "")
     m = re.search(r"\[curl\] done, exit code (-?\d+)", out)
     body = [l for l in out.split("\n")[1:] if l and not l.startswith(
             ("[curl]", "[kernel]", "[ OK ]", "[ !! ]", PROMPT))]
@@ -268,6 +265,7 @@ def main():
                  qemu="qemu-system-x86_64")
         try:
             q.wait_serial(PROMPT, timeout=90)
+            q.wait_acpica()
             q.wait_serial("] Disk ", timeout=30)
             q.wait_serial("[net] DHCP", timeout=60)
             q.command("dns 10.0.2.2", "DNS server set")

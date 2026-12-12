@@ -137,7 +137,8 @@ def main():
             # at the size asked for (the setting is read every frame)
             q.click_desktop()
             check("the dock's size is set to large",
-                  "dock = 2 (saved)" in q.sudo("set dock 2", "saved"))
+                  "dock = 2 (saved)" in q.sudo("set dock 2", "saved",
+                                               line=True))
             crowd = DOCK_N + 1
             for k in range(crowd):
                 q.launch_dock(k % DOCK_N, n_w=k, want=DOCK_TILE_L)

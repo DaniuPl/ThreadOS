@@ -73,7 +73,7 @@ def tfs3_outside():
                   "is a ThreadOS TFS3 now" in out)
             out = q.command("write victim.txt written-inside-the-filesystem",
                             "thread64", timeout=30)
-            out = q.command("cat victim.txt", "inside", timeout=30)
+            out = q.command("cat victim.txt", "inside", timeout=30, line=True)
             check("the system writes a file on its own disk",
                   "written-inside-the-filesystem" in out)
         finally:

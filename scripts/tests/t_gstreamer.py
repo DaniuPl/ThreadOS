@@ -128,7 +128,7 @@ def main():
             got = []
             for name in ["gsttest"] + sorted(files):
                 out = q.command(f"run httpget 10.0.2.2 {port} /{name} {name}",
-                                "[httpget] done", timeout=180)
+                                "[httpget] done", timeout=180, line=True)
                 got.append("[httpget] done, exit code 0" in out)
             check("gsttest and the media reach ThreadOS's disk", all(got))
 
