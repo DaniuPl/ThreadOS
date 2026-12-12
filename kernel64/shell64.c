@@ -38,6 +38,7 @@
 #include "../kernel/include/part.h"
 #include "../kernel/include/acpi.h"
 #include "../kernel/include/swap.h"
+#include "../kernel/include/shm.h"
 #include "../kernel/include/rtc.h"
 #include "../kernel/include/smp.h"
 #include "../kernel/include/tlb.h"
@@ -174,6 +175,11 @@ static void cmd_mem(void)
                "(evicted %u, fetched %u)\n", wuz, not_at_all, wout, win);
     else
         printk("Swap: no swap file\n");
+
+    uint32_t regions, meanwhile;
+    shm_stats(&regions, &meanwhile);
+    printk("Shared memory: %u regions, %u callers found theirs made "
+           "while they slept\n", regions, meanwhile);
 }
 
 /* Writing and reading a sector - the only way to check the disk for

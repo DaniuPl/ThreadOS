@@ -15,4 +15,8 @@ uint32_t shm_get(int key, uint32_t size);
    it while other processes may still be using it). */
 int shm_is_shared(uint32_t frame);
 
+/* For 'mem': regions in use, and calls that found their key made by
+   another caller while their own allocation slept */
+void shm_stats(uint32_t *regions_used, uint32_t *meanwhile);
+
 #endif

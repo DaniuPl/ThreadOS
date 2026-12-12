@@ -631,10 +631,19 @@ uint64_t proc64_shm(int key, uint64_t size)
     uint64_t end = base + pages * PAGE_SIZE;
     if (!base || end > USER64_MMAP_MAX || end < base)
         return 0;
+    /* Reserved before anything that can sleep, as proc64_mmap does:
+       shm_get may evict, and so may paging64_map for a page table, and
+       another thread of this process calling sys_shm meanwhile got the
+       same base - its pages then replaced these, and both pointers
+       named one region */
+    task64_set_mmap_next(end);
 
     uint32_t phys = shm_get(key, (uint32_t)(pages * PAGE_SIZE));
-    if (!phys)
+    if (!phys) {
+        if (task64_mmap_next() == end)
+            task64_set_mmap_next(base);
         return 0;
+    }
 
     /* Mapped as memfd's pages are (kernel64/ipchost64.h): PG_FILE, so a
        fork shares them rather than giving each side a copy of its own on
@@ -643,18 +652,21 @@ uint64_t proc64_shm(int key, uint64_t size)
        region came apart at the first write after a fork, and the end of
        the first process to map it handed its frames back to the pool
        while the region still named them: the next program to come got
-       them as its own (t_shm64). */
+       them as its own (t_shm64).
+
+       Only where nothing is: the range is the program's anonymous
+       memory from the moment it is reserved, and another thread that
+       touched it meanwhile has a page there of its own. Written over,
+       that page's frame had no entry left to give it back. */
     for (uint64_t i = 0; i < pages; i++) {
         uint32_t frame = phys + (uint32_t)(i * PAGE_SIZE);
         pmm_frame_ref(frame);
-        if (paging64_map(base + i * PAGE_SIZE, frame,
-                         PG_USER | PG_WRITE | PG_FILE) < 0) {
+        if (!paging64_map_if_absent(base + i * PAGE_SIZE, frame,
+                                    PG_USER | PG_WRITE | PG_FILE)) {
             pmm_free_frame(frame);
             return 0;
         }
     }
-
-    task64_set_mmap_next(end);
     return base;
 }
 

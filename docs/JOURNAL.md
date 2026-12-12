@@ -13482,3 +13482,58 @@ works and is checked by `make test`.
       lost. mmapwrite, mmap, bigmap, shm64, swap64, swaprace, tfs4sync,
       tfs4cores, forkrace, threads, smp and faults pass with it (245
       checks, four groups at a time).
+
+- [x] **One shared-memory key makes one region, however long its
+      allocation sleeps** (kernel/shm.c, kernel64/proc64.c,
+      kernel64/shell64.c, user64/shmrace64.c,
+      scripts/tests/t_shmrace.py)
+      The first sys_shm of a key allocates the region's frames, and
+      with no frame free that means evicting pages to the swap file. A
+      write there waits for the disk's lock when another thread holds
+      it, and the big kernel lock goes with the sleep. kernel/shm.c
+      picked a free slot of its table, allocated, and only then marked
+      the slot taken. A second caller with the same key came in during
+      the sleep, found no region, and made one of its own in the same
+      slot. The first, on waking, wrote its region over that one. The
+      callers went on with different memory under one key, and the
+      frames written over were never given back. Threads of one process
+      fared worse still: proc64_shm moved the mapping area's next free
+      address on only after the calls that can sleep, so two threads
+      got one base, and the later mapping replaced the earlier.
+      shm_get now claims nothing while it allocates. It looks at the
+      table under a lock of its own, allocates with no lock held, and
+      looks again. A caller that finds the key made meanwhile takes that
+      region and frees its own frames. 'mem' counts such callers.
+      proc64_shm reserves its range before anything that can sleep, as
+      proc64_mmap does, and gives it back on failure if nobody has
+      reserved after it. From that moment the range is the program's
+      memory, so another thread may touch a page there before the
+      region is mapped; the region is mapped only where nothing is, and
+      the call fails rather than write over that page, whose frame
+      would have had no entry left to give it back.
+      shmrace64 fills memory, keeps the disk's lock busy with threads
+      that write and sync files, and has three racers ask for each
+      round's new key at once. Each racer writes its mark into the page
+      and counts the marks it sees. The new group, shmrace, runs the
+      racers as processes on one machine and as threads of one process
+      on another; the threads must also get three different addresses.
+      It requires 'mem' to show at least one caller that found its key
+      made while it slept, booting up to three more machines of a kind
+      until one does. A third machine, 'touch', has a thread write into
+      the address the next sys_shm will get - foreseen with sys_mmap at
+      the start of 2 MiB nobody has touched, so that mapping there needs
+      a page table and can sleep too - through sys_sysinfo, which brings
+      the page in once the range is reserved. Twelve calls, the first
+      four for new keys; the thread's write must survive every one, and
+      one call at least must find the thread's page there and refuse.
+      On the kernel before this change 43 checks fail: the racers of a
+      round see one or two marks of three, the parent finds a region
+      with one, threads get one address. With the reservation moved but
+      the region mapped over whatever is there, the thread's write is
+      lost on every machine. With the whole change all pass (also with
+      PTEST_SERIAL_CUT=1). Of 9 machines with threads 7 had a caller
+      that found its key made, and 6 of 7 with processes; with 'touch',
+      3 of 3 machines had calls that refused (2 to 6 of 12).
+      Split off: proc64_mmap_file takes its address before it reads the
+      file's block numbers, which can sleep too. No test hit that
+      window, so it stays open until one does.
