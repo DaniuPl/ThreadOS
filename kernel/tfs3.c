@@ -105,6 +105,14 @@ static uint8_t block_buf[TFS3_BLOCK];
  * whole disk or a slice of one. */
 static uint32_t fs_base;
 
+/* And the disk, by its number, taken when the file system is found or
+   made. blk_read and blk_write mean whichever disk the block layer is
+   pointed at, and that moves: the installer leaves it on the disk it
+   installed onto, and 'disks', FAT and Mend point it at a stick for a
+   moment. Following it, TFS3 read its files off another disk and wrote
+   its tables over that disk's partition table. */
+static int disk = -1;
+
 /* A whole block in one command: with AHCI that is a single DMA
    transfer instead of two separate per-sector requests */
 /* Every block the filesystem touches goes through these two, and every
@@ -126,16 +134,16 @@ static int block_read(uint32_t block, void *buf)
         memcpy(buf, image + block * TFS3_BLOCK, TFS3_BLOCK);
         return 0;
     }
-    return blk_read(fs_base + block * SECTORS_PER_BLOCK, SECTORS_PER_BLOCK,
-                    buf);
+    return blk_read_on(disk, fs_base + block * SECTORS_PER_BLOCK,
+                       SECTORS_PER_BLOCK, buf);
 }
 
 static int block_write(uint32_t block, const void *buf)
 {
     if (block >= total_blocks || image)
         return -1;
-    return blk_write(fs_base + block * SECTORS_PER_BLOCK, SECTORS_PER_BLOCK,
-                     buf);
+    return blk_write_on(disk, fs_base + block * SECTORS_PER_BLOCK,
+                        SECTORS_PER_BLOCK, buf);
 }
 
 static void flush_inodes(void)
@@ -388,6 +396,7 @@ int tfs3_format(int partition)
 {
     if (!blk_present())
         return 0;
+    disk = blk_current();
 
     if (partition <= 0) {
         if (!fit(0, blk_sectors()))
@@ -435,6 +444,7 @@ int tfs3_probe(struct tfs3_where *w)
     image = 0;
     if (!blk_present())
         return 0;
+    disk = blk_current();
     w->partition = 0;
     if (fit(0, blk_sectors()) && block_read(0, block_buf) == 0 &&
         memcmp(((struct superblock *)block_buf)->magic, MAGIC, 4) == 0) {
@@ -463,6 +473,7 @@ int tfs3_probe(struct tfs3_where *w)
 int tfs3_mount_at(uint32_t base, uint32_t sectors)
 {
     image = 0;
+    disk = blk_current();
     if (!fit(base, sectors))
         return 0;
     if (block_read(0, block_buf) < 0 ||

@@ -13416,3 +13416,37 @@ works and is checked by `make test`.
       messages are in it. One case stays open: a whole-disk install
       running on another console in the same moment writes its backup
       GPT header without the file system's lock.
+
+- [x] **TFS3 reads and writes the disk it was mounted from**
+      (kernel/tfs3.c, kernel/fs.c, scripts/tests/t_tfs3disk.py)
+      TFS3 reached the disk through blk_read and blk_write, which mean
+      whichever disk the block layer is pointed at, and it never wrote
+      down the disk it came from. The installer points the block layer
+      at the disk it installs onto and leaves it there. So a system
+      still on TFS3 (one whose move to TFS4 could not start, or one
+      'format3' made) that installed alongside another system on a
+      second disk then read its files off that disk and wrote new ones
+      there. Its bitmap and inode table landed in the second disk's GPT
+      entry array, its file data inside the initrd just put on the EFI
+      partition, and its own disk got nothing. 'disks', 'fat N disk'
+      and Mend point the block layer at a stick for a moment as well,
+      and a USB transfer sleeps, so another task's TFS3 call could land
+      there too.
+      TFS3 now takes the disk's number when it is found or made, as the
+      swap file and TFS4's block cache already do, and reaches it only
+      by that number. The front's raw-block calls, which a mapped file
+      uses when its format has none of its own (TFS3's case), go to the
+      disk the file system was mounted from as well.
+      The new group, tfs3disk, turns the live system's disk into TFS3,
+      writes a file and maps another, installs alongside onto a second
+      disk with a GPT and a FAT32 EFI partition, and then reads, writes
+      and maps again. The host then reads both disks: the files on the
+      first, and the second disk's table, its installed files and its
+      Windows partition as the installer left them. On the kernel
+      before this change 7 of its 15 checks fail; with it all pass.
+      tfs3migrate, swapinstall, install, wholedisk, ginstal, fat,
+      usbdisk, mend, disks, mmap, bigprog and fsbounds pass with it.
+      Still open: the installer leaves the block layer on the disk it
+      installed onto, so after an alongside install 'disks' names that
+      disk as the one in use, and 'format' with no number would go to
+      it.

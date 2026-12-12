@@ -811,7 +811,8 @@ int fs_block_fill(uint32_t block, void *dst)
         return out(-1);
     if (be->block_fill)
         return out(be->block_fill(block, dst));
-    return out(blk_read(be->block_lba(block), be->block_size() / 512, dst));
+    return out(blk_read_on(be_disk, be->block_lba(block),
+                           be->block_size() / 512, dst));
 }
 
 int fs_block_store(uint32_t block, const void *src)
@@ -821,7 +822,8 @@ int fs_block_store(uint32_t block, const void *src)
         return out(-1);
     if (be->block_store)
         return out(be->block_store(block, src));
-    return out(blk_write(be->block_lba(block), be->block_size() / 512, src));
+    return out(blk_write_on(be_disk, be->block_lba(block),
+                            be->block_size() / 512, src));
 }
 
 /* All of it under the file system's lock: the cache writes blocks back
