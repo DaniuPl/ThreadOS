@@ -107,10 +107,12 @@ static uint32_t fs_base;
 
 /* And the disk, by its number, taken when the file system is found or
    made. blk_read and blk_write mean whichever disk the block layer is
-   pointed at, and that moves: the installer leaves it on the disk it
-   installed onto, and 'disks', FAT and Mend point it at a stick for a
-   moment. Following it, TFS3 read its files off another disk and wrote
-   its tables over that disk's partition table. */
+   pointed at, and that moves: the installer points it at the disk it
+   installs onto for each of its steps (and a step writing to a stick
+   waits for it with the kernel let go), and 'disks', FAT and Mend
+   point it at a stick for a moment. Following it, TFS3 read its files
+   off another disk and wrote its tables over that disk's partition
+   table. */
 static int disk = -1;
 
 /* A whole block in one command: with AHCI that is a single DMA

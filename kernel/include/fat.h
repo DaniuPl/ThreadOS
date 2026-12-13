@@ -46,6 +46,16 @@ int fat_mount_on(int disk, uint32_t lba);
 
 /* The disk went away: drop the volume without writing anything. */
 void fat_forget(int disk);
+
+/* There is one volume, and while it is worked on the block layer is
+   pointed at its disk. A stick's answer is waited for asleep, with the
+   big kernel lock given up, and anybody else's mount or pointing in
+   between would move both from under the work. So whoever mounts it -
+   the installer for a look or a step, an update, a program through
+   SYS64_VOLUME, the shell's 'fat' commands - holds this for the whole
+   of what it does; the next one waits. */
+void fat_hold(void);
+void fat_let_go(void);
 void fat_umount(void);
 int fat_mounted(void);
 

@@ -13830,3 +13830,70 @@ works and is checked by `make test`.
       as well); without the private table 3 fail, without the refusal
       2 (the stick used through registers no program's space has);
       with both all pass, and so does t_tfs3disk, whole.
+- [x] **The installer puts the machine back on its own disk, and does
+      the install it showed**
+      (kernel/install.c, kernel/tfs3.c, kernel/fat.c,
+      kernel64/syscall64.c, kernel64/shell64.c, user64/instlook.c,
+      user64/fsdrip.c, scripts/tests/t_tfs3disk.py,
+      scripts/tests/t_disks.py)
+      Every step of an install pointed the block layer at the disk
+      being installed onto, and nothing pointed it back. After an
+      install beside another system on a second disk, the machine
+      took that disk for its own: 'disks' marked it in use, and
+      'format', which erases the disk in use, offered to erase the one
+      ThreadOS had just been put beside - somebody's Windows disk. The
+      file system, swap and FAT name their own disks by now, so nothing
+      was written there behind anyone's back, but the next command
+      that means "this disk" was a step away from it. install_step now
+      points the machine at the target for one step, mounts the EFI
+      partition afresh (a volume mounted between two steps is
+      somebody else's), runs the step, then lets the partition go and
+      points the machine back. Taking a whole disk moves the system's
+      own files onto it, so from that step on the new disk is the one
+      to go back to; and the disk to go back to is taken before a look
+      does anything else - a look that failed half-way left it at
+      disk 0. A review found worse: the installer keeps one plan, a
+      look makes a new one, and looking is open to any program - a
+      look made while the shell's installer waited for its YES
+      replaced the plan, and the YES carried out the other program's
+      (in the test, a whole-disk install over the running system's own
+      disk). A plan now belongs to the task that made it, and only
+      that task steps through it. t_tfs3disk installs beside a Windows
+      partition on a USB stick, whose writes wait with the kernel let
+      go, while instlook asks about the whole of the first disk and
+      fsdrip writes and reads a file of the first disk 1500 times
+      through the install: the confirmed install must stop before
+      writing anything, the real one must leave 'disks' and 'format'
+      on the first disk and no FAT mounted, and every drip must read
+      back as written and be on the first disk. t_disks checks the
+      same after a whole-disk install, and that a look at a disk that
+      is not there leaves the machine where it was. On the kernel
+      before the change 9 checks of t_tfs3disk and 1 of t_disks fail;
+      each part taken out alone is caught - the owner (6), the early
+      disk to go back to (1 in t_disks), its change after a whole-disk
+      step (3), TFS3 naming its disk (3: the stick's table and files
+      written over) - and with it all pass. (Those counts leave out
+      the mapped-file check, which failed on every kernel until the
+      fix above.)
+      A second review found the same thing from the other side. A step
+      gives the kernel up each time it waits for the stick, and a look
+      by any program then made the plan anew in the middle of the step,
+      unmounted the volume the step was writing to, and took the stick
+      - the disk pointed at just then - for the disk to go back to: the
+      step failed half-way and the machine stayed on the stick. There
+      is one FAT volume and one disk pointed at for it, so whatever
+      mounts it now holds a lock for the whole of its work (fat_hold):
+      a look, a step, the updater's three calls, the volume system call
+      Mend's stick goes through, and the shell's FAT commands. A second
+      boot of t_tfs3disk installs onto a fresh stick a step at a time
+      while a child of the installing program looks at a disk that is
+      not there, over and over, from inside the initrd's step. The
+      child gives up its turn rather than sleeping: a system call runs
+      with interrupts off, so no tick ends a sleep while a step runs,
+      and the first version of the test, which slept, made its first
+      look when the install was over (0 looks, on every kernel). With
+      the lock out of the kernel the initrd's step fails, the initrd on
+      the stick is cut short and the machine stays on the stick (3
+      checks); with it every step up to the initrd's finishes, the
+      initrd is whole, and the steps after it are refused, as they
+      should be - the plan is the child's by then.

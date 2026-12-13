@@ -62,6 +62,7 @@
 #include "../kernel/include/rtc.h"
 #include "../kernel/include/random.h"
 #include "../kernel/include/vol.h"
+#include "../kernel/include/fat.h"
 
 #define USER_AUTH_WINDOW_TICKS 30000u
 static int auth_pid = -1;
@@ -2501,7 +2502,11 @@ static void handle(struct regs *r)
         return;
     }
     case SYS64_VOLUME:
+        /* the one FAT volume and the disk pointed at for it: not while
+           an install step or another program works on them (fat_hold) */
+        fat_hold();
         r->rax = (uint64_t)(int64_t)volume_call(a1, a2, a3, a4);
+        fat_let_go();
         return;
     case SYS64_FS_USAGE: {
         uint64_t used, total;

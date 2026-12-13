@@ -39,6 +39,7 @@
 #include "include/fs.h"
 #include "include/efirt.h"
 #include "include/pmm.h"
+#include "include/task.h"
 
 #include "../kernel64/paging64.h"
 #define IDENTITY_TOP() paging64_identity_top()
@@ -92,6 +93,7 @@ int install_update_allowed(void)
 static struct {
     int ready;
     int was;                     /* the disk in use before we looked */
+    int owner;                   /* the task that looked, and may step */
     struct install_info info;
     const uint8_t *loader;
     const uint8_t *kernel;
@@ -186,13 +188,23 @@ static int fallback_is_ours(uint32_t size)
 }
 
 
-int install_look(int mode, int disk, struct install_info *out)
+static int look(int mode, int disk, struct install_info *out)
 {
     struct partition pt;
     struct fat_entry e;
     struct install_info *in = &plan.info;
 
     memset(&plan, 0, sizeof(plan));
+    /* Before anything can say no: a look that ends early puts back
+       what this says, and 0 would be the first disk, not the one in
+       use */
+    plan.was = blk_current();
+    /* The plan is the looker's. Looking is anybody's, but a look by
+       some other program while an installer is between two steps
+       would hand that installer a plan nobody confirmed - another
+       disk, or the whole of one - and the steps that follow would
+       carry it out. */
+    plan.owner = task_current_id();
     in->problem = INST_OK;
     in->mode = (uint32_t)(mode == INST_WHOLE ? INST_WHOLE : INST_ALONGSIDE);
     in->steps = in->mode == INST_WHOLE ? INST_STEPS_WHOLE : INST_STEPS;
@@ -208,12 +220,10 @@ int install_look(int mode, int disk, struct install_info *out)
        was never mounted from. So the disk in use is put back before
        this returns, and install_step() points at the chosen one again
        when the time comes to write. */
-    int was = blk_current();
     if (disk >= 0 && blk_use(disk) < 0)
         return no(out, INST_NO_DISK);
     in->disk = (uint32_t)blk_current();
     in->disks = (uint32_t)blk_count();
-    plan.was = was;
 
     /* What we would write. If the machine was not started by a loader
        that hands these over, there is nothing to install and no
@@ -363,6 +373,7 @@ static int step_wipe(int n)
             return -1;
         if (fat_mkfs((uint32_t)pt.start, (uint32_t)pt.sectors, "EFI") < 0)
             return -1;
+        plan.info.esp_lba = (uint32_t)pt.start;
         return fat_mount((uint32_t)pt.start) ? 0 : -1;
     }
     case 2:
@@ -412,26 +423,21 @@ static int step_boot_entry(void)
     return 0;
 }
 
-int install_step(int n)
+static int one_step(int n)
 {
-    if (!plan.ready)
-        return -1;
-    /* Back onto the disk the plan is about. Looking put the machine
-       back where it was; writing is the moment that is undone. */
-    if (blk_current() != (int)plan.info.disk &&
-        blk_use((int)plan.info.disk) < 0)
-        return -1;
-
     if (plan.info.mode == INST_WHOLE) {
         if (n < 3)
             return step_wipe(n);
         n -= 3;
-    } else if (!fat_mounted() && !fat_mount(plan.info.esp_lba)) {
-        /* The EFI partition, mounted again: looking let it go so that
-           nothing would be left holding a volume on a disk nobody
-           chose. */
-        return -1;
     }
+    /* The EFI partition, mounted again: each step lets it go, as
+       looking does, so that nothing is left holding a volume on a disk
+       the machine does not run from. Mounted whatever is mounted now:
+       a volume there is somebody else's, mounted between two steps
+       (Mend's stick, the running system's own EFI partition for a
+       package), and the files are not for it. */
+    if (!fat_mount(plan.info.esp_lba))
+        return -1;
     switch (n) {
     case 0:
         return fat_mkdir(DIR_OURS) < 0 ? -1 : 0;
@@ -484,6 +490,50 @@ int install_step(int n)
     default:
         return -1;
     }
+}
+
+/* A look makes a new plan, and a step works on the one there is: each
+   holds the volume for the whole of it (fat_hold), so a look by some
+   other program while a step waits for a stick comes after the step,
+   not in the middle of it - the plan, the volume and the disk pointed
+   at are not changed from under the step. */
+int install_look(int mode, int disk, struct install_info *out)
+{
+    fat_hold();
+    int can = look(mode, disk, out);
+    fat_let_go();
+    return can;
+}
+
+static int step(int n)
+{
+    if (!plan.ready || task_current_id() != plan.owner)
+        return -1;
+    /* Back onto the disk the plan is about. Looking put the machine
+       back where it was; writing is the moment that is undone. */
+    if (blk_current() != (int)plan.info.disk &&
+        blk_use((int)plan.info.disk) < 0)
+        return -1;
+    int rc = one_step(n);
+    /* Taking the whole disk moves the system's own files onto it, and
+       from then on that disk is the one the machine runs from */
+    if (plan.info.mode == INST_WHOLE && n == 2 && rc == 0)
+        plan.was = (int)plan.info.disk;
+    /* And back again, after every step, whatever came of it. Left
+       pointed at the disk just installed onto, the machine would have
+       'format' and every other command that means "the disk in use"
+       take somebody else's disk - a Windows one, beside which ThreadOS
+       was put - for its own. */
+    done_looking();
+    return rc;
+}
+
+int install_step(int n)
+{
+    fat_hold();
+    int rc = step(n);
+    fat_let_go();
+    return rc;
 }
 
 /* --- and the same thing said out loud, for the shells -------------- */
@@ -710,7 +760,7 @@ static int save_previous_system(void)
     return 0;
 }
 
-int install_update_file(int which, const void *data, uint32_t len)
+static int update_file(int which, const void *data, uint32_t len)
 {
     static const char *paths[3] = { PATH_KERNEL, PATH_INITRD, PATH_LOADER };
     struct fat_entry e;
@@ -756,7 +806,7 @@ int install_update_file(int which, const void *data, uint32_t len)
    when there is room in memory for a copy and no older version of it is
    running - taken at once. Whether it is signed is the caller's
    business (user/tapp.c checks, then asks); this is where it goes. */
-int install_package(const void *data, uint32_t len)
+static int package(const void *data, uint32_t len)
 {
     struct package p;
     struct fat_entry e;
@@ -806,7 +856,7 @@ int install_package(const void *data, uint32_t len)
     return INSTPKG_NOW;
 }
 
-int install_update_rollback(void)
+static int rollback(void)
 {
     static const char pending[] = "TOSUPDATE1\n";
     struct fat_entry e;
@@ -843,6 +893,33 @@ int install_update_rollback(void)
     update_active = 0;
     update_written = 0;
     return 0;
+}
+
+/* Each mounts the EFI partition of "the disk in use": with a step of
+   an install waiting for a stick, that would be the stick's. They
+   wait for the volume like a step does (fat_hold). */
+int install_update_file(int which, const void *data, uint32_t len)
+{
+    fat_hold();
+    int rc = update_file(which, data, len);
+    fat_let_go();
+    return rc;
+}
+
+int install_package(const void *data, uint32_t len)
+{
+    fat_hold();
+    int rc = package(data, len);
+    fat_let_go();
+    return rc;
+}
+
+int install_update_rollback(void)
+{
+    fat_hold();
+    int rc = rollback();
+    fat_let_go();
+    return rc;
 }
 
 /* --- and the way it is meant to be done ------------------------------

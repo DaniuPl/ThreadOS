@@ -18,6 +18,7 @@ Run on its own or through scripts/run_tests.py.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -163,6 +164,33 @@ def main():
             check("installing onto the named disk runs to the end",
                   "partition table (GPT) - done" in out
                   and "/EFI/BOOT/BOOTX64.EFI - done" in out)
+
+            # Taking the whole disk moved the system's own files onto
+            # it, so that disk is the one in use now - for 'disks', and
+            # for 'format', which erases the disk in use
+            out = q.to_prompt("disks", "disk 1: ", timeout=30)
+            inuse = re.findall(r"disk (\d+): [^\n]*<- in use", out)
+            check("after the install the disk in use is the one the "
+                  "system's files moved to (in use: %s)" % inuse,
+                  inuse == ["2"])
+            out = q.sudo("format", "Type YES", timeout=40)
+            size = re.search(r"Disk: [^\n]*?, (\d+) MiB", out)
+            check("and 'format' is about it, the 400 MiB disk (%s MiB)"
+                  % (size.group(1) if size else "?"),
+                  size is not None and size.group(1) == "400")
+            out = q.command("no", "format:", timeout=20, line=True)
+            check("which it leaves alone when told no",
+                  "nothing was erased" in out)
+            # A look at a disk there is not ends early, and puts back
+            # the disk in use - not the first disk in its place
+            out = q.sudo("install text 9", "install:", timeout=40,
+                         line=True)
+            check("asked about a ninth disk, the installer says there is "
+                  "none", "there is no disk" in out)
+            out = q.to_prompt("disks", "disk 1: ", timeout=30)
+            inuse = re.findall(r"disk (\d+): [^\n]*<- in use", out)
+            check("and the disk in use has not moved (in use: %s)" % inuse,
+                  inuse == ["2"])
         finally:
             q.close()
 

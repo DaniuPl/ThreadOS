@@ -264,6 +264,8 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/msyncrace64.elf \
                $(BUILD)/user64/shmrace64.elf \
                $(BUILD)/user64/execsys64.elf \
+               $(BUILD)/user64/instlook.elf \
+               $(BUILD)/user64/fsdrip.elf \
                $(BUILD)/user64/mapapart.elf \
                $(BUILD)/user64/longpath64.elf \
                $(BUILD)/user64/deep64.elf \
@@ -2384,6 +2386,8 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    msyncrace64=$(BUILD)/user64/msyncrace64.elf \
 	    shmrace64=$(BUILD)/user64/shmrace64.elf \
 	    execsys64=$(BUILD)/user64/execsys64.elf \
+	    instlook=$(BUILD)/user64/instlook.elf \
+	    fsdrip=$(BUILD)/user64/fsdrip.elf \
 	    mapapart=$(BUILD)/user64/mapapart.elf \
 	    deep64=$(BUILD)/user64/deep64.elf \
 	    dynlib=$(BUILD)/user64/dynlib.elf \

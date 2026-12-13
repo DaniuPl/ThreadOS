@@ -30,6 +30,7 @@
 #include "include/blk.h"
 #include "include/string.h"
 #include "include/rtc.h"
+#include "include/kmutex.h"
 
 #define SECTOR   512
 #define ENTRY    32
@@ -861,6 +862,18 @@ void fat_forget(int disk)
     memset(&v, 0, sizeof(v));
     dirbuf_lba = 0;
     fat_disk = -1;
+}
+
+static struct kmutex volume_lock = KMUTEX_INIT("fat volume");
+
+void fat_hold(void)
+{
+    kmutex_lock(&volume_lock);
+}
+
+void fat_let_go(void)
+{
+    kmutex_unlock(&volume_lock);
 }
 
 void fat_umount(void)

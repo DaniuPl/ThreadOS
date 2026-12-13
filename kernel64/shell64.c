@@ -51,6 +51,7 @@
 #include "../kernel/include/fs.h"
 #include "../kernel/include/bcache.h"
 #include "../kernel/include/fatcmd.h"
+#include "../kernel/include/fat.h"
 #include "../kernel/include/install.h"
 #include "../kernel/include/hwinfo.h"
 #include "../kernel/include/devices.h"
@@ -102,6 +103,16 @@ static int starts_with(const char *s, const char *prefix)
         if (*s++ != *prefix++)
             return 0;
     return 1;
+}
+
+/* The shell's 'fat' commands work on the one FAT volume, which a
+   program's install step or volume call may be in the middle of,
+   asleep on a stick: one at a time (fat_hold) */
+static void with_fat(void (*command)(const char *), const char *arg)
+{
+    fat_hold();
+    command(arg);
+    fat_let_go();
 }
 
 
@@ -1531,29 +1542,29 @@ static void execute(const char *line)
         cmd_install_text(INST_ALONGSIDE,
                          (int)text_num(line + sizeof("install text ") - 1) - 1);
     } else if (!strcmp(line, "fat")) {
-        fatcmd_mount("");
+        with_fat(fatcmd_mount, "");
     } else if (starts_with(line, "fat ")) {
-        fatcmd_mount(argument(line, sizeof("fat ") - 1));
+        with_fat(fatcmd_mount, argument(line, sizeof("fat ") - 1));
     } else if (!strcmp(line, "fatls")) {
-        fatcmd_ls("/");
+        with_fat(fatcmd_ls, "/");
     } else if (starts_with(line, "fatls ")) {
-        fatcmd_ls(argument(line, sizeof("fatls ") - 1));
+        with_fat(fatcmd_ls, argument(line, sizeof("fatls ") - 1));
     } else if (starts_with(line, "fatcat ")) {
-        fatcmd_cat(argument(line, sizeof("fatcat ") - 1));
+        with_fat(fatcmd_cat, argument(line, sizeof("fatcat ") - 1));
     } else if (starts_with(line, "fatput ")) {
         if (confirm_admin_action("FAT write"))
-            fatcmd_put(argument(line, sizeof("fatput ") - 1));
+            with_fat(fatcmd_put, argument(line, sizeof("fatput ") - 1));
     } else if (starts_with(line, "fatmkdir ")) {
         if (confirm_admin_action("FAT write"))
-            fatcmd_mkdir(argument(line, sizeof("fatmkdir ") - 1));
+            with_fat(fatcmd_mkdir, argument(line, sizeof("fatmkdir ") - 1));
     } else if (starts_with(line, "fatrm ")) {
         if (confirm_admin_action("FAT write"))
-            fatcmd_rm(argument(line, sizeof("fatrm ") - 1));
+            with_fat(fatcmd_rm, argument(line, sizeof("fatrm ") - 1));
     } else if (starts_with(line, "fatsum ")) {
-        fatcmd_sum(argument(line, sizeof("fatsum ") - 1));
+        with_fat(fatcmd_sum, argument(line, sizeof("fatsum ") - 1));
     } else if (starts_with(line, "fatcopy ")) {
         if (confirm_admin_action("FAT write"))
-            fatcmd_copy(argument(line, sizeof("fatcopy ") - 1));
+            with_fat(fatcmd_copy, argument(line, sizeof("fatcopy ") - 1));
     } else if (!strcmp(line, "set")) {
         cmd_set("");
     } else if (starts_with(line, "set ")) {
