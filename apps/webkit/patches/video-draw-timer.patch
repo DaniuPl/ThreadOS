@@ -1,0 +1,35 @@
+Video frames that do not starve a page's timers (WPE port, ThreadOS)
+
+A page painted without accelerated compositing - every page on
+ThreadOS, which has no EGL (web-process-without-egl.patch) - gets its
+video frames from the sink's thread through MediaPlayerPrivateGStreamer's
+draw timer: the thread starts the timer and waits until the main thread
+has drawn the frame, then starts it again for the next one. While the
+frames keep time the main loop has room between them. Once they run
+late - a large video, a slow processor - the next frame is waiting
+every time the loop looks, and the timer is RunLoopTimer's priority,
+above WebCore's shared timer (RunLoopSourcePriority.h): GLib then runs
+only the draw and never a page's setTimeout, setInterval or the media
+element's own timeupdate. A YouTube-like player, which fetches and
+appends the next segments from those timers, sees its video stop as
+soon as what it appended before has played.
+
+At the shared timer's priority the two take turns: the loop runs every
+ready source of the highest priority it finds, so a late frame and a
+due page timer are dispatched in the same pass.
+
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -194,6 +194,12 @@
+ 
+ #if USE(GLIB)
+     m_eosTimerHandler.setPriority(G_PRIORITY_DEFAULT_IDLE);
++    // Without accelerated compositing the sink's thread waits for this
++    // timer to draw each frame, and starts it again for the next one as
++    // soon as it is let go. With frames late it is ready every time the
++    // loop looks, and at a higher priority than the page's own timers
++    // it would keep them from ever running while the video plays.
++    m_drawTimer.setPriority(RunLoopSourcePriority::MainThreadSharedTimer);
+ #endif
+     m_isPlayerShuttingDown.store(false);
+ 

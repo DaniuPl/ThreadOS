@@ -14212,3 +14212,52 @@ works and is checked by `make test`.
       fail on the same logs with the crash lines taken out (each way's
       first check) or with each list of addresses reversed (each way's
       second). libc, signals and arm64libc pass.
+- [x] **A YouTube-like player in Weft: video frames no longer keep a
+      page's timers waiting**
+      (apps/webkit/patches/video-draw-timer.patch,
+      scripts/tests/t_webmse.py, scripts/run_tests.py,
+      docs/WEFT_TODO.md)
+      YouTube plays through Media Source Extensions as a player of its
+      own: segments of a second or so, video and sound each in a
+      SourceBuffer, appended from the page's timers as playing goes on,
+      a little ahead, the played part let go, the quality raised by
+      appending the next quality's initialisation segment, a seek that
+      throws everything away. t_webmse is that player on a local page,
+      on segments the host's FFmpeg makes as YouTube's are (VP9 in WebM
+      at 320 x 240 and 640 x 480, Opus, each file of one track
+      numbered 1). Its first run showed the video stopping two seconds
+      in: after play() not one of the page's timers ran - setInterval,
+      setTimeout and the element's own timeupdate all waited - and the
+      segments after the first two were never fetched. Without EGL
+      every page is painted without accelerated compositing, and the
+      sink's thread hands each frame over through
+      MediaPlayerPrivateGStreamer's draw timer, which it starts again
+      as soon as a frame is drawn. With frames late the timer is ready
+      every time the main loop looks, and RunLoopTimer's priority is
+      above WebCore's shared timer, so GLib dispatched the draw and
+      nothing else. The patch gives the draw timer the shared timer's
+      priority: GLib runs every ready source of the highest priority it
+      finds, so the two now take turns.
+      The test checks, from outside: the page says VP9 and Opus can be
+      played and AV1 cannot; clicked, the video plays within a second,
+      the page's setInterval never waits a second, the player never
+      runs dry though it keeps at most two seconds ahead; three seconds
+      in the video becomes 640 x 480 and the screen shows the larger
+      quality's own frames (a white badge only they carry) in the
+      colours the host's FFmpeg decodes; the SourceBuffers hold only
+      the last seconds at the end; the 1000 Hz tone comes out of the
+      card for the six seconds; a seek back to 1.5 s plays to the end
+      again; and no append, remove or play() was refused. Two things
+      the page had to learn on the way: WebKit hands the document's
+      title on from a task of its own, so two titles set in one turn
+      reach Weft as the second - the page sets one each 20 ms - and
+      SourceBuffer.remove() throws when the range is empty. With the
+      patch every check passes; against the same WebKit without it
+      three fail (playing 2040 ms after the click, the page's timers
+      held for 2060 ms, the player waiting twice). Not fixed and
+      written down in docs/WEFT_TODO.md: GStreamer's matroskademux
+      stops on a quality whose track number differs from the last
+      ("Unexpected new TrackNumber"), which YouTube's files never do;
+      there is no AV1 or HEVC decoder; getVideoPlaybackQuality()
+      counts no frames. webmse needs Weft, so it is not in CI's list,
+      like webmedia. webmedia, webkit and weftstate pass.

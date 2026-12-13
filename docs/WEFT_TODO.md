@@ -37,18 +37,37 @@ model) and that the card goes away after the hold.
 
 ## 3. YouTube and YouTube Music
 
-Not checked yet. They need Media Source Extensions (`MediaSource`,
-`SourceBuffer`), which our WebKit build has switched on, and network
-access from QEMU, which CI does not have.
+By hand (`make run`, the network through QEMU): youtube.com's home page
+and its search work; a watch page ended the web process with code 134 -
+an abort(), which is what WebKit's RELEASE_ASSERT and CRASH() come to
+in a build for users - and after a
+few tries Google asked for a CAPTCHA, which is where it stopped. A
+program that aborts now leaves a `[crash]` line on the console with the
+return addresses on its stack (libc/overlay/src/threados/crash.c), to
+be read with `addr2line -f -C -e build/webkit/wpe/bin/wpewebproc`, the
+unstripped program; that is the next step, at a normal pace and without
+going round the CAPTCHA.
 
-To do:
-- by hand: open youtube.com and music.youtube.com in `make run`, and
-  write down what works (the page, sign-in, playback, the island);
-- in tests: a local page that plays through MSE the way YouTube does
-  (segments appended to a `SourceBuffer`, codec switches, seeking),
-  compared with what host GStreamer decodes from the same file;
-- performance: how long the first frame takes and how many frames are
-  dropped (WebKit's `webkitDroppedFrameCount`).
+Done: `t_webmse` plays a local page through MSE the way YouTube does -
+each quality its own DASH stream, appended segment by segment from the
+page's timeupdate, two seconds ahead, the quality raised mid-way, what
+was played removed, a seek back - and compares the screen and the sound
+with what the host's FFmpeg decodes. It found that the page's timers
+stood still for two seconds after play() (`video-draw-timer.patch`).
+
+Known, not fixed:
+- a SourceBuffer's track has to keep its track number from one
+  initialisation segment to the next: GStreamer's matroskademux stops
+  with "Unexpected new TrackNumber" when a new quality numbers it
+  differently, and WebKit reports a decode error. YouTube's files all
+  number their one track 1; FFmpeg's DASH muxer, given several streams
+  at once, numbers them 1, 2, 3 (so the test encodes each on its own).
+  The MSE specification allows the change and Chromium takes it;
+- no AV1 or HEVC decoder is built (FFmpeg's), so `isTypeSupported`
+  says no to them and YouTube has to choose VP9 or H.264;
+- `getVideoPlaybackQuality()` counts no frames
+  (`totalVideoFrames` is 0), so dropped frames cannot be measured yet;
+- YouTube Music not tried.
 
 ## 4. Gestures: pinch, double-tap, edge swipe
 
