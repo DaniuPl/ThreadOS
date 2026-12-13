@@ -13725,3 +13725,28 @@ works and is checked by `make test`.
       child not yet run - the parent held 48 of the 320 pages it asked
       for, was refused the rest, and no shared page went to disk; with
       it all pass.
+- [x] **A memfd's mapping leaves another thread's page alone**
+      (kernel64/ipchost64.h, user64/shmrace64.c,
+      scripts/tests/t_shmrace.py)
+      IPC_MAP of a memfd reserves its range first, then maps the pages
+      one by one, and a missing page table is made on the way - with
+      memory full, after an eviction that lets other threads run.
+      Another thread of the program that touched the range meanwhile
+      got a page of its own there (the range is the program's
+      anonymous memory from the moment it is reserved), and
+      paging64_map wrote the memfd's page over it: the frame had no
+      entry left to give it back, and what the thread wrote was gone.
+      The PC's ipc_map_page maps only where nothing is now, as sys_shm
+      already does (proc64.c) and as ARM64's uspace_map always did;
+      the call is refused when its range is taken, and the next one
+      maps at the next address.
+      t_shmrace has a fourth machine, 'mtouch', which races IPC_MAP of
+      a one-page memfd against a thread writing into the address it
+      will be given, at the start of 2 MiB nobody has touched. Memory
+      is filled once more after the memfd's own page is made: the
+      eviction for that page frees a batch, and with frames free the
+      page table came without a wait and the window stayed shut (12
+      of 12 calls missed it). Before the change 3 of 12 calls wrote
+      over the thread's page and its write was lost; with it 4 of 12
+      found the page there first, left it and its write alone, and
+      mapped at the next address.

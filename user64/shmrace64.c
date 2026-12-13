@@ -34,9 +34,14 @@
  * and put at the start of 2 MiB nobody has touched: mapping the region
  * there needs a new page table as well, which can sleep too. The first
  * attempts ask for new keys, the rest map the first key again - for
- * those the page table is the only sleep.
+ * those the page table is the only sleep. With 'mtouch' the call raced
+ * maps a memfd of one page instead (IPC_MAP), which reserves its range
+ * first as well and sleeps for the page table alone; each attempt has a
+ * memfd of its own, so that nothing written in an earlier one can stand
+ * in for the other thread's write.
  *
- * Usage: run shmrace64 [racers] [busy threads] [rounds] [MiB] [threads|touch]
+ * Usage: run shmrace64 [racers] [busy threads] [rounds] [MiB]
+ *            [threads|touch|mtouch]
  *        (the program starts its racer processes itself: shmrace64 racer <id>)
  */
 
@@ -245,16 +250,36 @@ static void refill(void)
     }
 }
 
-/* Each attempt asks for a key at an address foreseen at the start of
-   untouched 2 MiB while the toucher writes there. 1 when an attempt
-   went wrong. */
-static int touches(uint32_t *first)
+/* The call an attempt races: a key's region, or a memfd's page */
+static uint64_t raced(int key, int mfd)
+{
+    if (mfd < 0)
+        return (uint64_t)(uintptr_t)sys_shm(key, PAGE);
+    int64_t r = syscall64_4(SYS64_IPC, 7 /* IPC_MAP */, mfd, 0, PAGE);
+    return r > 0 ? (uint64_t)r : 0;
+}
+
+/* Each attempt asks for a key (or with 'mem' maps a memfd) at an address
+   foreseen at the start of untouched 2 MiB while the toucher writes
+   there. 1 when an attempt went wrong. */
+static int touches(uint32_t *first, int mem)
 {
     int wrong = 0;
     *first = 0;
     for (uint32_t a = 1; a <= TOUCHES; a++) {
-        refill();
         int key = TKEY0 + (a <= TNEW ? (int)a - 1 : 0);
+        int mfd = -1;
+        if (mem) {
+            mfd = sys_memfd();
+            if (mfd < 0 || sys_ftruncate(mfd, PAGE) != 0) {
+                print("[shmrace64] touch: no memfd of a page\n");
+                return 1;
+            }
+        }
+        /* After the memfd's page: the eviction that made room for it
+           freed a whole batch, and with frames free the page table the
+           call needs would come without a wait - and the race with it */
+        refill();
         uint64_t next = (uint64_t)(uintptr_t)sys_mmap(PAGE);
         if (!next) {
             print("[shmrace64] touch: sys_mmap refused\n");
@@ -272,7 +297,7 @@ static int touches(uint32_t *first)
         c->tdone = 0;
         c->tgo = a;
         c->incall = 1;
-        uint64_t r = (uint64_t)(uintptr_t)sys_shm(key, PAGE);
+        uint64_t r = raced(key, mfd);
         c->incall = 0;
         c->tdone = 1;
         uint64_t t0 = sys_ticks();
@@ -288,24 +313,32 @@ static int touches(uint32_t *first)
         int there = c->tgot &&
             ((volatile struct sysinfo64 *)(uintptr_t)at)->ram_kib != 0;
         put("[shmrace64] touch "); num(a);
-        put(a <= TNEW ? " (a new key): " : " (the first key): ");
+        put(mem ? " (a memfd): " :
+            a <= TNEW ? " (a new key): " : " (the first key): ");
         if (r && r != at) {
             put("the call gave "); num(r); put(", not the foreseen ");
             num(at); put(" - WRONG"); flush();
             wrong = 1;
+            if (mfd >= 0)
+                sys_close(mfd);
             continue;
         }
         if (!r) {
             /* Refused because the toucher's page was there: the region
                is there all the same, and maps at the next address */
-            uint64_t again = (uint64_t)(uintptr_t)sys_shm(key, PAGE);
+            uint64_t again = raced(key, mfd);
+            if (mfd >= 0)
+                sys_close(mfd);
             put("the call gave nothing, ");
             put(c->tgot ? (c->tduring ? "the other thread's page came in "
                                         "during it, "
                                       : "the other thread's page came in, ")
                         : "the other thread had no page there, ");
             put(there ? "its write is there" : "its write is LOST");
-            put(again ? ", the key's region was made" : ", NO region made");
+            put(mem ? (again ? ", the memfd mapped at the next address"
+                             : ", NO mapping made")
+                    : (again ? ", the key's region was made"
+                             : ", NO region made"));
             flush();
             if (!c->tgot || !there || !again)
                 wrong = 1;
@@ -313,6 +346,8 @@ static int touches(uint32_t *first)
                 (*first)++;
             continue;
         }
+        if (mfd >= 0)
+            sys_close(mfd);
         put("the call gave the foreseen address, ");
         if (!c->tgot) {
             put("the other thread came after it");
@@ -349,7 +384,8 @@ void _start(int argc, char **argv)
     if (argc > 2) nbusy = (uint32_t)uatoi(argv[2]);
     if (argc > 3) rounds = (uint32_t)uatoi(argv[3]);
     if (argc > 4) mib = (uint32_t)uatoi(argv[4]);
-    int touch = argc > 5 && same(argv[5], "touch");
+    int mtouch = argc > 5 && same(argv[5], "mtouch");
+    int touch = mtouch || (argc > 5 && same(argv[5], "touch"));
     int threads = touch || (argc > 5 && same(argv[5], "threads"));
     if (nr < 2 || nr > MAXR) nr = 3;
     if (nbusy > 4) nbusy = 4;
@@ -430,7 +466,7 @@ void _start(int argc, char **argv)
 
     if (touch) {
         uint32_t first = 0;
-        int wrong = touches(&first);
+        int wrong = touches(&first, mtouch);
         c->stop = 1;
         for (uint32_t i = 0; i < 1 + nbusy; i++) {
             int code;

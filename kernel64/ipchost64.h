@@ -38,10 +38,16 @@ static inline int ipc_user_writable(uint64_t va, uint64_t len)
 
 static inline uint64_t ipc_map_area(uint64_t len) { return proc64_mmap(len); }
 
-/* PG_FILE: a page fork shares rather than copies */
+/* PG_FILE: a page fork shares rather than copies. Only where nothing
+   is, as on ARM64: the range is the program's anonymous memory from the
+   moment ipc_map_area reserves it, and another thread that touched it
+   while this mapping slept for a page table has a page there of its
+   own. Written over, that page's frame had no entry left to give it
+   back, and what the thread wrote there was gone. */
 static inline int ipc_map_page(uint64_t va, uint32_t frame)
 {
-    return paging64_map(va, frame, PG_USER | PG_WRITE | PG_FILE | PG_NX);
+    return paging64_map_if_absent(va, frame,
+                                  PG_USER | PG_WRITE | PG_FILE | PG_NX) ? 0 : -1;
 }
 
 static inline uint64_t ipc_unmap_page(uint64_t va) { return paging64_unmap(va); }
