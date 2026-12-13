@@ -13996,3 +13996,29 @@ works and is checked by `make test`.
       swapruns, swapinstall, memruns, swap64, swaprace, forkrace, mmap,
       mmapwrite, bigram, bigmap, shm64, shmrace, execthread, faults and
       the desktop and window groups pass.
+- [x] **A file mapping sets its address aside before it asks for the
+      file's blocks**
+      (kernel64/proc64.c, user64/mapfilerace64.c,
+      scripts/tests/t_mapfilerace.py)
+      sys_mmap_file asks the file system for the disk block under every
+      block of the file, each question under the file system's lock,
+      and waits for that lock asleep when a sync holds it - the big lock
+      let go meanwhile. The mapping's address was taken before the
+      questions and set aside after them: an mmap or sys_shm from
+      another thread of the process in between got the same address,
+      the file's range and that thread's pages were one, and the file's
+      end, written last, could send the next address back inside what
+      the other thread had. It is set aside first now, as sys_shm does,
+      and given back on failure only if nothing came after it.
+      mapfilerace64 maps a 4 MiB file three times while a second thread
+      writes a block and syncs, over and over, and a third takes pages
+      with sys_mmap and notes for each whether the mapping's size was
+      still unwritten when its call came back - the kernel writes it
+      last, before it lets the big lock go, so those calls ran while
+      the mapping thread slept. t_mapfilerace runs it until 20 such
+      calls came (at most five runs) and checks that none of the other
+      thread's pages lies in the file's range, that the next address
+      never falls back, and that the mapping shows the file. In three
+      runs on the old kernel 294, 1269 and 1024 of the pages handed out
+      while the mapping was made lay in the file's range; in three with
+      the fix 464, 705 and 523 came and none did.

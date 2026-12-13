@@ -262,6 +262,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/mmapfile64.elf \
                $(BUILD)/user64/mmapzap64.elf \
                $(BUILD)/user64/msyncrace64.elf \
+               $(BUILD)/user64/mapfilerace64.elf \
                $(BUILD)/user64/shmrace64.elf \
                $(BUILD)/user64/execsys64.elf \
                $(BUILD)/user64/instlook.elf \
@@ -2384,6 +2385,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    mmapfile64=$(BUILD)/user64/mmapfile64.elf \
 	    mmapzap64=$(BUILD)/user64/mmapzap64.elf \
 	    msyncrace64=$(BUILD)/user64/msyncrace64.elf \
+	    mapfilerace64=$(BUILD)/user64/mapfilerace64.elf \
 	    shmrace64=$(BUILD)/user64/shmrace64.elf \
 	    execsys64=$(BUILD)/user64/execsys64.elf \
 	    instlook=$(BUILD)/user64/instlook.elf \

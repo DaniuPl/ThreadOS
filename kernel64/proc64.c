@@ -743,28 +743,40 @@ uint64_t proc64_mmap_file(const char *name, uint64_t *size_out,
     uint64_t end = base + pages * PAGE_SIZE;
     if (!base || end > USER64_MMAP_MAX || end < base)
         return 0;
+    /* Set aside before the blocks are asked for, as proc64_shm does:
+       each question waits for the file system's lock, the big one let
+       go meanwhile, and another thread of the process calling mmap
+       then got this same address - its pages and the file were one
+       range - and this end, written over the counter last, sent the
+       next address back inside what that thread had (mapfilerace64) */
+    task64_set_mmap_next(end);
 
     uint32_t *blocks = kmalloc(nblocks * sizeof(uint32_t));
     if (!blocks)
-        return 0;
+        goto undo;
     for (uint32_t i = 0; i < nblocks; i++) {
         /* We work the numbers out NOW, at leisure - inside a page fault
            handler we may no longer step into file system code */
         blocks[i] = fs_file_block(f, i, 0);
         if (!blocks[i]) {
             kfree(blocks);
-            return 0;
+            goto undo;
         }
     }
 
     if (task64_mmap_add(base, end, (uint32_t)len, blocks, nblocks, f,
                          write ? 1u : 0u) < 0) {
         kfree(blocks);
-        return 0;
+        goto undo;
     }
-    task64_set_mmap_next(end);
     *size_out = (uint64_t)len;
     return base;
+
+undo:
+    /* Given back only if nothing was handed out after it */
+    if (task64_mmap_next() == end)
+        task64_set_mmap_next(base);
+    return 0;
 }
 
 /* Flushes the pages of the current process's writable mappings back to
