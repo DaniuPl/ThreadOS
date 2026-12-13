@@ -4,6 +4,12 @@
  * ANOTHER process wrote there, and the word the writer writes after its
  * fork. Then it writes back into the same place, so that it can be seen
  * the road goes both ways.
+ *
+ * 'shmread64 sizes' asks for regions by sizes they do not have: more
+ * pages of key 42 than its one, and four gigabytes and a page, a size
+ * whose bytes do not fit 32 bits. Each call must be refused - a mapping
+ * longer than its region goes on into frames that are someone else's -
+ * and a region asked for properly afterwards must be whole.
  */
 
 #include "usys64.h"
@@ -11,7 +17,7 @@
 #define KEY  42
 #define PATTERN 12345
 
-static char out[96];
+static char out[192];
 
 static void report(const char *a, uint64_t v)
 {
@@ -27,8 +33,98 @@ static void report(const char *a, uint64_t v)
     print(out);
 }
 
-void _start(void)
+static int same(const char *a, const char *b)
 {
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+#define PAGE 4096
+#define SIZED_KEY 4242
+#define SIZED_PAGES 64
+
+/* Pages past the first of a mapping that should have been refused,
+   holding anything at all: memory of somebody else's, read only */
+static uint64_t foreign_pages(volatile uint8_t *p, uint64_t pages)
+{
+    uint64_t n = 0;
+    for (uint64_t i = 1; i < pages; i++)
+        for (uint64_t b = 0; b < PAGE; b += 8)
+            if (*(volatile uint64_t *)(p + i * PAGE + b)) {
+                n++;
+                break;
+            }
+    return n;
+}
+
+static int sizes(void)
+{
+    int bad = 0;
+    volatile uint8_t *one = sys_shm(KEY, PAGE);
+    volatile uint8_t *more = sys_shm(KEY, SIZED_PAGES * PAGE);
+    if (!one) {
+        print("[shmread64] WRONG: key 42 cannot be mapped at all\n");
+        return 1;
+    }
+    if (more) {
+        report("[shmread64] WRONG: key 42 mapped as 64 pages, and of the 63 "
+               "past its one these hold data: ",
+               foreign_pages(more, SIZED_PAGES));
+        bad = 1;
+    } else {
+        print("[shmread64] 64 pages of key 42's one: refused\n");
+    }
+
+    /* 4 GiB and a page: in 32 bits of bytes that is one page */
+    volatile uint8_t *huge = sys_shm(SIZED_KEY, (4ULL << 30) + PAGE);
+    if (huge) {
+        report("[shmread64] WRONG: 4 GiB and a page mapped at ",
+               (uint64_t)(uintptr_t)huge);
+        return 1;
+    }
+    print("[shmread64] 4 GiB and a page: refused\n");
+
+    /* The refused call must not have made the key: asked for properly
+       now, it is a region of every page asked for */
+    volatile uint8_t *a = sys_shm(SIZED_KEY, SIZED_PAGES * PAGE);
+    if (!a) {
+        print("[shmread64] WRONG: key 4242 refused at 64 pages\n");
+        return 1;
+    }
+    for (uint64_t i = 0; i < SIZED_PAGES; i++)
+        *(volatile uint64_t *)(a + i * PAGE + 8) = 0x5100 + i;
+    volatile uint8_t *b = sys_shm(SIZED_KEY, SIZED_PAGES * PAGE);
+    volatile uint8_t *half = sys_shm(SIZED_KEY, SIZED_PAGES / 2 * PAGE);
+    uint64_t seen = 0, seen_half = 0;
+    for (uint64_t i = 0; b && i < SIZED_PAGES; i++)
+        seen += *(volatile uint64_t *)(b + i * PAGE + 8) == 0x5100 + i;
+    for (uint64_t i = 0; half && i < SIZED_PAGES / 2; i++)
+        seen_half += *(volatile uint64_t *)(half + i * PAGE + 8) == 0x5100 + i;
+    report("[shmread64] key 4242: pages of 64 seen at a second address: ",
+           seen);
+    report("[shmread64] key 4242: pages of 32 seen through a shorter "
+           "mapping: ", seen_half);
+    if (b == a || seen != SIZED_PAGES || seen_half != SIZED_PAGES / 2)
+        bad = 1;
+
+    volatile uint8_t *over = sys_shm(SIZED_KEY, (SIZED_PAGES + 1) * PAGE);
+    if (over) {
+        report("[shmread64] WRONG: key 4242 mapped as 65 pages, and the "
+               "page past its 64 holds data: ",
+               *(volatile uint64_t *)(over + SIZED_PAGES * PAGE + 8) != 0);
+        bad = 1;
+    } else {
+        print("[shmread64] 65 pages of key 4242's 64: refused\n");
+    }
+    return bad;
+}
+
+void _start(int argc, char **argv)
+{
+    if (argc > 1 && same(argv[1], "sizes"))
+        sys_exit(sizes());
+
     volatile uint32_t *p = sys_shm(KEY, 4096);
     if (!p) {
         print("[shmread64] there is no shared memory\n");

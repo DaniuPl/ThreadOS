@@ -24,6 +24,14 @@ program's own, its frames went back to the pool with the first process
 to end, and the next program got them as its own memory; so a program
 here takes every free frame there is and writes over each, and the
 region still has to hold what the writer wrote.
+
+A region is as long as the first call for its key made it, and a call
+for more of it than that is refused: mapped anyway, the pages past the
+region are frames the program does not own - the kernel's, or another
+program's. So is a size whose bytes do not fit 32 bits: four gigabytes
+and a page were once one page to the region and a million to the
+mapping. A region asked for properly after those refusals must have
+every page, the same at a second address.
 """
 
 import os
@@ -35,12 +43,15 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, make_iso64, no64
+from ptest import check, summary, make_iso64, no64, _kernel_define
 
 # The mapping area: 64 GiB from 512 GiB (USER64_MMAP_BASE and _MAX in
 # kernel64/elf64.h)
 MMAP_BASE = 512 << 30
 MMAP_SIZE = 64 << 30
+
+# The region 'shmread64 sizes' makes, and keeps after it ends
+SIZED_PAGES = _kernel_define("user64/shmread64.c", "SIZED_PAGES")
 
 
 def main():
@@ -119,6 +130,37 @@ def main():
                   "[shmread64] after the fork=12347" in out
                   and "the reader answered through the same memory" in out
                   and "done, exit code 0" in out and "WRONG" not in out)
+
+            sz = q.command("run shmread64 sizes", "done, exit code",
+                           timeout=60, line=True)
+            print(sz)
+            check("64 pages of key 42's one: the call is refused",
+                  "[shmread64] 64 pages of key 42's one: refused" in sz)
+            check("4 GiB and a page - one page in 32 bits of bytes: "
+                  "the call is refused",
+                  "[shmread64] 4 GiB and a page: refused" in sz)
+            whole = re.search(r"pages of 64 seen at a second address: (\d+)",
+                              sz)
+            check("asked for 64 pages afterwards, the key is a region of "
+                  "64, every one the same at a second address",
+                  whole is not None and int(whole.group(1)) == 64)
+            shorter = re.search(r"pages of 32 seen through a shorter "
+                                r"mapping: (\d+)", sz)
+            check("a mapping of its first 32 pages sees those 32",
+                  shorter is not None and int(shorter.group(1)) == 32)
+            check("65 pages of its 64: the call is refused",
+                  "[shmread64] 65 pages of key 4242's 64: refused" in sz)
+            # Regions stay, mappings go: after the program the frames in
+            # use are those before and the new region's. A mapping that
+            # had pages past its region gave back owners it never took
+            frames = re.search(r"\[shmread64\] done, exit code \d+ "
+                               r"\(frames (\d+) -> (\d+)", sz)
+            check("afterwards the frames in use are those before and the "
+                  "new region's %d" % SIZED_PAGES,
+                  frames is not None and
+                  int(frames.group(2)) - int(frames.group(1)) == SIZED_PAGES)
+            check("the program ends well",
+                  "done, exit code 0" in sz and "WRONG" not in sz)
         finally:
             q.close()
     finally:

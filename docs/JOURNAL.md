@@ -13588,3 +13588,47 @@ works and is checked by `make test`.
       to disk, since the shared pages take their turn too; it used to
       keep them all in memory and duplicate the pages already in the
       swap file instead.
+- [x] **sys_shm maps no more pages than the region has**
+      (kernel/shm.c, kernel/include/shm.h, kernel64/proc64.c,
+      user64/shmread64.c, scripts/tests/t_shm64.py,
+      scripts/run_tests.py)
+      A region is as long as the first call for its key made it, but
+      shm_get gave back only where the region begins, and proc64_shm
+      mapped as many pages as its own caller asked for. A second
+      program asking for more of a key than the region had got the
+      frames past its end mapped writable: the kernel's, or another
+      program's. Sizes of 4 GiB and more went wrong the other way:
+      the size reached shm_get cut to 32 bits, so 4 GiB and a page made
+      a region of one page, and the mapping went on for a million. When
+      such a program ended, its mapping gave back owners of frames it
+      never had, the kernel's image among them. shm_get now takes a
+      page count and says how many pages the region has, in the
+      'made meanwhile' case too, where the region found can be shorter
+      than the one this caller allocated. proc64_shm refuses a call for
+      more than that, and a size of more pages than the machine has
+      frames before it reserves any range, and a size near 2^64 no
+      longer wraps to no pages as it is rounded up. shm_get evicts
+      nothing for a run longer than the low memory, the only place such
+      runs are found.
+      'shmread64 sizes' asks for 64 pages of key 42, which shmwrite64
+      made one page long, then for 4 GiB and a page under a new key,
+      then for 64 pages of that key properly; it writes a mark into
+      each page, maps the key again at another address and at half the
+      length, and reads the marks back, and asks for 65 pages last.
+      shm64 checks that the three wrong calls are refused, that the
+      second address sees all 64 marks and the short mapping its 32,
+      that the frames in use afterwards are those before and the new
+      region's 64, and that the program ends well. On the kernel before
+      this change 7 of the new checks fail: 57 of the 63 pages past key
+      42's end held data that was not the program's, the 4 GiB call
+      returned an address, and the program's end freed frames it did
+      not own until the kernel's count of frames in use wrapped below
+      zero. With the change all 20 pass.
+      The control run first hung: run_tests.py read a group's output
+      from a pipe only after the group ended, and the old kernel's
+      line per wrongly freed frame filled the pipe, so the group waited
+      on its write forever. Groups now write into a temporary file, and
+      the same run fails in 23 seconds.
+      Split off: a frame's count of owners stops at 0xFFFF while a
+      program can map one region that many times, after which its end
+      gives the region's frame back to the pool.

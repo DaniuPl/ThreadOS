@@ -8,8 +8,10 @@
    point at the same frames. */
 
 /* Returns the physical base address of the region for a key
-   (allocating it on first use); 0 on error. */
-uint32_t shm_get(int key, uint32_t size);
+   (allocating 'pages' frames on first use), and in '*have' the pages
+   the region has - fewer than asked for when an earlier call made it
+   shorter; 0 on error. */
+uint32_t shm_get(int key, uint32_t pages, uint32_t *have);
 
 /* Does a given frame belong to a shared region (destroy does not free
    it while other processes may still be using it). */

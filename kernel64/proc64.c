@@ -625,7 +625,14 @@ uint64_t proc64_shm(int key, uint64_t size)
 {
     if (!size)
         size = PAGE_SIZE;
-    uint64_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    /* Rounded up without adding first: a size near 2^64 wrapped to no
+       pages at all */
+    uint64_t pages = size / PAGE_SIZE + (size % PAGE_SIZE != 0);
+    /* No region can have more frames than the machine. Refused first,
+       so that the range below cannot wrap round to no length and the
+       count handed to shm_get fits its 32 bits */
+    if (pages > pmm_total_frames())
+        return 0;
 
     uint64_t base = task64_mmap_next();
     uint64_t end = base + pages * PAGE_SIZE;
@@ -638,8 +645,13 @@ uint64_t proc64_shm(int key, uint64_t size)
        named one region */
     task64_set_mmap_next(end);
 
-    uint32_t phys = shm_get(key, (uint32_t)(pages * PAGE_SIZE));
-    if (!phys) {
+    /* A key made shorter by an earlier call is refused for more than
+       it has: the pages past it are frames the region does not own -
+       the kernel's, or another program's - and mapped, they were the
+       caller's to read and write */
+    uint32_t have = 0;
+    uint32_t phys = shm_get(key, (uint32_t)pages, &have);
+    if (!phys || pages > have) {
         if (task64_mmap_next() == end)
             task64_set_mmap_next(base);
         return 0;

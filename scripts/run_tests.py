@@ -18,6 +18,7 @@ column.
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
@@ -57,25 +58,32 @@ def main():
 
     start = time.time()
     waiting = list(selected)
-    running = []          # (name, process, start time)
+    running = []          # (name, process, start time, output file)
     results = []          # (name, code, seconds, text)
 
     while waiting or running:
         while waiting and len(running) < parallel:
             g = waiting.pop(0)
+            # Into a file, not a pipe: a pipe is read here only once the
+            # group has ended, and a group printing more than the pipe
+            # holds - a kernel gone wrong printing a line per frame -
+            # waited on its write forever instead of failing
+            out = tempfile.TemporaryFile()
             p = subprocess.Popen(
                 [sys.executable, "-u", os.path.join(DIRECTORY, f"t_{g}.py")]
                 + kernels,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            running.append((g, p, time.time()))
+                stdout=out, stderr=subprocess.STDOUT)
+            running.append((g, p, time.time(), out))
             print(f">>> start: {g}", flush=True)
 
         for entry in list(running):
-            g, p, t0 = entry
+            g, p, t0, out = entry
             if p.poll() is None:
                 continue
             running.remove(entry)
-            text = p.stdout.read().decode(errors="replace")
+            out.seek(0)
+            text = out.read().decode(errors="replace")
+            out.close()
             results.append((g, p.returncode, time.time() - t0, text))
             print(f"\n=== {g} ({time.time() - t0:.0f} s) "
                   f"{'OK' if p.returncode == 0 else 'ERRORS'} ===")

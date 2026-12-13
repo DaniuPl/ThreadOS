@@ -56,21 +56,21 @@ static int free_slot(void)
     return -1;
 }
 
-uint32_t shm_get(int key, uint32_t size)
+uint32_t shm_get(int key, uint32_t pages, uint32_t *have)
 {
     irqflags_t flags = spin_lock_irq(&lock);
     int i = find(key);
     uint32_t p = i >= 0 ? regions[i].phys : 0;
+    *have = i >= 0 ? regions[i].pages : 0;
     int room = free_slot() >= 0;
     spin_unlock_irq(&lock, flags);
     if (p)
         return p;                      /* an existing region */
-    if (!room)
-        return 0;                      /* no need to evict for nothing */
+    /* No need to evict for nothing, nor for a run longer than the low
+       memory, the only place pmm_alloc_contiguous looks */
+    if (!room || !pages || pages > pmm_low_top() / 4096)
+        return 0;
 
-    if (!size)
-        size = 4096;
-    uint32_t pages = (size + 4095) / 4096;
     /* May evict and sleep: no lock held, nothing claimed */
     uint32_t phys = pmm_alloc_contiguous(pages);
     /* The region lies in the identity mapping, so the physical address
@@ -82,6 +82,7 @@ uint32_t shm_get(int key, uint32_t size)
     i = find(key);
     if (i >= 0) {
         p = regions[i].phys;
+        *have = regions[i].pages;
         made_meanwhile++;
     } else if (phys && (i = free_slot()) >= 0) {
         regions[i].key = key;
@@ -90,6 +91,7 @@ uint32_t shm_get(int key, uint32_t size)
         /* Last: shm_is_shared reads the table without the lock */
         __atomic_store_n(&regions[i].used, 1, __ATOMIC_RELEASE);
         p = phys;
+        *have = pages;
     }
     spin_unlock_irq(&lock, flags);
 
