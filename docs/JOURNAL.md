@@ -13897,3 +13897,25 @@ works and is checked by `make test`.
       checks); with it every step up to the initrd's finishes, the
       initrd is whole, and the steps after it are refused, as they
       should be - the plan is the child's by then.
+- [x] **Glass that finds room for one of its two buffers gives that one
+      back**
+      (kernel/gfx.c, kernel64/shell64.c, scripts/tests/t_memruns.py)
+      The glass blur takes two runs of frames in a row. When the first
+      was found and the second was not, the first was kept, named by
+      nothing; glass is tried again at every draw, so each draw while
+      memory was in pieces lost another run, until no run of that size
+      was left on the machine. It is given back now. The shell has a
+      test command for this, 'lowmem' (admin only, not in 'help', like
+      'shape'): it takes every run of a given number of frames, gives
+      back one that lies between two it holds - one run of that size is
+      then left on the machine - and takes or gives back runs on
+      request. t_memruns boots the text-mode shell with 256 MiB and no
+      disk (no swap to make room), sizes the runs as the blur's buffers
+      for its 640x480 screen (80 frames), leaves one, asks for glass,
+      which needs two and is refused as too large, and then takes the
+      one run: it must still be there. With every run given back, glass
+      is drawn and the memory in use grows by its two buffers, not
+      three. Without the fix 2 of its 10 checks fail (the run is gone,
+      and 240 frames more are in use instead of 160); with it all pass.
+      gfx.c is built for ARM64 too, which builds without warnings and
+      passes its graphics groups.

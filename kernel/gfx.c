@@ -514,8 +514,14 @@ static int blur_room(void)
     uint32_t pages = (uint32_t)((blur_px * 4 + 4095) / 4096);
     uint32_t a = pmm_alloc_contiguous(pages);
     uint32_t b = a ? pmm_alloc_contiguous(pages) : 0;
-    if (!a || !b)
+    if (!b) {
+        /* The first run is no use alone, and kept it would be lost:
+           this is tried again at every draw, and each try would take
+           another while memory is short */
+        for (uint32_t n = 0; a && n < pages; n++)
+            pmm_free_frame(a + n * 4096);
         return 0;
+    }
     blur_a = (uint32_t *)(uintptr_t)a;
     blur_b = (uint32_t *)(uintptr_t)b;
     return 1;

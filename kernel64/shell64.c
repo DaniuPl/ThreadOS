@@ -194,6 +194,82 @@ static void cmd_mem(void)
            "while they slept\n", regions, meanwhile);
 }
 
+/* lowmem - memory in pieces, for the tests
+ *
+ * What needs frames in a row (glass's buffers, a device's) has its own
+ * ways of going wrong when memory is in pieces, and the pieces are the
+ * one thing a program cannot arrange: it never sees where its frames
+ * lie. So the shell takes every run of <pages> frames there is and
+ * holds them, and gives back one whose neighbours it holds - the one
+ * such run left on the machine, exactly that long. */
+#define LOWMEM_RUNS 4096
+static uint32_t lowmem_at[LOWMEM_RUNS];
+static uint32_t lowmem_runs, lowmem_pages;
+
+static void lowmem_give(uint32_t k)
+{
+    uint32_t at = lowmem_at[k];
+    for (uint32_t i = k; i + 1 < lowmem_runs; i++)
+        lowmem_at[i] = lowmem_at[i + 1];
+    lowmem_runs--;
+    for (uint32_t p = 0; p < lowmem_pages; p++)
+        pmm_free_frame(at + p * 4096);
+}
+
+static void cmd_lowmem(const char *arg)
+{
+    if (user_shell_level() != USER_ADMIN) {
+        printk("lowmem: needs admin\n");
+        return;
+    }
+    uint32_t run = lowmem_pages * 4096;
+    if (starts_with(arg, "hold ") && !lowmem_runs) {
+        uint32_t n = 0;
+        for (const char *a = arg + 5; *a >= '0' && *a <= '9'; a++)
+            n = n * 10 + (uint32_t)(*a - '0');
+        if (!n || n > 65536) {
+            printk("lowmem: 1 to 65536 pages a run\n");
+            return;
+        }
+        lowmem_pages = n;
+        uint32_t at;
+        while (lowmem_runs < LOWMEM_RUNS && (at = pmm_alloc_contiguous(n)))
+            lowmem_at[lowmem_runs++] = at;
+        printk("lowmem: holding %u runs of %u pages, %s\n", lowmem_runs, n,
+               lowmem_runs < LOWMEM_RUNS ? "no more to be had"
+                                         : "and there were more");
+    } else if (!strcmp(arg, "give")) {
+        /* Taken first-fit, the runs lie in the order they were taken,
+           most of them end to end */
+        uint32_t k = lowmem_runs / 2;
+        while (k + 1 < lowmem_runs &&
+               !(lowmem_at[k - 1] + run == lowmem_at[k] &&
+                 lowmem_at[k] + run == lowmem_at[k + 1]))
+            k++;
+        if (k < 1 || k + 1 >= lowmem_runs) {
+            printk("lowmem: no run held between two others\n");
+            return;
+        }
+        lowmem_give(k);
+        printk("lowmem: gave back one run of %u pages, between two held\n",
+               lowmem_pages);
+    } else if (!strcmp(arg, "take") && lowmem_pages) {
+        uint32_t at = lowmem_runs < LOWMEM_RUNS ?
+                      pmm_alloc_contiguous(lowmem_pages) : 0;
+        if (at)
+            lowmem_at[lowmem_runs++] = at;
+        printk("lowmem: %s run of %u pages\n", at ? "took a" : "no",
+               lowmem_pages);
+    } else if (!strcmp(arg, "free")) {
+        uint32_t n = lowmem_runs;
+        while (lowmem_runs)
+            lowmem_give(lowmem_runs - 1);
+        printk("lowmem: gave back %u runs\n", n);
+    } else {
+        printk("usage: lowmem hold <pages> | give | take | free\n");
+    }
+}
+
 /* Writing and reading a sector - the only way to check the disk for
    real rather than merely that the controller introduced itself.
  *
@@ -1496,6 +1572,8 @@ static void execute(const char *line)
         fonts_command(line + sizeof("font ") - 1);
     } else if (starts_with(line, "shape ")) {
         gfx_command(line + sizeof("shape ") - 1);
+    } else if (starts_with(line, "lowmem ")) {
+        cmd_lowmem(line + sizeof("lowmem ") - 1);
     } else if (!strcmp(line, "disks")) {
         hwinfo_disks();
     } else if (!strcmp(line, "format")) {
