@@ -1877,10 +1877,13 @@ DISK64_ELFS := $(BUILD)/user64/bigprog.elf $(BUILD)/user64/argtest.elf
 
 # --- WebKit: JavaScriptCore -------------------------------------------
 # WPE WebKit's release (third_party/README.md), built by its own CMake
-# through apps/webkit/threados.cmake: the JSCOnly port, the C loop
-# interpreter (no JIT: no executable memory to hand out), the system's
-# malloc, everything static. -Os because the initrd is memory. The
-# shell, jsc, runs scripts; the browser engine is the next stage.
+# through apps/webkit/threados.cmake: the JSCOnly port with its JITs -
+# baseline and DFG, and YARR's for regular expressions - which write
+# their code into memory asked for executable (mmap with PROT_EXEC, the
+# kernel's window for code), the system's malloc, everything static.
+# Not the FTL: its backend, B3, does not build without WebAssembly in
+# this release. -Os because the initrd is memory. The shell, jsc, runs
+# scripts; the browser engine is the next stage.
 WEBKIT_TAR := third_party/webkit/wpewebkit-2.54.2.tar.xz
 WEBKIT_DIR := $(BUILD)/webkit
 WEBKIT_SRC := $(WEBKIT_DIR)/wpewebkit-2.54.2
@@ -1907,8 +1910,8 @@ $(JSC_DIR)/build.ninja: $(WEBKIT_SRC)/CMakeLists.txt apps/webkit/threados.cmake 
 	    -DICU_ROOT=$(abspath $(ICU_ROOT)) -DPORT=JSCOnly \
 	    -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG" \
 	    -DCMAKE_CXX_FLAGS_RELEASE="-Os -DNDEBUG" \
-	    -DENABLE_STATIC_JSC=ON -DENABLE_JIT=OFF -DENABLE_C_LOOP=ON \
-	    -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF -DENABLE_WEBASSEMBLY=OFF \
+	    -DENABLE_STATIC_JSC=ON -DENABLE_JIT=ON -DENABLE_C_LOOP=OFF \
+	    -DENABLE_DFG_JIT=ON -DENABLE_FTL_JIT=OFF -DENABLE_WEBASSEMBLY=OFF \
 	    -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
 	    -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF > cmake.log
 
@@ -1948,6 +1951,9 @@ USER64_ELFS += $(BUILD)/user64/jsc.elf
 WPE_DIR      := $(WEBKIT_DIR)/wpe
 WPE_PATCHES  := $(sort $(wildcard apps/webkit/patches/*.patch))
 WPE_PATCHED  := $(WEBKIT_DIR)/patched.stamp
+# jsc is built from the same tree, and its JIT needs one of them
+# (jit-avx-needs-os.patch)
+$(JSC_DIR)/build.ninja: $(WPE_PATCHED)
 WPE_PROGRAMS := weft wpewebproc wpenetproc
 WPE_ELFS     := $(WPE_PROGRAMS:%=$(BUILD)/user64/%.elf)
 WPE_PC       := glib-2.0 gio-2.0 gio-unix-2.0 gobject-2.0 gmodule-2.0 \

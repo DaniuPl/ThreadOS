@@ -1,0 +1,34 @@
+Headers JavaScriptCore's JIT needs, named where they are used
+(JIT without WebAssembly)
+
+Two files use types they only forward-declare. InlineCacheCompiler.h
+declares functions that return CCallHelpers::Jump and
+CCallHelpers::JumpList with CCallHelpers declared, not defined; and
+ScriptExecutable.cpp compares with CompilationResult's values while
+CodeBlock.h declares the enum without them. In a build with
+WebAssembly both definitions come in through its headers (and the
+library's prefix header, which LLIntOffsetsExtractor is built
+without). With the JIT on and WebAssembly off - as jsc is built for
+ThreadOS - nothing brings them in and neither compiles. Each now
+includes what it uses.
+
+--- a/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
++++ b/Source/JavaScriptCore/bytecode/InlineCacheCompiler.h
+@@ -29,6 +29,7 @@
+ #if ENABLE(JIT)
+ 
+ #include "AccessCase.h"
++#include "CCallHelpers.h"
+ #include "InlineCacheHandler.h"
+ #include "JITStubRoutine.h"
+ #include "JSFunctionInlines.h"
+--- a/Source/JavaScriptCore/runtime/ScriptExecutable.cpp
++++ b/Source/JavaScriptCore/runtime/ScriptExecutable.cpp
+@@ -26,6 +26,7 @@
+ #include "config.h"
+ 
+ #include "CodeBlock.h"
++#include "CompilationResult.h"
+ #include "Debugger.h"
+ #include "EvalCodeBlock.h"
+ #include "FunctionCodeBlock.h"

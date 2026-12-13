@@ -14350,3 +14350,29 @@ works and is checked by `make test`.
       and t_arm64libc (one core and four) compare. On the old kernels
       every check fails: the first jump faults. 24 memory groups (mmap,
       swap, shm, fork, signals, faults, the ARM64 ones) still pass.
+- [x] **JavaScriptCore with its JITs: baseline, DFG and YARR's**
+      (Makefile, apps/webkit/patches/jit-avx-needs-os.patch,
+      jit-without-wasm-includes.patch, scripts/tests/t_jsc.py,
+      scripts/tests/js/jit.js)
+      With memory for code to hand out, jsc is built with the JIT
+      instead of the C loop: the baseline JIT, the DFG and YARR's
+      compiler for regular expressions. A loop that took 860 ms in the
+      interpreter takes 10. Not the FTL: its backend, B3, does not build
+      without WebAssembly in this release, and two files need a header
+      the WebAssembly ones brought in (jit-without-wasm-includes.patch).
+      The JIT asks the processor alone whether it has AVX, outside
+      Darwin; ThreadOS saves the FPU with fxsave and never turned AVX
+      on, so on a processor with AVX the JIT's VEX instructions were
+      invalid opcodes. jit-avx-needs-os.patch takes AVX only when CPUID
+      says OSXSAVE and XCR0 has the SSE and AVX bits, as the manual
+      asks. jit.js runs code hot enough to compile - overflow, doubles,
+      seven shapes through one call, closures, typed arrays, strings, a
+      function deoptimized on purpose, exceptions, regular expressions,
+      a loop entered while it runs, generators - and t_jsc compares it
+      with Node.js twice, with the JIT and with --useJIT=false, on
+      QEMU's "max" processor, which has AVX: jsc's options, the DFG's
+      compile count of five hot functions and code of the last tier
+      reached say the JIT ran, the interpreter run says none of it, and
+      compiled is more than twice as fast. An endless loop, compiled,
+      is stopped by --watchdog. Built without the AVX patch, jsc dies
+      of SIGILL in its first compiled function and 13 checks fail.

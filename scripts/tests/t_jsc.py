@@ -23,6 +23,23 @@ the same files - another engine, V8, on the same ICU:
   an exception nobody catches ends the program with an error code and
   says what it was
 
+  jit.js, code hot enough to be compiled - integers that overflow,
+  doubles, objects of one shape and of seven, closures, typed arrays,
+  strings, a function made hot on integers and then handed everything
+  else (its compiled code left for slower code), exceptions out of hot
+  code, regular expressions, a loop compiled while it runs, generators:
+  the JIT's machine code, written into memory the kernel hands out for
+  code. jsc says which tiers ran - the DFG compiled the hot functions,
+  and code of the last tier ran (the DFG's: this build has no FTL) - and
+  the same script without the JIT (--useJIT=false) prints the same, says
+  none of that, and takes more than twice as long. The machine is
+  QEMU's "max", whose processor has AVX the system has not turned on:
+  the JIT must not use it (apps/webkit/patches/jit-avx-needs-os.patch)
+
+  an endless loop, compiled, is stopped by the watchdog (--watchdog):
+  the engine breaks into running machine code with a signal to the
+  thread (VM traps)
+
 Run on its own or through scripts/run_tests.py.
 """
 
@@ -40,6 +57,7 @@ from ptest import check, summary  # noqa: E402
 
 JS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "js")
 PROMPTS = ("thread64>", "thread64#")    # the kernel's shell, plain and admin
+SPIN = b"print('spinning');\nlet i = 0;\nfor (;;)\n    i = (i + 1) | 0;\n"
 THROWS = (b"function deep(n) {\n"
           b"    if (!n) throw new TypeError('no luck');\n"
           b"    deep(n - 1);\n}\n"
@@ -110,20 +128,101 @@ def against_node(q, name, timeout=300, same_icu=False):
     return got
 
 
+def tagged(lines, prefix):
+    """The rest of the '~' line jsc printed after the prefix, or None"""
+    return next((l[len(prefix):] for l in lines if l.startswith(prefix)),
+                None)
+
+
+def jit(q):
+    """jit.js with the JIT and without it, against Node.js"""
+    want = node(os.path.join(JS_DIR, "jit.js"))
+    if want is None:
+        print("SKIPPED: no Node.js to compare jit.js with")
+        return
+    times = {}
+    for label, command in (("with the JIT", "run jsc jit.js"),
+                           ("without it", "run jsc --useJIT=false jit.js")):
+        got, code = run(q, command, timeout=1200)
+        plain = [l for l in got if not l.startswith("~")]
+        first = next((i for i, (w, g) in enumerate(zip(want, plain))
+                      if w != g), None)
+        where = (f"first difference at line {first + 1}: node "
+                 f"{want[first]!r}, jsc {plain[first]!r}"
+                 if first is not None else
+                 f"node {len(want)} lines, jsc {len(plain)}")
+        check(f"{label}: jsc jit.js prints exactly what Node.js prints "
+              f"({where})", plain == want)
+        check(f"{label}: and ends with code 0 (got {code})", code == 0)
+        m = re.match(r"(\d+) ms", tagged(got, "~time ") or "")
+        times[label] = int(m.group(1)) if m else None
+        options = tagged(got, "~options ")
+        # Without a JIT jsc says a million, so that tests waiting for a
+        # compile end
+        counts = {}
+        for name in ("sumSquares", "mix32", "harmonic", "walk", "deopt"):
+            n = tagged(got, f"~dfg compiles of {name}: ")
+            counts[name] = int(n) if n and n.isdigit() else None
+        final = tagged(got, "~final tier: ")
+        if label != "with the JIT":
+            # What the checks below tell apart: the same lines from the
+            # interpreter. jsc's options read as 1 and 0; a count is the
+            # pretended million, or 0 where the code was thrown away
+            check(f"without it: no JIT, no DFG compile, no last tier "
+                  f"({options}; {counts}; {final})",
+                  options is not None and options.startswith("useJIT 0 ") and
+                  all(c in (0, 1000000) for c in counts.values()) and
+                  final == "not reached")
+            continue
+        check(f"jsc's JITs are on: baseline, DFG and the regular "
+              f"expressions' ({options})",
+              options == "useJIT 1 useDFGJIT 1 useFTLJIT 0 useRegExpJIT 1")
+        check(f"DFG compiled each hot function ({counts})",
+              all(c is not None and 1 <= c < 1000000
+                  for c in counts.values()))
+        check(f"and code of the last tier, the DFG's, ran ({final})",
+              bool(final) and final.startswith("reached after "))
+    check(f"compiled, a hot loop runs more than twice as fast as "
+          f"interpreted ({times})",
+          None not in times.values() and
+          2 * times["with the JIT"] < times["without it"])
+
+
+def watchdog(q):
+    """An endless loop stopped from outside"""
+    got, code = run(q, "run jsc --watchdog=3000 spin.js", timeout=240)
+    text = "\n".join(got)
+    check(f"an endless loop is compiled and still stopped by the watchdog: "
+          f"jsc ends with an error code ({code}) and says why ({got[-3:]})",
+          "spinning" in got and code not in (0, None) and
+          "JavaScript execution terminated." in text)
+
+
+def avx(q):
+    """Whether QEMU's "max" processor has AVX - what makes the JIT's
+    test of it worth anything"""
+    r = q.cmd({"execute": "query-cpu-model-expansion",
+               "arguments": {"type": "full", "model": {"name": "max"}}})
+    return bool(r["return"]["model"]["props"].get("avx"))
+
+
 def main():
-    for name in ("core.js", "intl.js"):
+    for name in ("core.js", "intl.js", "jit.js"):
         with open(os.path.join(JS_DIR, name), "rb") as fh:
             ptest.SERVED["/" + name] = fh.read()
     ptest.SERVED["/throws.js"] = THROWS
+    ptest.SERVED["/spin.js"] = SPIN
     work = tempfile.mkdtemp()
     disk = os.path.join(work, "disk.img")
     with open(disk, "wb") as fh:
         fh.truncate(16 * 1024 * 1024)
     port, stop_http = start_http_server()
     try:
-        # The engine with its ICU data is the biggest program there is
+        # The engine with its ICU data is the biggest program there is.
+        # QEMU's "max" processor: it has AVX, which the system does not
+        # turn on, and the JIT is to leave alone
         q = Qemu(KERNEL, INITRD, disk, serial=os.path.join(work, "s.log"),
-                 ram_mib=512)
+                 ram_mib=512, cpu_model="max")
         try:
             check("the desktop came up", q.wait_desktop())
             q.wait_acpica()
@@ -134,10 +233,12 @@ def main():
                   got == ["42 undefined"] and code == 0)
 
             fetched = 0
-            for name in ("core.js", "intl.js", "throws.js"):
+            names = ("core.js", "intl.js", "throws.js", "jit.js", "spin.js")
+            for name in names:
                 _, c = run(q, f"run httpget 10.0.2.2 {port} /{name} {name}")
                 fetched += c == 0
-            check(f"the scripts reach the disk ({fetched} of 3)", fetched == 3)
+            check(f"the scripts reach the disk ({fetched} of {len(names)})",
+                  fetched == len(names))
 
             core = against_node(q, "core.js")
             if core:
@@ -155,6 +256,10 @@ def main():
                   f"and says what it was ({got[:3]})",
                   code not in (0, None) and "TypeError: no luck" in text and
                   "before" in got and "never" not in got)
+
+            check("the machine's processor has AVX (QEMU's \"max\")", avx(q))
+            jit(q)
+            watchdog(q)
         finally:
             q.close()
     finally:
