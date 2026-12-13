@@ -1,8 +1,9 @@
 // Code hot enough for JavaScriptCore to compile: its baseline JIT, then
-// DFG, then FTL where it is built, and YARR for the regular expressions. Every result is
-// printed, and Node.js has to print the same. Lines starting with '~'
-// are jsc's own (the tiers it reached, the time a loop took) and are
-// read on their own terms by t_jsc.
+// DFG, then FTL where it is built, and YARR for the regular
+// expressions. Every result is printed, and Node.js has to print the
+// same. Lines starting with '~' differ from engine to engine (the tiers
+// jsc reached, the time a loop took) and are read on their own terms by
+// t_jsc and t_webkit.
 "use strict";
 
 const out = typeof print === "function" ? print : console.log;
@@ -289,12 +290,52 @@ if (jsc) {
     while (calls < 300000 && last(calls) >= 0)
         calls++;
     out(`~final tier: ${calls < 300000 ? "reached after " + calls + " calls" : "not reached"}`);
-
-    // A loop's time, for the test to hold against an interpreter's
-    const t0 = preciseTime();
-    let r = 0;
-    for (let k = 0; k < 5; k++)
-        r += mix32(400000) & 1;
-    out(`~time ${Math.round((preciseTime() - t0) * 1000)} ms (${r})`);
 }
+
+// A loop's time, for the tests to hold against an interpreter's: by
+// jsc's clock, or a page's
+const now = jsc ? () => preciseTime() * 1000 : () => performance.now();
+const t0 = now();
+let r = 0;
+for (let k = 0; k < 5; k++)
+    r += mix32(400000) & 1;
+out(`~time ${Math.round(now() - t0)} ms (${r})`);
+
+// Cold code against hot: one loop in many functions, each made apart
+// and run once, too briefly to be compiled - the interpreter's speed -
+// and in one function run until it is. An engine with a JIT runs the
+// hot one many times faster; without one both run at the interpreter's
+// speed. Each is timed for long enough for a coarse clock, and a cold
+// function is called once with nothing to do before it is timed: its
+// first call makes its code block, which is not the loop's time.
+const loop = "let h = n; for (let i = 0; i < n; i++) h = (h * 31 + i) | 0; " +
+    "return h;";
+const TURNS = 40;
+let coldCalls = 0, coldMs = 0, hotCalls = 0, hotMs = 0, x = 0;
+while (coldMs < 100 && coldCalls < 40000) {
+    const fs = [];
+    for (let k = 0; k < 500; k++) {
+        const f = new Function("n", `// ${coldCalls + k}\n` + loop);
+        f(0);
+        fs.push(f);
+    }
+    const t = now();
+    for (const f of fs)
+        x ^= f(TURNS);
+    coldMs += now() - t;
+    coldCalls += fs.length;
+}
+const hot = new Function("n", loop);
+for (let k = 0; k < 200000; k++)
+    x ^= hot(TURNS);
+while (hotMs < 100) {
+    const t = now();
+    for (let k = 0; k < 10000; k++)
+        x ^= hot(TURNS);
+    hotMs += now() - t;
+    hotCalls += 10000;
+}
+out(`~speed-up ${Math.round(coldMs / coldCalls / (hotMs / hotCalls))} ` +
+    `(${coldCalls} cold calls in ${Math.round(coldMs)} ms, ${hotCalls} hot ` +
+    `in ${Math.round(hotMs)}; ${x & 1})`);
 out("done");

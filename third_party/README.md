@@ -133,9 +133,10 @@ Trimmed, not modified:
   the program its maker wrote for it, and the maker publishes it only as
   this file. It is loaded into the card, never into the kernel. The
   driver is our own code (`kernel/iwlwifi.c`).
-- **WebKit**: the archive is kept intact. For now only JavaScriptCore
-  is built (the JSCOnly port, `apps/webkit/threados.cmake`), with the C
-  loop interpreter and no JIT; no source file needed changing.
+- **WebKit**: the archive is kept intact; the files ThreadOS needs
+  changed are patched in the build directory from `apps/webkit/patches/`,
+  each patch saying why. JavaScriptCore runs with its baseline and DFG
+  JITs and YARR's; the FTL and WebAssembly are not built.
 - **ICU**: the archive is kept intact. Its `common` and `i18n` libraries
   are compiled from the sources (`apps/webkit/icu.mk`); of its data
   file, the build keeps what `apps/webkit/icu-data.py` lists - the

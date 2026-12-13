@@ -64,6 +64,14 @@ the way a person drives it and read off the screen:
   end as they do in Chromium; the window shows the box the update made
   green
 
+  pages' scripts run compiled: jit.js (scripts/tests/js), hot code of
+  every kind, in a page, whose last script puts into the title how
+  many lines it printed and a hash of them - those of Node.js, worked
+  out here - and how much faster a loop ran hot than cold, in functions
+  run once and too briefly to be compiled: at least five times, where
+  an interpreter alone gets nowhere near (t_jsc holds the measure to
+  jsc with and without its JIT); the web process lives on
+
 Run on its own or through scripts/run_tests.py.
 """
 
@@ -749,6 +757,73 @@ def via_proxy(q):
         stop()
 
 
+JIT_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "js",
+                      "jit.js")
+# jit.js's print() collects its lines, and the last script names them
+# in the title: their number, FNV-1a over their UTF-16 code units, and
+# how much faster hot code ran than cold
+JIT_PAGE = (b'<!doctype html><html><head><meta charset="utf-8"><script>'
+            b'var lines = [];'
+            b'var print = function (s) { lines.push(String(s)); };'
+            b'</script><script src="jit.js"></script><script>'
+            b'(function () {'
+            b'  var plain = lines.filter(function (l) { return l[0] !== "~"; });'
+            b'  var text = plain.join("\\n"), h = 0x811c9dc5 | 0;'
+            b'  for (var i = 0; i < text.length; i++)'
+            b'    h = Math.imul(h ^ text.charCodeAt(i), 16777619);'
+            b'  var up = lines.filter(function (l) {'
+            b'    return l.indexOf("~speed-up ") === 0; })[0];'
+            b'  document.title = "jit " + plain.length + " " + (h >>> 0) +'
+            b'    " " + (up ? up.split(" ")[1] : "none");'
+            b'})();'
+            b'</script></head><body>jit</body></html>')
+
+
+def fnv(lines):
+    """jit.html's hash of the lines"""
+    data = "\n".join(lines).encode("utf-16-le")
+    h = 0x811c9dc5
+    for i in range(0, len(data), 2):
+        h = ((h ^ (data[i] | data[i + 1] << 8)) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def jit_title(title):
+    """What jit.html put in its title ('[weft] title jit ...'): jit.js's
+    lines against Node's, and hot code against cold"""
+    got = title[len("[weft] title jit "):].split() if title else []
+    if shutil.which("node"):
+        p = subprocess.run(["node", JIT_JS], capture_output=True, text=True,
+                           timeout=60)
+        want = [l for l in p.stdout.split("\n") if l and l[0] != "~"]
+        check(f"jit.js in a page prints what Node.js prints: {len(want)} "
+              f"lines, hash {fnv(want)} (the page: {got[:2]})",
+              got[:2] == [str(len(want)), str(fnv(want))])
+    else:
+        print("SKIPPED: no Node.js to compare jit.js with")
+    up = int(got[2]) if len(got) == 3 and got[2].isdigit() else None
+    check(f"compiled: hot code runs at least five times as fast as cold "
+          f"({up})", up is not None and up >= 5)
+
+
+def jit_page(q, port):
+    """jit.js in a page, against Node.js, and hot code against cold"""
+    q.click_desktop()
+    time.sleep(1)
+    seen = len(q.serial())
+    q.type_line(f"run weft http://10.0.2.2:{port}/jit.html")
+    title = wait_line(q, seen, "[weft] title jit ", 600)
+    jit_title(title)
+    if title is None:
+        tell(q, seen)
+    gone = re.search(r"process 'wpewebproc' has ended[^\n]*",
+                     q.serial()[seen:])
+    check(f"and the web process did not end under it "
+          f"({gone.group(0) if gone else 'it lives'})", gone is None)
+    q.sendkey("ctrl-w")
+    wait_line(q, seen, "[weft] done, exit code", 60)
+
+
 def main():
     print()
     print("--- WebKit in a desktop window (64-bit kernel) ---")
@@ -777,6 +852,12 @@ def main():
         ROUTES[path] = (lambda b: lambda h, body: (
             agents.append(h.headers.get("User-Agent") or ""),
             (200, [("Content-Type", "text/html; charset=utf-8")], b))[1])(body)
+    ROUTES["/jit.html"] = lambda h, body: (
+        200, [("Content-Type", "text/html; charset=utf-8")], JIT_PAGE)
+    with open(JIT_JS, "rb") as fh:
+        jit_js = fh.read()
+    ROUTES["/jit.js"] = lambda h, body: (
+        200, [("Content-Type", "text/javascript; charset=utf-8")], jit_js)
     port, stop = start_http_server()
     work = tempfile.mkdtemp()
     iso = os.path.join(work, "t.iso")
@@ -875,6 +956,7 @@ def main():
             full_screen(q, port)
             view_transition(q, port)
             via_proxy(q)
+            jit_page(q, port)
         finally:
             q.close()
     finally:

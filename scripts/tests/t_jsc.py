@@ -140,6 +140,7 @@ def jit(q):
     if want is None:
         print("SKIPPED: no Node.js to compare jit.js with")
         return
+    want = [l for l in want if not l.startswith("~")]
     times = {}
     for label, command in (("with the JIT", "run jsc jit.js"),
                            ("without it", "run jsc --useJIT=false jit.js")):
@@ -156,6 +157,17 @@ def jit(q):
         check(f"{label}: and ends with code 0 (got {code})", code == 0)
         m = re.match(r"(\d+) ms", tagged(got, "~time ") or "")
         times[label] = int(m.group(1)) if m else None
+        # The measure t_webkit holds pages to, where there is no jsc to
+        # time against: hot code against cold in the same run
+        up = tagged(got, "~speed-up ") or ""
+        n = int(up.split()[0]) if up[:1].isdigit() else None
+        if label == "with the JIT":
+            check(f"{label}: hot code runs at least five times as fast as "
+                  f"cold ({up})", n is not None and n >= 5)
+        else:
+            check(f"{label}: hot code runs at most three times as fast as "
+                  f"cold, all of it interpreted ({up})",
+                  n is not None and n <= 3)
         options = tagged(got, "~options ")
         # Without a JIT jsc says a million, so that tests waiting for a
         # compile end

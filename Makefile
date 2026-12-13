@@ -1935,7 +1935,9 @@ USER64_ELFS += $(BUILD)/user64/jsc.elf
 # of and paints a page; wpenetproc, which fetches. It paints with Skia
 # on the processor into shared memory, which apps/webkit/wpethreados.c
 # copies into a window: there is no EGL, no GPU, no Wayland or DRM, no
-# accessibility bus, no spelling, and no JIT. Pages' video and audio,
+# accessibility bus and no spelling. Pages' scripts run compiled, by
+# JavaScriptCore's JITs as in jsc (above): baseline, DFG and regular
+# expressions', not the FTL or WebAssembly. Pages' video and audio,
 # Media Source Extensions (what YouTube streams through) and Web Audio
 # are played by GStreamer (above), its frames painted by Skia like the
 # rest of the page, its sound through threadosaudiosink.
@@ -1966,8 +1968,8 @@ WPE_LIBS     := $(GLIB_A) $(LIBSOUP_A) $(GIONET_A) $(LIBXML2_A) \
                 $(LIBS64_SQLITE) $(LIBPNG_A) $(LIBJPEG_A) $(FONTCONFIG_A) \
                 $(WEBP_A) $(TASN1_A) $(GCRYPT_A) $(EPOXY_A) $(XKB_A) \
                 $(HB64_A) $(ICU_PC) $(GST_THREADOS_A)
-WPE_OPTIONS  := -DPORT=WPE -DENABLE_JIT=OFF -DENABLE_C_LOOP=ON \
-                -DENABLE_DFG_JIT=OFF -DENABLE_FTL_JIT=OFF \
+WPE_OPTIONS  := -DPORT=WPE -DENABLE_JIT=ON -DENABLE_C_LOOP=OFF \
+                -DENABLE_DFG_JIT=ON -DENABLE_FTL_JIT=OFF \
                 -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF \
                 -DUSE_SYSTEM_MALLOC=ON -DENABLE_API_TESTS=OFF \
                 -DDEVELOPER_MODE=OFF -DENABLE_DOCUMENTATION=OFF \

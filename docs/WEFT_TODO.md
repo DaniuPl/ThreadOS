@@ -58,11 +58,14 @@ To find out next, at a normal pace and without going round the CAPTCHA:
 whether the video element gets a MediaSource and buffers anything
 (`--eval` with a probe in the title; the kernel shell's line is 255
 characters), and what the player says (its console; Weft does not print
-it yet). One likely part of it: JavaScriptCore is built without its JIT
-(ENABLE_C_LOOP, the interpreter alone), and QEMU without KVM, as in the
-cloud machine this was tried on, adds its own slowdown, so YouTube's
+it yet). One likely part of it: JavaScriptCore was built without its
+JIT (ENABLE_C_LOOP, the interpreter alone), and QEMU without KVM, as in
+the cloud machine this was tried on, adds its own slowdown, so YouTube's
 player script may simply need far longer than two minutes there. A
-second try 35 minutes later met the CAPTCHA page again.
+second try 35 minutes later met the CAPTCHA page again. Pages' scripts
+now run compiled, by the baseline, DFG and regular-expression JITs
+(`t_jsc`, and the page of hot code in `t_webkit`), so
+the next try starts from there.
 
 Done: `t_webmse` plays a local page through MSE the way YouTube does -
 each quality its own DASH stream, appended segment by segment from the

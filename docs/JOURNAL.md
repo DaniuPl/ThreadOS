@@ -14376,3 +14376,31 @@ works and is checked by `make test`.
       compiled is more than twice as fast. An endless loop, compiled,
       is stopped by --watchdog. Built without the AVX patch, jsc dies
       of SIGILL in its first compiled function and 13 checks fail.
+- [x] **Weft's pages run compiled: JavaScriptCore's JITs in WebKit**
+      (Makefile, apps/webkit/patches/jit-arm64-hwcap.patch,
+      third_party/README.md, docs/WEFT_TODO.md, scripts/tests/js/jit.js,
+      scripts/tests/t_jsc.py, t_webkit.py)
+      WebKit is built as jsc now is, on the PC and for aarch64: the
+      baseline JIT, the DFG and YARR's, not the FTL or WebAssembly.
+      Until now every script of every page ran in the C loop, the
+      portable interpreter, which is likely much of why YouTube's
+      player did not get going. For aarch64 one file did not compile:
+      the ARM64 macro assembler includes <asm/hwcap.h>, the Linux
+      kernel's header, which musl does not ship (jit-arm64-hwcap.patch
+      takes it only where there is one; musl's <sys/auxv.h> names the
+      same bits). ThreadOS's auxiliary vector has no AT_HWCAP, so the
+      JIT takes the processor for plain ARMv8.0 - no LSE atomics - as
+      everything else is built. To see the JIT from a page, where no
+      option or compile count can be asked for, jit.js also measures
+      on every engine how much faster a loop runs hot than cold: the
+      same loop in fresh functions, each run once, against one function
+      called until it is compiled - a ratio that does not depend on how
+      fast the machine is. Node gives 29 and with --jitless 2; jsc 12
+      with its JIT and 1 without, and t_jsc holds it to at least 5 and
+      at most 3. t_webkit loads jit.js in a page whose last script puts
+      in its title how many lines were printed, a hash of them and that
+      ratio: the lines are Node's, hot code runs 11 times as fast as
+      cold, and the web process lives on. The previous Weft, built with
+      the C loop, prints the same lines at a ratio of 1, and that check
+      fails. webmedia, webmse and weftstate pass on the PC with the JIT
+      on. The phone's Weft takes the same options (make weft-arm64).

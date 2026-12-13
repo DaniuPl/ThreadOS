@@ -1,0 +1,24 @@
+The ARM64 JIT's processor features without the kernel's headers
+(JIT on aarch64 with musl)
+
+On Linux the ARM64 macro assembler reads the processor's features from
+AT_HWCAP and AT_HWCAP2 (getauxval), and includes <asm/hwcap.h> for the
+bits' names. That header is the Linux kernel's; musl does not ship
+it, and ThreadOS builds its programs against musl alone, so the file
+did not compile once the JIT was on. musl's <sys/auxv.h>, included
+right after, names the same bits (<bits/hwcap.h>), and the file
+defines each bit it tests itself when no header has: the kernel's
+header is taken only where there is one.
+
+--- a/Source/JavaScriptCore/assembler/MacroAssemblerARM64.cpp
++++ b/Source/JavaScriptCore/assembler/MacroAssemblerARM64.cpp
+@@ -43,7 +43,9 @@
+ #endif
+ 
+ #if OS(LINUX)
++#if __has_include(<asm/hwcap.h>)
+ #include <asm/hwcap.h>
++#endif
+ #if __has_include(<sys/auxv.h>)
+ #include <sys/auxv.h>
+ #else
