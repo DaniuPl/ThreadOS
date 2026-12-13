@@ -104,6 +104,9 @@
 #define MOB_LONG_MS    500      /* a finger held this long, still, on a
                                    program's window is a right click */
 #define MOB_STILL      10       /* ... moved no further than this */
+#define MOB_DOUBLE_MS  300      /* a tap down this soon after the last one
+                                   lifted, */
+#define MOB_DOUBLE_NEAR 24      /* ... this near it: a double tap's second */
 #define MOB_TITLE_PX   22
 #define MOB_TITLE_Y    68
 #define MOB_ROW_PX     15
@@ -2435,6 +2438,11 @@ static void go_back(const char *why)
     } else if (screen == APP_ABOUT && about_from_settings) {
         about_from_settings = 0;
         go(APP_SETTINGS, "back");
+    } else if (screen == APP_WINDOW && winmob_back(shown)) {
+        /* a program with somewhere to go back to - a page before, a
+           sheet over its window - goes there; one without is left for
+           home, as Android leaves an app at its first screen */
+        printk("[mobile] back is the program's\n");
     } else if (screen >= APP_ABOUT) {
         go(HOME, "back");
     }
@@ -2639,7 +2647,16 @@ static struct {
     uint64_t still;              /* ... and when it last moved */
     int moved, longed;           /* it went further than MOB_STILL; it was
                                     told to the program as a long press */
+    int pinch, two;              /* a second finger came, in a program's
+                                    window: the touch is a pinch to its
+                                    end; that finger is down now */
+    int mid_x, mid_y;            /* between the two, as told the program */
 } finger;
+
+/* The last tap on a program's window: when it lifted (0 none) and where,
+   for a double tap */
+static uint64_t tap_end;
+static int tap_x, tap_y, tap_win;
 
 /* Where the phone's own bottom begins: the home gesture's edge, or
    the bar of Android's buttons */
@@ -2652,11 +2669,35 @@ static int bottom_edge(void)
 
 /* A finger in a program's window, in the window's own pixels: the
    panel's, from below the status bar (video_k is in sixteenths) */
-static void to_program(int kind, int x, int y)
+static void to_program_as(int kind, int x, int y, int again)
 {
     int k = video_k();
     winmob_touch(shown, kind, x * k / 16,
-                 y * k / 16 - (full_win >= 0 ? 0 : win_top));
+                 y * k / 16 - (full_win >= 0 ? 0 : win_top), again);
+}
+
+static void to_program(int kind, int x, int y)
+{
+    to_program_as(kind, x, y, 0);
+}
+
+/* Two fingers on the program's window: the point between them, in the
+   window's pixels as to_program's, and how far apart they are, in
+   logical ones; or that the pinch is over */
+static void pinch_to_program(const struct touch_event *e)
+{
+    if (e) {
+        int k = video_k();
+        int dx = e->x2 - e->x, dy = e->y2 - e->y;
+        int apart = isqrt(dx * dx + dy * dy);
+        finger.mid_x = (e->x + e->x2) * k / 32;
+        finger.mid_y = (e->y + e->y2) * k / 32 -
+                       (full_win >= 0 ? 0 : win_top);
+        winmob_pinch(shown, finger.mid_x, finger.mid_y,
+                     apart > 0 ? apart : 1);
+    } else {
+        winmob_pinch(shown, finger.mid_x, finger.mid_y, 0);
+    }
 }
 
 static void touch(const struct touch_event *e)
@@ -2667,6 +2708,7 @@ static void touch(const struct touch_event *e)
         finger.y0 = e->y;
         finger.at = finger.still = counter_now();
         finger.moved = finger.longed = 0;
+        finger.pinch = finger.two = 0;
         /* With the thread its strip is the phone's; with it or the
            gestures, the left edge (back) */
         int own = mob_prefs.nav != MOB_NAV_BUTTONS && !shade && !is_locked();
@@ -2698,8 +2740,23 @@ static void touch(const struct touch_event *e)
             e->y * video_k() / 16 >= (shown == full_win ? 0 : win_top) &&
             e->y < bottom_edge())
             finger.edge = 1;
-        if (finger.program)
-            to_program(WEV_PRESS, e->x, e->y);
+        if (finger.program) {
+            /* soon after the last tap and near it, in the same window:
+               the program hears it is a double tap's second, timed by
+               the finger, not by when the program gets round to it */
+            int ax = e->x - tap_x, ay = e->y - tap_y;
+            int again = tap_end && tap_win == shown &&
+                        counter_now() - tap_end <=
+                            timer_freq() * MOB_DOUBLE_MS / 1000 &&
+                        ax <= MOB_DOUBLE_NEAR && -ax <= MOB_DOUBLE_NEAR &&
+                        ay <= MOB_DOUBLE_NEAR && -ay <= MOB_DOUBLE_NEAR;
+            if (again)
+                printk("[touch] double tap %d,%d\n", e->x, e->y);
+            to_program_as(WEV_PRESS, e->x, e->y, again);
+            tap_end = 0;             /* a third is a new first */
+            if (again)
+                finger.longed = 1;   /* (and not a long press) */
+        }
         return;
     }
     if (!finger.on)
@@ -2707,6 +2764,30 @@ static void touch(const struct touch_event *e)
     if (e->x - finger.x0 > MOB_STILL || finger.x0 - e->x > MOB_STILL ||
         e->y - finger.y0 > MOB_STILL || finger.y0 - e->y > MOB_STILL)
         finger.moved = 1;
+    /* A second finger on a program's window makes the touch a pinch,
+       the program's to its end: the first finger drags nothing while
+       it lasts, and lifting is no tap, no swipe, no long press */
+    if (finger.program) {
+        if (e->kind != TOUCH_UP && e->fingers == 2) {
+            if (!finger.two)
+                printk("[touch] two fingers %d,%d and %d,%d\n", e->x, e->y,
+                       e->x2, e->y2);
+            finger.pinch = finger.two = finger.moved = 1;
+            pinch_to_program(e);
+        } else if (finger.two) {
+            finger.two = 0;
+            pinch_to_program(0);
+            printk("[touch] pinch over\n");
+        }
+        if (finger.pinch) {
+            if (e->kind == TOUCH_UP) {
+                to_program(WEV_RELEASE, e->x, e->y);
+                finger.on = 0;
+                printk("[touch] up %d,%d\n", e->x, e->y);
+            }
+            return;
+        }
+    }
     if (e->x - last_x > 3 || last_x - e->x > 3 || e->y - last_y > 3 ||
         last_y - e->y > 3)
         finger.still = counter_now();
@@ -2748,6 +2829,12 @@ static void touch(const struct touch_event *e)
     int dx = e->x - finger.x0, dy = e->y - finger.y0;
     printk("[touch] up %d,%d\n", e->x, e->y);
     int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+    if (finger.program && !finger.moved && !finger.longed) {
+        tap_end = counter_now();
+        tap_x = e->x;
+        tap_y = e->y;
+        tap_win = shown;
+    }
     if (mob_prefs.nav == MOB_NAV_BUTTONS && !is_locked() &&
         finger.y0 >= MOB_NAV_Y && adx <= 12 && ady <= 12) {
         nav_press(finger.x0);

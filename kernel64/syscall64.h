@@ -260,6 +260,10 @@ struct machstat64 {
    cache emptied (sync, fsync, fdatasync, syncfs) -> 0, or -1 when a
    write failed */
 #define SYS64_SYNC 138
+/* a1=win, a2=1 the window takes back (WEV_BACK), 0 it does not -> 0,
+   or -1 (the phone's: kernelarm64/winmob.c; the PC takes it and changes
+   nothing) */
+#define SYS64_WIN_BACK 139
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

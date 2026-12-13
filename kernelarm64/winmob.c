@@ -53,6 +53,7 @@ struct window {
     uint32_t pages;
     int clip, clx, cly, clw, clh;    /* WIN_DRAW's box, logical */
     int keyboard;                /* the program waits for typing */
+    int back;                    /* it takes back (WIN_BACK) */
     int drawing;                 /* WIN_DRAWs drawing into px now */
     int held;                    /* kept from the screen (WD_HOLD) */
     struct win_event ev[EVENTS];
@@ -484,6 +485,31 @@ int winmob_keyboard(int win)
     return winmob_exists(win) && wins[win].keyboard;
 }
 
+int64_t winmob_set_back(int win, int owner, int on)
+{
+    irqflags_t f = spin_lock_irq(&lock);
+    struct window *o = mine(win, owner);
+    int said = o && o->back != !!on;
+    if (said)
+        o->back = !!on;
+    spin_unlock_irq(&lock, f);
+    if (said && on)
+        printk("[winmob] back is window %d's\n", win);
+    else if (said)
+        printk("[winmob] back is the phone's, not window %d's\n", win);
+    return o ? 0 : -1;
+}
+
+int winmob_back(int win)
+{
+    irqflags_t f = spin_lock_irq(&lock);
+    int told = winmob_exists(win) && wins[win].back;
+    if (told)
+        push(&wins[win], WEV_BACK, 0, 0, 0);
+    spin_unlock_irq(&lock, f);
+    return told;
+}
+
 /* What the keyboard typed: a byte at a time, as the PC's keys come */
 void winmob_type(int win, const char *s)
 {
@@ -678,7 +704,7 @@ void winmob_draw(int win)
     spin_unlock_irq(&lock, f);
 }
 
-void winmob_touch(int win, int kind, int x, int y)
+void winmob_touch(int win, int kind, int x, int y, int again)
 {
     x = L(x);
     y = L(y);
@@ -687,7 +713,18 @@ void winmob_touch(int win, int kind, int x, int y)
         struct window *w = &wins[win];
         if (kind == WEV_PRESS)
             push(w, WEV_CLICK, x, y, 1);     /* the left button, no keys */
-        push(w, kind, x, y, kind == WEV_RELEASE ? 0 : 1);
+        push(w, kind, x, y, kind == WEV_RELEASE ? 0 :
+             kind == WEV_PRESS && again ? 1 | WEV_PRESS_AGAIN : 1);
     }
+    spin_unlock_irq(&lock, f);
+}
+
+void winmob_pinch(int win, int x, int y, int apart)
+{
+    x = L(x);
+    y = L(y);
+    irqflags_t f = spin_lock_irq(&lock);
+    if (winmob_exists(win))
+        push(&wins[win], WEV_PINCH, x, y, apart);
     spin_unlock_irq(&lock, f);
 }

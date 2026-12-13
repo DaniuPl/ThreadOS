@@ -20,11 +20,19 @@
  *   a finger held still (WEV_ALTCLICK) puts the window on the whole
  *   screen, as a video's player does (SYS64_WIN_FULL), and back; at the
  *   new size it draws itself again
+ *
+ *   two fingers are said as a pinch (WEV_PINCH: the point between them
+ *   and how far apart), and a double tap's second press as "again";
+ *   given "back" (run=wintest,back) the window takes the phone's back
+ *   gesture once (SYS64_WIN_BACK), as Weft does while it has a page to
+ *   go back to, and gives it back when the gesture comes -
+ *   scripts/tests/t_arm64gesture.py reads both ways it goes
  */
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include "usys64.h"
 
@@ -74,6 +82,8 @@ static const char *kind(int type)
     case WEV_RELEASE: return "release";
     case WEV_SIZE:    return "size";
     case WEV_ALTCLICK: return "held";
+    case WEV_PINCH:   return "pinch";
+    case WEV_BACK:    return "back";
     }
     return "other";
 }
@@ -94,7 +104,7 @@ static long draw_all(int yellow)
     return syscall64(SYS64_WIN_DRAW, win, (int64_t)(uintptr_t)&text);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     win = (int)win_create(320, 240, "Win test");
     if (win < 0) {
@@ -112,6 +122,8 @@ int main(void)
     long end = draw_all(yellow);
     printf("[wintest] window %d, %dx%d at %d/16, text to %ld, drawn\n", win,
            w, h, k ? k : 16, end);
+    if (argc > 1 && !strcmp(argv[1], "back"))
+        printf("[wintest] back is mine: %ld\n", (long)win_back(win, 1));
     fflush(stdout);
 
     for (;;) {
@@ -119,8 +131,17 @@ int main(void)
             usleep(10000);
             continue;
         }
-        printf("[wintest] %s %d,%d\n", kind(ev.type), ev.x, ev.y);
-        if (ev.type == WEV_ALTCLICK) {
+        if (ev.type == WEV_PINCH)
+            printf("[wintest] pinch %d,%d apart %d\n", ev.x, ev.y, ev.val);
+        else if (ev.type == WEV_PRESS && (ev.val & WEV_PRESS_AGAIN))
+            printf("[wintest] press %d,%d again\n", ev.x, ev.y);
+        else
+            printf("[wintest] %s %d,%d\n", kind(ev.type), ev.x, ev.y);
+        if (ev.type == WEV_BACK) {
+            /* one back is enough: the next is the phone's again */
+            printf("[wintest] back is the phone's: %ld\n",
+                   (long)win_back(win, 0));
+        } else if (ev.type == WEV_ALTCLICK) {
             full = !full;
             printf("[wintest] full %s: %ld\n", full ? "on" : "off",
                    (long)win_full(win, full));

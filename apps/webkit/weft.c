@@ -194,6 +194,7 @@ static struct {
 } prefs;
 
 static void draw_band(void);
+static void back_sync(void);
 static gboolean full_screen(void);
 static void bar_show(gboolean show);
 static struct tab *tab_new(const char *uri, WebKitWebView *related);
@@ -988,7 +989,10 @@ static gboolean full_screen(void)
 static void draw_band(void)
 {
     int win = wpe_threados_toplevel_window(toplevel);
-    if (win < 0 || !ntabs || full_screen())
+    if (win < 0 || !ntabs)
+        return;
+    back_sync();
+    if (full_screen())
         return;
     if (mobile) {
         draw_mobile();
@@ -1985,6 +1989,205 @@ static gboolean foot_watch(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
+/* --- Zoom and back, a touchscreen's -------------------------------- *
+ *
+ * Two fingers pinch the page larger or smaller, and a double tap zooms
+ * in on where it was, or back out - WebKit's magnification: the page
+ * drawn larger as it is laid out, as a phone's browser zooms, not laid
+ * out again in larger type (that is its zoom level, a computer's). The
+ * page's point between the fingers stays between them, and follows
+ * them as they move: a script in a world of Weft's own (which the
+ * page's scripts cannot see) says where the point is on the page when
+ * the pinch begins, and each step scrolls it back under them. What it
+ * said is kept here: WebKit holds a named world only while a script
+ * runs in it, so a later script finds nothing an earlier one left. */
+
+#define ZOOM_MIN    1000            /* thousandths of the page's size */
+#define ZOOM_MAX    5000
+#define ZOOM_DOUBLE 2000            /* a double tap's, from the whole page */
+
+static struct {
+    gboolean on;
+    int from;                       /* the magnification it began at */
+    int apart;                      /* the fingers' distance then */
+    int now;                        /* ... and where it is now */
+    int x, y;                       /* the fingers' middle, last */
+} pinch;
+
+/* The page's point being kept in its place in the view */
+static struct {
+    unsigned asked;                 /* the last script asked where it is */
+    gboolean known;                 /* ... and whether it has said */
+    gint64 x, y;                    /* where: thousandths of a CSS pixel */
+    int then;                       /* a zoom waiting for it (a double
+                                       tap's), or 0 */
+    int vx, vy;                     /* the view's point it is kept at */
+} hold;
+
+static int zoom_of(WebKitWebView *v)
+{
+    return (int)(webkit_web_view_get_magnification(v) * 1000 + 0.5);
+}
+
+/* The page scrolled so that the held point is at x, y of the view, at
+   'z' thousandths. (The numbers go into the script as integers: a
+   decimal comma is a locale's, and the script's would be broken by
+   it.) */
+static void zoom_scroll(WebKitWebView *v, int z, int x, int y)
+{
+    char js[96];
+    if (!hold.known)
+        return;
+    g_snprintf(js, sizeof(js), "scrollTo(%" G_GINT64_FORMAT "/1000,%"
+               G_GINT64_FORMAT "/1000)",
+               hold.x - (gint64)x * 1000000 / z,
+               hold.y - (gint64)y * 1000000 / z);
+    webkit_web_view_evaluate_javascript(v, js, -1, "weft-zoom", NULL, NULL,
+                                        NULL, NULL);
+}
+
+/* The page at 'z' thousandths, the held point at x, y */
+static int zoom_to(WebKitWebView *v, int z, int x, int y)
+{
+    z = CLAMP(z, ZOOM_MIN, ZOOM_MAX);
+    webkit_web_view_set_magnification(v, z / 1000.0);
+    zoom_scroll(v, z, x, y);
+    return z;
+}
+
+static void zoom_said(int z, const char *how)
+{
+    char n[16];
+    g_snprintf(n, sizeof(n), "%d.%02d", z / 1000, z % 1000 / 10);
+    say("[weft] zoom %s (%s)\n", n, how);
+}
+
+static void held_where(GObject *object, GAsyncResult *result, gpointer data)
+{
+    WebKitWebView *v = WEBKIT_WEB_VIEW(object);
+    JSCValue *value = webkit_web_view_evaluate_javascript_finish(v, result,
+                                                                 NULL);
+    if (!value)
+        return;
+    char *s = jsc_value_to_string(value);
+    g_object_unref(value);
+    char *rest;
+    gint64 x = g_ascii_strtoll(s, &rest, 10);
+    gint64 y = g_ascii_strtoll(rest, NULL, 10);
+    g_free(s);
+    /* a later hold's answer is the one that counts; a tab gone or
+       turned from since, none */
+    if (GPOINTER_TO_UINT(data) != hold.asked || !ntabs ||
+        v != tabs[front]->view)
+        return;
+    hold.known = TRUE;
+    hold.x = x;
+    hold.y = y;
+    if (hold.then) {
+        int z = hold.then;
+        hold.then = 0;
+        zoom_said(zoom_to(v, z, hold.vx, hold.vy), "double tap");
+    } else {
+        /* a pinch's: its steps so far, over or not, were made without
+           it */
+        zoom_scroll(v, pinch.now, pinch.x, pinch.y);
+    }
+}
+
+/* The page's point at x, y of the view, to be kept there - and the zoom
+   to make once the page has said where that is, or 0 */
+static void zoom_hold(WebKitWebView *v, int x, int y, int then)
+{
+    char js[160];
+    hold.known = FALSE;
+    hold.then = then;
+    hold.vx = x;
+    hold.vy = y;
+    g_snprintf(js, sizeof(js),
+               "var v=visualViewport;"
+               "Math.round((v.pageLeft+%d/v.scale)*1000)+' '+"
+               "Math.round((v.pageTop+%d/v.scale)*1000)", x, y);
+    webkit_web_view_evaluate_javascript(v, js, -1, "weft-zoom", NULL, NULL,
+                                        held_where,
+                                        GUINT_TO_POINTER(++hold.asked));
+}
+
+/* WEV_PINCH: the fingers' middle at x, y of the window - the page's,
+   which on a touchscreen has no band above it - and 'apart' how far
+   apart they are; 0 when the pinch is over */
+static void zoom_pinch(int x, int y, int apart)
+{
+    WebKitWebView *v = tabs[front]->view;
+    if (apart <= 0) {
+        if (pinch.on) {
+            pinch.on = FALSE;
+            zoom_said(pinch.now, "pinch");
+        }
+        return;
+    }
+    /* what began on the toolbar, a sheet or the address is not the
+       page's to zoom; it is not a tap on them either */
+    press_moved = TRUE;
+    tap_reveals = FALSE;
+    if (pressed_on_band || sheet || editing || full_screen())
+        return;
+    pinch.x = x;
+    pinch.y = y;
+    if (!pinch.on) {
+        pinch.on = TRUE;
+        pinch.from = pinch.now = zoom_of(v);
+        pinch.apart = apart;
+        zoom_hold(v, x, y, 0);
+        return;
+    }
+    pinch.now = zoom_to(v, (int)((gint64)pinch.from * apart / pinch.apart),
+                        x, y);
+}
+
+/* The platform's: a double tap's second, at x, y of the page. In on the
+   point from the whole page; out to the whole page from any other. */
+static void zoom_double_tap(gpointer data, int x, int y)
+{
+    (void)data;
+    WebKitWebView *v = tabs[front]->view;
+    zoom_hold(v, x, y, zoom_of(v) > ZOOM_MIN + 10 ? ZOOM_MIN : ZOOM_DOUBLE);
+}
+
+/* Back - the phone's, from its left edge or Android's button - is
+   Weft's while it has somewhere to go back to: a sheet or the tabs'
+   cards over the page, the address being typed, a page before this
+   one. Otherwise the phone has it, and goes home. */
+static gboolean takes_back(void)
+{
+    return sheet || editing ||
+           (ntabs && webkit_web_view_can_go_back(tabs[front]->view));
+}
+
+static void back_sync(void)
+{
+    static int told = -1;
+    int now = touch && takes_back();
+    if (!touch || now == told)
+        return;
+    if (win_back(wpe_threados_toplevel_window(toplevel), now) == 0)
+        told = now;
+}
+
+static void back(void)
+{
+    if (editing) {
+        editing = FALSE;
+        say("[weft] back: the address left%s%s\n", NULL, NULL);
+    } else if (sheet) {
+        say("[weft] back: the sheet closed%s%s\n", NULL, NULL);
+        show_sheet(SHEET_NONE);
+    } else if (ntabs && webkit_web_view_can_go_back(tabs[front]->view)) {
+        say("[weft] back: the page before%s%s\n", NULL, NULL);
+        webkit_web_view_go_back(tabs[front]->view);
+    }
+    draw_band();
+}
+
 static gboolean mobile_event(int type, int x, int y)
 {
     int bx, by, bw, bh, fx, fy, fw, fh;
@@ -2069,6 +2272,13 @@ static gboolean band_event(gpointer data, int type, int x, int y, int val)
                    type == WEV_SCROLL || type == WEV_ALTCLICK))
         return mobile_event(type, x, y);
     switch (type) {
+    case WEV_PINCH:
+        if (touch)
+            zoom_pinch(x, y, val);
+        return TRUE;
+    case WEV_BACK:
+        back();
+        return TRUE;
     case WEV_SIZE:
         draw_band();
         return FALSE;
@@ -2254,6 +2464,8 @@ int main(int argc, char **argv)
     if (mobile) {
         /* the page the window whole, the toolbar floating over it */
         wpe_threados_toplevel_set_chrome(toplevel, 0, band_event, NULL);
+        wpe_threados_toplevel_set_double_tap(toplevel, zoom_double_tap,
+                                             NULL);
     } else {
         wpe_threados_toplevel_set_chrome(toplevel, CHROME_H, band_event, NULL);
     }

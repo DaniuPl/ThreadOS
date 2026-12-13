@@ -4329,10 +4329,16 @@ class Phone(Qemu):
     do there, and touch() is the finger."""
 
     LOGICAL = (360, 640)          # kernelarm64/mobile.c's screen
-    RANGE = 32767                 # the tablet's axes
+    RANGE = 32767                 # the tablet's axes, and the panel's
 
     def __init__(self, cores=4, mib=1024, cpu="cortex-a72", append=None,
-                 extra=()):
+                 extra=(), multitouch=False):
+        """multitouch: a panel that follows fingers, more than one
+        (virtio-multitouch-device), for a pinch - rather than the tablet,
+        a pen of one"""
+        self.multitouch = multitouch
+        self._ids = {}            # each finger's tracking id, while down
+        self._next_id = 0
         self.qmp_path = tempfile.mktemp(suffix=".qmp")
         self.dump_path = tempfile.mktemp(suffix=".ppm")
         self.serial_path = tempfile.mktemp(suffix=".log")
@@ -4344,7 +4350,9 @@ class Phone(Qemu):
                      "-m", str(mib), "-smp", str(cores), "-display", "none",
                      "-no-reboot", "-monitor", "none",
                      "-serial", "file:" + self.serial_path,
-                     "-device", "ramfb", "-device", "virtio-tablet-device",
+                     "-device", "ramfb", "-device",
+                     "virtio-multitouch-device" if multitouch
+                     else "virtio-tablet-device",
                      "-global", "virtio-mmio.force-legacy=false",
                      "-fw_cfg", "name=opt/threados/initrd,file=" + ARM64_INITRD,
                      "-rtc", "base=" + RTC_BASE,
@@ -4359,36 +4367,111 @@ class Phone(Qemu):
                 {"type": "abs", "data": {"axis": "y",
                  "value": round(y * self.RANGE / (h - 1))}}]
 
+    def _send(self, events):
+        self.cmd({"execute": "input-send-event",
+                  "arguments": {"events": events}})
+
+    def _finger(self, slot, kind, point=None):
+        """A multitouch panel's finger: 'begin' down, 'update' moved, 'end'
+        up. QEMU sends a finger's slot and tracking id (-1, gone) for
+        the first two kinds and the last; the axes after it ('data') are
+        about that finger."""
+        if kind == "begin":
+            self._next_id += 1
+            self._ids[slot] = self._next_id
+        tid = -1 if kind == "end" else self._ids[slot]
+        ev = [{"type": "mtt", "data": {"type": kind, "slot": slot,
+                                        "tracking-id": tid, "axis": "x",
+                                        "value": 0}}]
+        if point is not None:
+            w, h = self.LOGICAL
+            for axis, v, n in (("x", point[0], w), ("y", point[1], h)):
+                ev.append({"type": "mtt", "data": {
+                    "type": "data", "slot": slot, "tracking-id": tid,
+                    "axis": axis, "value": round(v * self.RANGE / (n - 1))}})
+        return ev
+
+    def _down(self, x, y):
+        if self.multitouch:
+            self._send(self._finger(0, "begin", (x, y)))
+        else:
+            self._send(self._abs(x, y) + [{"type": "btn", "data": {
+                "down": True, "button": "left"}}])
+
+    def _move(self, x, y):
+        self._send(self._finger(0, "update", (x, y)) if self.multitouch
+                   else self._abs(x, y))
+
+    def _up(self):
+        self._send(self._finger(0, "end") if self.multitouch else
+                   [{"type": "btn", "data": {"down": False,
+                                             "button": "left"}}])
+
     def touch(self, points, settle=0.6, hold=0):
         """A finger down at the first point, through the others and up at
         the last - logical pixels of the phone's screen - held still there
         'hold' seconds before it lifts"""
         self.finger_at = len(self.serial())
-        self.cmd({"execute": "input-send-event", "arguments": {"events":
-                  self._abs(*points[0]) + [{"type": "btn", "data": {
-                      "down": True, "button": "left"}}]}})
+        self._down(*points[0])
         time.sleep(0.05)
         for p in points[1:]:
-            self.cmd({"execute": "input-send-event",
-                      "arguments": {"events": self._abs(*p)}})
+            self._move(*p)
             time.sleep(0.05)
         time.sleep(hold)
-        self.cmd({"execute": "input-send-event", "arguments": {"events": [
-            {"type": "btn", "data": {"down": False, "button": "left"}}]}})
+        self._up()
         time.sleep(settle)
 
     def tap(self, x, y):
         self.touch([(x, y)])
 
+    def double_tap(self, x, y, gap=0.1, settle=0.6, second=None):
+        """Two taps at a point, the second down 'gap' seconds after the
+        first lifted - well inside a double tap's 300 ms - or at the
+        point 'second'"""
+        self.finger_at = len(self.serial())
+        for i, p in enumerate(((x, y), second or (x, y))):
+            self._down(*p)
+            time.sleep(0.05)
+            self._up()
+            time.sleep(gap if i == 0 else settle)
+
+    def two_fingers(self, a, b, settle=0.6):
+        """Two fingers on the multitouch panel: the first down at a[0], the
+        second at b[0] after it, then both moving a step at a time along
+        a and b - each step one report, both fingers in it - and the
+        second lifting before the first"""
+        assert self.multitouch, "two fingers need Phone(multitouch=True)"
+        self.finger_at = len(self.serial())
+        self._send(self._finger(0, "begin", a[0]))
+        time.sleep(0.05)
+        self._send(self._finger(1, "begin", b[0]))
+        time.sleep(0.05)
+        for pa, pb in zip(a[1:], b[1:]):
+            self._send(self._finger(0, "update", pa) +
+                       self._finger(1, "update", pb))
+            time.sleep(0.05)
+        self._send(self._finger(1, "end"))
+        time.sleep(0.05)
+        self._send(self._finger(0, "end"))
+        time.sleep(settle)
+
+    def pinch(self, cx, cy, d0, d1, steps=8):
+        """Two fingers either side of cx, cy, level, d0 apart, moved out
+        (or in) until they are d1 apart - logical pixels; d0 and d1 even,
+        so that each finger is on a whole pixel"""
+        a, b = [], []
+        for i in range(steps + 1):
+            half = (d0 + (d1 - d0) * i // steps) // 2
+            a.append((cx - half, cy))
+            b.append((cx + half, cy))
+        self.two_fingers(a, b)
+
     def hold(self, x, y, seconds=1.2):
         """A finger down at a point, held still that long, and up"""
         self.finger_at = len(self.serial())
-        self.cmd({"execute": "input-send-event", "arguments": {"events":
-                  self._abs(x, y) + [{"type": "btn", "data": {
-                      "down": True, "button": "left"}}]}})
+        self._down(x, y)
         time.sleep(seconds)
-        self.cmd({"execute": "input-send-event", "arguments": {"events": [
-            {"type": "btn", "data": {"down": False, "button": "left"}}]}})
+        self._up()
         time.sleep(0.6)
 
 

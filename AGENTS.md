@@ -62,9 +62,10 @@ Image, run where a bootloader puts it), `arm64bootimg` (the boot image
 `arm64mobile`, `arm64user`, `arm64libc`, `arm64net`, `arm64win`,
 `arm64rand`, `arm64libs`, `arm64soup`, `arm64apps`, `arm64sound`,
 `arm64weft` (Weft on the phone), `arm64gst` (GStreamer, which plays
-Weft's media), `arm64media` (a page's video and sound in Weft) and
+Weft's media), `arm64media` (a page's video and sound in Weft),
 `arm64tablet` (a tablet's screen,
-turned). The libraries above musl - and WebKit -
+turned) and `arm64gesture` (two fingers on a multitouch panel: pinch,
+double tap and back from the edge, in a program and in Weft). The libraries above musl - and WebKit -
 build for aarch64 by the PC's own rules: `TARGET=aarch64` switches the
 compilers, flags, `--host`, cross files and linker script, into a build
 directory of its own (`$(BUILD)/aarch64`, `make arm64-libs`,

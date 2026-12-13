@@ -112,6 +112,11 @@
 #define SYS64_MACHSTAT 137
 /* The file system's memory onto the disk, and the disk's cache emptied */
 #define SYS64_SYNC     138
+/* a1=win, a2=1 the window takes back (WEV_BACK) - it has somewhere to
+   go back to - or 0 it does not, and back leaves it as before -> 0, or
+   -1. The PC has no back gesture: there it is taken and changes
+   nothing. */
+#define SYS64_WIN_BACK 139
 #define SYS64_UI_LOOK  69
 #define SYS64_NOTIFY   70
 #define SYS64_BG_PREVIEW 71
@@ -716,6 +721,24 @@ struct win_text_cmd {
    0 the dark one (Night), 1 the light one (Linen). The desktop has
    already moved the choice there. */
 #define WEV_THEME   13
+/* Back - a phone's swipe in from the left edge, or Android's back
+   button - for a window that said it takes it (SYS64_WIN_BACK): the
+   program goes back a step itself (a page in its history, a sheet it
+   shows) instead of the phone going home */
+#define WEV_BACK    14
+/* Two fingers on a touchscreen, in a window's content: x and y the
+   point between them, val how far apart they are, in the window's
+   pixels. The first finger's WEV_PRESS came before it, and the touch's
+   WEV_RELEASE ends it as any touch's does; in between the first finger
+   has no WEV_DRAGs of its own. val 0: the second finger lifted (or
+   the first did) - the pinch is over. A program that does not zoom
+   can let them go. */
+#define WEV_PINCH   15
+/* What a WEV_PRESS's val holds besides its buttons: the press came
+   soon after the last one ended, near it - the second of a double tap
+   (the phone's shell says so; it has the finger's own times, which a
+   program reading its events late does not) */
+#define WEV_PRESS_AGAIN 0x1000
 /* What a WEV_CLICK's val holds above its buttons: the modifiers held
    with the click */
 #define WEV_MOD_SHIFT 0x100
@@ -1052,6 +1075,12 @@ static inline int64_t win_full(int win, int on)
 static inline int64_t win_keyboard(int win, int on)
 {
     return syscall64(SYS64_WIN_KEYBOARD, win, on);
+}
+
+/* Whether back is the window's now (SYS64_WIN_BACK, WEV_BACK) */
+static inline int64_t win_back(int win, int on)
+{
+    return syscall64(SYS64_WIN_BACK, win, on);
 }
 
 static inline int64_t win_title(int win, const char *title)

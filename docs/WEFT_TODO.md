@@ -52,20 +52,21 @@ To do:
 
 ## 4. Gestures: pinch, double-tap, edge swipe
 
-Weft has a zoom option but no gestures. The phone's touchscreen
-(virtio-input, multi-touch slots) already reaches programs as a mouse
-through `kernelarm64/winmob.c`, one finger only.
+Done (`t_arm64gesture`, see the journal): the touchscreen follows a
+second finger, programs hear a pinch (`WEV_PINCH`), a double tap's
+second press (`WEV_PRESS_AGAIN`) and back from the left edge when they
+take it (`SYS64_WIN_BACK`); Weft pinches and double taps the page with
+WebKit's magnification, keeping the point under the fingers, and goes
+back a page from the edge.
 
-To do:
-- pass the second finger through to programs (a new window event, or
-  the touch points beside the mouse);
-- in Weft: pinch zooms the page (`webkit_web_view_set_zoom_level`, or
-  WPE's own pinch handling if the backend can take touch events);
-  double-tap zooms in on the text under the finger and back; a swipe
-  from the left edge goes back, from the right edge forward;
-- test: `t_arm64weft` sends the touches through QMP's `input-send-event`
-  with two slots and reads the page's `visualViewport.scale` and
-  `history.length`.
+Still to do:
+- a swipe in from the right edge goes forward (the phone has no such
+  gesture yet: the right edge is nobody's);
+- a double tap zooms to twice the size on the point; a phone's browser
+  fits the block of text under the finger to the screen's width
+  (`elementFromPoint`, its box, a magnification from that);
+- the page's own `touch-action` and `user-scalable=no` are not asked:
+  Weft zooms every page.
 
 ## 5. The glass bar and the shell's look
 

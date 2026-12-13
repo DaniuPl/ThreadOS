@@ -8,9 +8,14 @@
 
 enum { TOUCH_DOWN = 1, TOUCH_MOVE, TOUCH_UP };
 
+/* A touch is the first finger's: it goes down, moves, and is up when
+   that finger lifts, wherever the others are. A multitouch panel's
+   second finger comes with it while it is down - a pinch. */
 struct touch_event {
     int kind;                   /* TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP */
     int x, y;                   /* logical pixels of the screen */
+    int fingers;                /* 1, or 2 with another finger down: */
+    int x2, y2;                 /* ... that one, where it is */
 };
 
 /* Takes the first virtio-input device that has absolute X and Y - a

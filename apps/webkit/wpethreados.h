@@ -39,6 +39,15 @@ void wpe_threados_toplevel_set_chrome(WPEToplevel *toplevel, int top,
                                       WPEThreadOSChromeFunc func,
                                       gpointer data);
 int wpe_threados_toplevel_window(WPEToplevel *toplevel);
+/* A touchscreen's double tap on the page (WEV_PRESS_AGAIN): its second
+   tap comes here, in the page's coordinates, and neither tap is a
+   click - with a function, a tap's click waits until a second cannot
+   come. Without one every tap is a click at once. A pinch (WEV_PINCH)
+   goes to the band's function, as the window's events do. */
+typedef void (*WPEThreadOSDoubleTapFunc)(gpointer data, int x, int y);
+void wpe_threados_toplevel_set_double_tap(WPEToplevel *toplevel,
+                                          WPEThreadOSDoubleTapFunc func,
+                                          gpointer data);
 /* A band across the bottom as well (a phone's toolbar): the page is
    between the two, and the band's function hears the events on it */
 void wpe_threados_toplevel_set_bottom(WPEToplevel *toplevel, int bottom);

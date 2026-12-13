@@ -667,6 +667,11 @@ struct wevent {
 /* The window's theme bar (SYS64_WIN_THEMEBAR) was clicked: val 0 the
    dark theme (Night), 1 the light one (Linen) */
 #define WEV_THEME   13
+/* The phone's (kernelarm64/winmob.c, user64/usys64.h): back, for a
+   window that takes it, and two fingers' pinch. The PC sends neither:
+   its back is the program's own button, its zoom the keys'. */
+#define WEV_BACK    14
+#define WEV_PINCH   15
 #define WEV_QLEN  8
 
 struct window {

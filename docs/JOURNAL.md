@@ -14082,3 +14082,80 @@ works and is checked by `make test`.
       not whether exec works. Not changed: freeing the old space before
       the load would end it, but nothing a test can see tells the two
       apart yet.
+- [x] **Gestures on the phone and the tablet: two fingers, a double tap
+      and back from the edge, for any program and in Weft**
+      (kernelarm64/touch.c, touch.h, mobile.c, winmob.c, winmob.h,
+      proc.c, kernel64/syscall64.c, syscall64.h, kernel/desktop.c,
+      user64/usys64.h, apps/webkit/weft.c, wpethreados.c, wpethreados.h,
+      libc/tests/wintest.c, scripts/ptest.py,
+      scripts/tests/t_arm64gesture.py, docs/WEFT_TODO.md)
+      The touchscreen followed one finger, and a program on the phone
+      heard it as a mouse; Weft could not be pinched, double tapped or
+      sent back. touch.c now keeps a multitouch panel's ten slots and
+      follows the finger a touch began with and the lowest other one
+      down beside it: a touch event says how many fingers there are and
+      where the second is. When the first lifts with another still
+      down, the touch ends there, and the next begins only once every
+      finger is up - the end of a pinch is no new tap. A single-touch
+      panel (the tablet's) is read as before. The shell makes a second
+      finger on a program's window a pinch, the program's to its end:
+      WEV_PINCH with the point between the fingers and how far apart
+      they are, in the window's pixels, and 0 when it is over; the
+      first finger drags nothing meanwhile, and lifting is no tap,
+      swipe or long press. A press within 300 ms and 24 pixels of the
+      last tap in the same window carries WEV_PRESS_AGAIN: the shell
+      times the finger itself, which a program reading its events late
+      cannot. Back from the left edge (and Android's button) goes to a
+      window that took it with SYS64_WIN_BACK (139) - "[mobile] back
+      is the program's" - and is the phone's, home, otherwise. The PC
+      takes the call and changes nothing.
+      Weft takes back while it has a sheet open, an address being typed
+      or a page before this one, and gives it back on the first page.
+      A pinch and a double tap use WebKit 2.54's magnification: the
+      page drawn larger as it is laid out. Two things WebKit does were
+      in the way. It scales "around the view's centre" by scrolling to
+      the negated centre, which clamps to the top left, so Weft scrolls
+      the page itself after each step: a script in a world of its own
+      says where the page's point between the fingers is when the pinch
+      begins, and each step puts it back under them. And WebKit keeps a
+      named script world only while a script runs in it, so the first
+      version, which left that point in window.weftAt for the next
+      script, never scrolled at all - the page zoomed and stayed at
+      0,0; the point is kept in Weft now. A double tap zooms to twice
+      the size on the point from the whole page, and out to the whole
+      page from any other. With the first tap a click at once, the zoom
+      raced it: WebKit sends a mouse event only once the page has
+      handled the last, and on the emulated phone the first tap's
+      release reached the page after the zoom and clicked at 100,372
+      instead of 153,305. A tap's click now waits until a double tap's
+      second cannot come, as a phone browser's does - 300 ms from when
+      Weft heard the finger lift, the window read once more when the
+      time is up - and a double tap is no click at all; a tap followed
+      by a scroll or a pinch has its click at once.
+      t_arm64gesture (in CI's ARM64 list) drives QEMU's
+      virtio-multitouch-device through QMP's multitouch events (Phone
+      multitouch=True, pinch, two_fingers, double_tap). Without Weft,
+      which CI runs: wintest, given "back", says a pinch about 180,452
+      from 40 apart to 160 and then over, with a press, no drags and a
+      release; a double tap's second press "again", and two taps half a
+      second or 40 pixels apart not; back from the edge to the window
+      once, then home. With Weft on the phone and the tablet: a pinch
+      to 3.00 (2.50) with the page's visualViewport at 120,181
+      (384,223), where the held point puts it, and no click; a tap on
+      the magnified page clicks at 153,305 (544,412), where the finger
+      was on it; a double tap out to the whole page and no click; on
+      the phone a double tap in to 2.00 at 15,50, the page's blue box on
+      the screen where that puts it, twice its size; a link, back from
+      the edge to the page before without going home, back the phone's
+      again on the first page, and home from the edge there. 42 checks
+      pass. Against the kernel, initrd and Weft from before, 16 of the
+      first 21 fail (the shell follows one finger, so wintest hears
+      drags, no "again" and no back; Weft does not zoom).
+      arm64weft failed once on the way: its keyboard checks take the
+      first line that begins "[winmob] window ", and Weft takes back
+      the moment the address is being typed, as the keyboard comes up -
+      the message said so first. It now reads "[winmob] back is window
+      N's". arm64win, arm64tablet, arm64mobile, arm64apps, arm64weft,
+      arm64media, arm64sound, arm64nowplay, arm64user, webkit,
+      weftstate, desktop64 and k64core pass; both kernels and both
+      Wefts build without warnings.

@@ -189,6 +189,17 @@ typedef struct {
     int touch;
     int touch_x, touch_y, last_x, last_y;
     int scrolling;
+    /* ... whether a second finger came (WEV_PINCH), so that the touch
+       is the pinch's and none of the page's; whether it went down as a
+       double tap's second, and the program's function for that */
+    int pinched, again;
+    WPEThreadOSDoubleTapFunc double_tap;
+    gpointer double_tap_data;
+    /* A tap's click, held while a double tap's second may still come
+       (with a program that has a use for double taps): where, and the
+       time it goes */
+    int held, held_x, held_y;
+    guint held_source;
     WPEThreadOSChromeFunc chrome;
     gpointer chrome_data;
     /* Full screen (a page's video, by its player's button): the window
@@ -374,6 +385,17 @@ void wpe_threados_toplevel_cover(WPEToplevel *toplevel, gboolean covered)
     WPEView *view = first_view(toplevel);
     if (!covered && view)
         wpe_threados_view_show_last(view);
+}
+
+void wpe_threados_toplevel_set_double_tap(WPEToplevel *toplevel,
+                                          WPEThreadOSDoubleTapFunc func,
+                                          gpointer data)
+{
+    WPEToplevelThreadOS *t = ours(toplevel);
+    if (t) {
+        t->double_tap = func;
+        t->double_tap_data = data;
+    }
 }
 
 void wpe_threados_toplevel_set_chrome(WPEToplevel *toplevel, int top,
@@ -766,11 +788,86 @@ static void handle(WPEToplevelThreadOS *self, WPEView *view,
 /* How far a finger may wander and still have tapped, in the window's
    pixels */
 #define TOUCH_SLOP 8
+/* How long a tap's click waits for a double tap's second: the phone's
+   own time for one (kernelarm64/mobile.c's MOB_DOUBLE_MS), from when
+   the finger lifted */
+#define TOUCH_DOUBLE_MS 300
+
+/* A tap: the mouse's press and release where the finger went down */
+static void tap_click(WPEToplevelThreadOS *self, WPEView *view, int x, int y)
+{
+    struct win_event at = { 0 };
+    at.type = WEV_PRESS;
+    at.x = x;
+    at.y = y;
+    at.val = 1;
+    self->touch = 0;
+    handle(self, view, &at);
+    at.type = WEV_RELEASE;
+    at.val = 0;
+    handle(self, view, &at);
+    self->touch = 1;
+}
+
+/* The held click goes now: no double tap came of it */
+static void click_held(WPEToplevelThreadOS *self, WPEView *view)
+{
+    if (self->held_source) {
+        g_source_remove(self->held_source);
+        self->held_source = 0;
+    }
+    if (!self->held)
+        return;
+    self->held = 0;
+    if (view)
+        tap_click(self, view, self->held_x, self->held_y);
+}
+
+static gboolean poll_window(gpointer data);
+
+static gboolean click_late(gpointer data)
+{
+    WPEToplevelThreadOS *self = data;
+    self->held_source = 0;
+    /* What the window said since it was last read first: a double tap's
+       second press may be in it, and the click is not to go. (The phone
+       counts the time from when the finger lifted, before this did, so
+       with nothing in it none can come.) */
+    guint poll = self->poll_source;
+    if (poll && poll_window(self) == G_SOURCE_REMOVE) {
+        g_source_remove(poll);
+        return G_SOURCE_REMOVE;
+    }
+    click_held(self, first_view(WPE_TOPLEVEL(self)));
+    return G_SOURCE_REMOVE;
+}
+
+/* A second finger came: the touch is a pinch from here to its end, the
+   program's (its band hears WEV_PINCH). The page's scroll, if the first
+   finger had begun one, stops where it is, and what is left of the
+   touch is neither a scroll nor a tap. */
+static void pinch_began(WPEToplevelThreadOS *self, WPEView *view)
+{
+    if (self->pinched)
+        return;
+    click_held(self, view);         /* a tap, then this: no double tap */
+    self->pinched = 1;
+    if (self->scrolling && view)
+        send(view, wpe_event_scroll_new(view, WPE_INPUT_SOURCE_TOUCHSCREEN,
+                                        now_ms(), self->keys, 0, 0, TRUE,
+                                        TRUE, self->touch_x, self->touch_y));
+    self->scrolling = 0;
+}
 
 /* A finger on a touchscreen moves the page the way it moves: a drag is
    a scroll by what it moved - never a selection, which is what a
    mouse's drag would be - and a touch that stays where it went down
-   is a click, sent once it lifts, when it cannot be a drag any more */
+   is a click, sent once it lifts, when it cannot be a drag any more.
+   A double tap is the program's, when it has a use for one (a phone's
+   browser zooms), and none of the page's: so a tap's click waits, as
+   a phone's browser's does, until a second cannot come - had it gone
+   at once, the page could still be handling it when the program
+   zoomed, and the click land where the zoom had put something else. */
 static int handle_touch(WPEToplevelThreadOS *self, WPEView *view,
                         const struct win_event *ev)
 {
@@ -781,12 +878,29 @@ static int handle_touch(WPEToplevelThreadOS *self, WPEView *view,
         self->touch_x = self->last_x = ev->x;
         self->touch_y = self->last_y = ev->y;
         self->scrolling = 0;
+        self->pinched = 0;
+        self->again = (ev->val & WEV_PRESS_AGAIN) != 0;
+        if (!self->again)
+            click_held(self, view);   /* a new touch: the last tap's */
+        else if (self->held_source) {
+            /* the second of a double tap, maybe: what it turns out to
+               be decides the first's click */
+            g_source_remove(self->held_source);
+            self->held_source = 0;
+        }
         return 1;
     case WEV_DRAG:
     case WEV_RELEASE: {
+        if (self->pinched) {
+            if (ev->type == WEV_RELEASE)
+                self->pinched = 0;
+            return 1;
+        }
         int far = abs(ev->x - self->touch_x) + abs(ev->y - self->touch_y);
-        if (!self->scrolling && far > TOUCH_SLOP)
+        if (!self->scrolling && far > TOUCH_SLOP) {
+            click_held(self, view);   /* a tap, then a scroll */
             self->scrolling = 1;
+        }
         if (self->scrolling) {
             /* The page goes with the finger: up the screen is down the
                page, which in WPE's deltas is negative, as the finger's
@@ -805,19 +919,23 @@ static int handle_touch(WPEToplevelThreadOS *self, WPEView *view,
         }
         if (ev->type == WEV_DRAG)
             return 1;
-        /* A tap: the mouse's press and release where the finger went
-           down */
-        struct win_event at = *ev;
-        at.x = self->touch_x;
-        at.y = self->touch_y;
-        at.type = WEV_PRESS;
-        at.val = 1;
-        self->touch = 0;
-        handle(self, view, &at);
-        at.type = WEV_RELEASE;
-        at.val = 0;
-        handle(self, view, &at);
-        self->touch = 1;
+        if (self->again && self->double_tap) {
+            self->again = 0;
+            self->held = 0;           /* neither tap is the page's */
+            self->double_tap(self->double_tap_data, self->touch_x,
+                             self->touch_y);
+            return 1;
+        }
+        if (self->double_tap) {
+            click_held(self, view);   /* (a second's that was no double) */
+            self->held = 1;
+            self->held_x = self->touch_x;
+            self->held_y = self->touch_y;
+            self->held_source = g_timeout_add(TOUCH_DOUBLE_MS, click_late,
+                                              self);
+            return 1;
+        }
+        tap_click(self, view, self->touch_x, self->touch_y);
         return 1;
     }
     }
@@ -936,6 +1054,8 @@ static gboolean poll_window(gpointer data)
             wpe_toplevel_unfullscreen(WPE_TOPLEVEL(self));
             continue;
         }
+        if (ev.type == WEV_PINCH && self->touch && ev.val > 0)
+            pinch_began(self, first_view(WPE_TOPLEVEL(self)));
         /* The program's band hears everything first, in the window's
            own coordinates: a click on it, the keys while its address
            field has them, the window's new size to draw itself at */
@@ -1005,6 +1125,10 @@ static void toplevel_dispose(GObject *object)
     if (self->poll_source) {
         g_source_remove(self->poll_source);
         self->poll_source = 0;
+    }
+    if (self->held_source) {
+        g_source_remove(self->held_source);
+        self->held_source = 0;
     }
     if (self->full_timer) {
         g_source_remove(self->full_timer);

@@ -24,6 +24,10 @@ struct win_event {
                                    press (kernelarm64/mobile.c) */
 #define WEV_LOOK    10          /* the look changed: draw again in it */
 #define WEV_MEDIA   11          /* play (1) or pause (2), from the shade */
+#define WEV_BACK    14          /* back, for a window that takes it */
+#define WEV_PINCH   15          /* two fingers: x, y between them, val
+                                   apart (0: over) */
+#define WEV_PRESS_AGAIN 0x1000  /* WEV_PRESS's val: a double tap's second */
 
 #define WINMOB_MAX 8
 
@@ -56,6 +60,12 @@ uint32_t winmob_edge_colour(int win, int bottom);
    its keyboard over the window - or no longer does */
 int64_t winmob_set_keyboard(int win, int owner, int on);
 int winmob_keyboard(int win);
+/* SYS64_WIN_BACK: the program takes back now - it has somewhere to go
+   back to - or no longer does */
+int64_t winmob_set_back(int win, int owner, int on);
+/* Back, to the window if it takes it: 1 it was told (WEV_BACK), 0 it
+   does not take it and back is the shell's */
+int winmob_back(int win);
 /* The keyboard's keys, to the window as WEV_KEY bytes */
 void winmob_type(int win, const char *s);
 int64_t winmob_poll(int win, int owner, struct win_event *ev);
@@ -77,7 +87,11 @@ int winmob_nth(int k);
 void winmob_name(int win, char *out, int max);
 /* Its pixels onto the panel's rows from 'top' down */
 void winmob_draw(int win);
-/* A finger on it, in the panel's pixels from the window's corner */
-void winmob_touch(int win, int kind, int x, int y);
+/* A finger on it, in the panel's pixels from the window's corner;
+   'again' a press that is a double tap's second (WEV_PRESS_AGAIN) */
+void winmob_touch(int win, int kind, int x, int y, int again);
+/* Two fingers on it: the point between them as winmob_touch's, how far
+   apart in logical pixels (0: the pinch is over) */
+void winmob_pinch(int win, int x, int y, int apart);
 
 #endif

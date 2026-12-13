@@ -2221,6 +2221,8 @@ static int64_t win_call(struct uproc *p, uint64_t n, const uint64_t *x)
     }
     case SYS64_WIN_KEYBOARD:
         return winmob_set_keyboard((int)x[0], p->pid, (int)x[1]);
+    case SYS64_WIN_BACK:
+        return winmob_set_back((int)x[0], p->pid, (int)x[1]);
     case SYS64_WIN_FULL:
         if (!winmob_mine((int)x[0], p->pid))
             return -1;
@@ -2602,6 +2604,7 @@ void proc_syscall(struct trap_frame *f)
     case SYS64_UI_LOOK:
     case SYS64_CFG_GET:
     case SYS64_WIN_KEYBOARD:
+    case SYS64_WIN_BACK:
     case SYS64_WIN_FULL:
     case SYS64_NOW_PLAYING:
         r = win_call(p, x[8], x);

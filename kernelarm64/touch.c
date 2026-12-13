@@ -10,7 +10,14 @@
  *
  * Here a report becomes a touch: down when the finger arrives, moves
  * while it is there, up when it leaves, in the screen's logical pixels.
- * A multitouch panel's first finger (slot 0) is the one followed.
+ * A multitouch panel says which finger each axis is about (its slot,
+ * ABS_MT_SLOT) and when one arrives or leaves (ABS_MT_TRACKING_ID,
+ * -1 gone). The touch follows the finger it began with - whichever
+ * slot that is - and carries a second one while it is down, for a
+ * pinch; a third is not looked at. When the first finger lifts the
+ * touch is over, and the others are let be until they lift too: what
+ * a finger left behind does is not a new touch that began somewhere
+ * the person never put it.
  */
 
 #include <stdint.h>
@@ -45,6 +52,7 @@
 
 #define EVENTS 32
 #define QUEUED 64
+#define SLOTS 10                 /* fingers a panel follows (QEMU's: 10) */
 
 struct vin_event {
     uint16_t type, code;
@@ -65,8 +73,16 @@ void touch_screen(int w, int h)
     scr_h = h;
 }
 
-/* What the finger is doing, as the reports so far have it */
-static int raw_x, raw_y, down, was_down, slot;
+/* What each finger is doing, as the reports so far have it; a tablet
+   is a panel of one, slot 0 */
+static struct {
+    int x, y, down;
+} fingers[SLOTS];
+static int slot;                 /* the finger the next axes are about;
+                                    -1, one past SLOTS, not followed */
+static int first = -1, second = -1;  /* the touch's fingers, or -1 */
+static int ended;                /* the first finger lifted before the
+                                    rest: nothing until they all have */
 
 static struct touch_event queue[QUEUED];
 static unsigned q_head, q_tail;
@@ -139,56 +155,96 @@ int touch_init(struct virtio_dev *devs, int n, int w, int h)
     return 0;
 }
 
+/* The device's range onto the screen, to the nearest pixel: its last
+   value is the last pixel, as a panel's is (a value outside the range
+   it said is the device's word, kept in) */
+static int on_screen(int raw, uint32_t lo, uint32_t hi, int pixels)
+{
+    if (raw < (int)lo)
+        raw = (int)lo;
+    if (raw > (int)hi)
+        raw = (int)hi;
+    uint32_t r = hi - lo;
+    return (int)(((uint64_t)(raw - (int)lo) * (uint64_t)(pixels - 1) + r / 2) /
+                 r);
+}
+
 static void push(int kind)
 {
     struct touch_event *e = &queue[q_head % QUEUED];
     e->kind = kind;
-    /* The device's range onto the screen, to the nearest pixel: its last
-       value is the last pixel, as a panel's is */
-    uint32_t rx = max_x - min_x, ry = max_y - min_y;
-    /* (a value outside the range it said is the device's word, kept in) */
-    if (raw_x < (int)min_x)
-        raw_x = (int)min_x;
-    if (raw_x > (int)max_x)
-        raw_x = (int)max_x;
-    if (raw_y < (int)min_y)
-        raw_y = (int)min_y;
-    if (raw_y > (int)max_y)
-        raw_y = (int)max_y;
-    e->x = (int)(((uint64_t)(raw_x - (int)min_x) * (uint64_t)(scr_w - 1) +
-                  rx / 2) / rx);
-    e->y = (int)(((uint64_t)(raw_y - (int)min_y) * (uint64_t)(scr_h - 1) +
-                  ry / 2) / ry);
+    e->x = on_screen(fingers[first].x, min_x, max_x, scr_w);
+    e->y = on_screen(fingers[first].y, min_y, max_y, scr_h);
+    e->fingers = second >= 0 ? 2 : 1;
+    e->x2 = second >= 0 ? on_screen(fingers[second].x, min_x, max_x, scr_w)
+                        : e->x;
+    e->y2 = second >= 0 ? on_screen(fingers[second].y, min_y, max_y, scr_h)
+                        : e->y;
     q_head++;
     if (q_head - q_tail > QUEUED)
         q_tail = q_head - QUEUED;       /* the oldest are let go */
 }
 
+/* A finger down other than the first, the lowest slot: -1 none */
+static int another(void)
+{
+    for (int i = 0; i < SLOTS; i++)
+        if (i != first && fingers[i].down)
+            return i;
+    return -1;
+}
+
+/* A report is closed: what the fingers did in it, as a touch */
+static void report(void)
+{
+    if (first >= 0 && !fingers[first].down) {
+        second = -1;
+        push(TOUCH_UP);
+        first = second = -1;
+        ended = another() >= 0;
+        return;
+    }
+    if (first < 0) {
+        if (ended) {
+            ended = another() >= 0;  /* (first is -1: any finger) */
+            return;
+        }
+        if ((first = another()) < 0)
+            return;
+        second = another();
+        push(TOUCH_DOWN);
+        return;
+    }
+    if (second >= 0 && !fingers[second].down)
+        second = -1;
+    if (second < 0)
+        second = another();
+    push(TOUCH_MOVE);
+}
+
 static void event(const struct vin_event *e)
 {
     if (e->type == EV_ABS) {
-        if (e->code == ABS_MT_SLOT)
-            slot = (int)e->value;
-        else if (slot)
-            return;                      /* another finger */
-        else if (e->code == ABS_X || e->code == ABS_MT_POSITION_X)
-            raw_x = (int)e->value;
-        else if (e->code == ABS_Y || e->code == ABS_MT_POSITION_Y)
-            raw_y = (int)e->value;
-        else if (e->code == ABS_MT_TRACKING_ID)
-            down = e->value != 0xFFFFFFFFu;
-    } else if (e->type == EV_KEY &&
+        if (multitouch && e->code == ABS_MT_SLOT) {
+            slot = e->value < SLOTS ? (int)e->value : -1;
+        } else if (slot < 0) {
+            return;                      /* a finger past the ones followed */
+        } else if (multitouch ? e->code == ABS_MT_POSITION_X
+                              : e->code == ABS_X) {
+            fingers[slot].x = (int)e->value;
+        } else if (multitouch ? e->code == ABS_MT_POSITION_Y
+                              : e->code == ABS_Y) {
+            fingers[slot].y = (int)e->value;
+        } else if (multitouch && e->code == ABS_MT_TRACKING_ID) {
+            fingers[slot].down = e->value != 0xFFFFFFFFu;
+        }
+    } else if (e->type == EV_KEY && !multitouch &&
                (e->code == BTN_LEFT || e->code == BTN_TOUCH)) {
-        if (!multitouch || e->code == BTN_TOUCH)
-            down = e->value != 0;
+        /* (a multitouch panel's BTN_TOUCH says only that some finger is
+           down: its slots say which) */
+        fingers[0].down = e->value != 0;
     } else if (e->type == EV_SYN && e->code == SYN_REPORT) {
-        if (down && !was_down)
-            push(TOUCH_DOWN);
-        else if (down)
-            push(TOUCH_MOVE);
-        else if (was_down)
-            push(TOUCH_UP);
-        was_down = down;
+        report();
     }
 }
 
