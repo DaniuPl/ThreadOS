@@ -14319,3 +14319,34 @@ works and is checked by `make test`.
       in two minutes; the next try got Google's CAPTCHA page, so why is
       still open (docs/WEFT_TODO.md section 3). The aarch64 WebKit takes
       the same patch.
+- [x] **Memory a program writes code into and runs: the first step to a
+  JIT**
+      (kernel64/elf64.h, task64.c, proc64.c, isr64.c, syscall64.c,
+      ipchost64.h, kernelarm64/proc.c, proc.h, mmu.c, ipchost.h,
+      libc/overlay/src/threados/syscall.c, libc/tests/jitmem.c,
+      scripts/ptest.py, scripts/tests/t_libc.py, t_arm64libc.py)
+      JavaScriptCore has run as the C loop interpreter because nothing
+      a program could ask for was executable: every page the kernels
+      made on a first touch was no-execute (NX on the PC, UXN on ARM64),
+      mmap ignored PROT_EXEC and mprotect did nothing. Now the top 8 GiB
+      of each mapping area is a window for code: SYS64_MMAP with 1 for
+      its second argument hands out addresses there from a pointer of
+      their own, and the page fault handlers make pages there writable
+      and executable - by the address alone, so fork, swap, discard and
+      the end of a process see the same mapping area as before. Data
+      allocations stay below it. The C library's mmap asks for the
+      window when PROT_EXEC is asked for; munmap of such memory gives
+      its pages back and keeps the addresses for code; mprotect to
+      PROT_EXEC is refused (EACCES) outside it instead of pretending.
+      On ARM64 a program also cleans and invalidates the caches itself
+      after writing code, as a JIT does through __clear_cache: SCTLR
+      gets UCT and UCI, which let EL0 read CTR_EL0 and run DC CVAU and
+      IC IVAU. jitmem writes "return n" in machine code and runs it -
+      written over, after MADV_DONTNEED, at both ends of a gigabyte as
+      JavaScriptCore reserves, from a thread's memory, after fork - and
+      jumps into a plain mapping, the heap and the stack in children,
+      each of which must end in a SIGSEGV at that instruction. Built
+      against glibc on Linux it prints the same, line for line; t_libc
+      and t_arm64libc (one core and four) compare. On the old kernels
+      every check fails: the first jump faults. 24 memory groups (mmap,
+      swap, shm, fork, signals, faults, the ARM64 ones) still pass.

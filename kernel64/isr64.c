@@ -87,6 +87,15 @@ static void isr64_dispatch(struct regs *r);
  *
  * Returns 1 when it dealt with the fault.
  */
+/* The rights of a fresh page of a program's: writable, and executable
+   only in the window for code (USER64_EXEC_BASE), which the program
+   asked for as such */
+static uint64_t data_or_code(uint64_t addr)
+{
+    return task64_in_exec(addr) ? PG_USER | PG_WRITE
+                                : PG_USER | PG_WRITE | PG_NX;
+}
+
 static int demand_page_nolock(uint64_t addr)
 {
     uint64_t page = addr & ~0xFFFULL;
@@ -116,7 +125,7 @@ static int demand_page_nolock(uint64_t addr)
     if (!frame)
         return 0;                   /* out of memory - let the locked path try */
     memset(phys_ptr(frame), 0, PAGE_SIZE);
-    if (paging64_map_if_absent(page, frame, PG_USER | PG_WRITE | PG_NX)) {
+    if (paging64_map_if_absent(page, frame, data_or_code(addr))) {
         if (in_stack)
             stack_pages++;
         else if (in_mmap)
@@ -138,16 +147,17 @@ static int demand_page_nolock(uint64_t addr)
 
 /* A fresh zeroed page at 'page', writable and with no execute
    permission - there is no code in a program's data, and if there were,
-   the processor would not run it. Mapped only where nothing is yet:
-   another core may be faulting on the same page through the path
-   above. 1 = the page is there now, whoever brought it. */
+   the processor would not run it - unless it lies in the window for
+   code a program writes itself (data_or_code). Mapped only where
+   nothing is yet: another core may be faulting on the same page through
+   the path above. 1 = the page is there now, whoever brought it. */
 static int fresh_page(uint64_t page, uint32_t *count)
 {
     uint32_t frame = pmm_alloc_user_frame();
     if (!frame)
         return 0;
     memset(phys_ptr(frame), 0, PAGE_SIZE);
-    if (paging64_map_if_absent(page, frame, PG_USER | PG_WRITE | PG_NX)) {
+    if (paging64_map_if_absent(page, frame, data_or_code(page))) {
         (*count)++;
         return 1;
     }

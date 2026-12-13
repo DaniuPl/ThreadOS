@@ -4601,3 +4601,52 @@ def check_abortwhere(text, obj, nm, where, fault_end):
         check(f"{where}: {way}: the child still ends as it did "
               f"(got {ended and ended.group(1)}; before: {code})",
               ended is not None and ended.group(1) == code)
+
+
+def host_jitmem(work):
+    """jitmem (libc/tests/jitmem.c) built against this machine's own C
+    library and run: its lines, or None when it does not build. It uses
+    the processor's own instructions, so this machine's build says the
+    same as ThreadOS's on either processor."""
+    exe = os.path.join(work, "jitmem-host")
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                       "libc", "tests", "jitmem.c")
+    if subprocess.run(["gcc", "-O2", "-w", "-pthread", "-o", exe,
+                       src]).returncode:
+        return None
+    p = subprocess.run([exe], cwd=work, capture_output=True, text=True,
+                       timeout=120)
+    return p.stdout.splitlines() + p.stderr.splitlines()
+
+
+def check_jitmem(where, got, code, want):
+    """jitmem's lines on ThreadOS against those of this machine's build
+    (host_jitmem): code written into memory asked for executable runs,
+    after its page was thrown away, a gigabyte of it, a thread's, after
+    fork; memory that was not asked for so does not run. The '~' line is
+    the machine's own: ThreadOS refuses to make data executable after
+    the fact, where Linux does it"""
+    check(f"{where}: jitmem builds and runs on this machine",
+          want is not None)
+    if want is None:
+        return
+    plain_w = [l for l in want if not l.startswith("~")]
+    plain_g = [l for l in got if not l.startswith("~")]
+    diff = [(w, g) for w, g in zip(plain_w, plain_g) if w != g]
+    check(f"{where}: jitmem prints what glibc's build on Linux prints, "
+          f"line for line ({len(plain_g)} lines; first differences: "
+          f"{diff[:4]}; ThreadOS's last: {plain_g[-3:]})",
+          not diff and len(plain_w) == len(plain_g))
+    check(f"{where}: the code it wrote ran, and returned what it was "
+          f"written to (42, 43, 44, 45 and 46)",
+          "a code page: 42" in got and "written over: 43" in got and
+          "and new code there: 44" in got and
+          "a gigabyte: first page 45, last page 46" in got)
+    check(f"{where}: data, the heap and the stack did not run: each jump "
+          f"was a SIGSEGV at its first instruction",
+          got.count("  SIGSEGV, at its first instruction, code 2") == 3 and
+          got.count("  the child ended with exit 7") == 3)
+    check(f"{where}: and making data executable is refused "
+          f"({[l for l in got if l.startswith('~')]})",
+          "~mprotect PROT_EXEC on data: Permission denied" in got)
+    check(f"{where}: jitmem ends with 0 (got {code})", code == 0)

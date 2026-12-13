@@ -85,6 +85,7 @@ struct task64 *task64_create_thread(const char *name, void (*entry)(void *),
 /* Does the address lie in anonymous memory the process asked for and
    has now touched for the first time? The page fault handler asks. */
 int task64_in_mmap(uint64_t addr);
+int task64_in_exec(uint64_t addr);
 
 /* Takes an address space into the current task's ownership and
    switches to it right away. It frees itself when the task ends. */
@@ -253,6 +254,8 @@ void task64_mmap_inherit(struct task64 *child);
 /* The next free address in the process's mapping area */
 uint64_t task64_mmap_next(void);
 void task64_set_mmap_next(uint64_t adr);
+uint64_t task64_exec_next(void);
+void task64_set_exec_next(uint64_t adr);
 
 /* Descriptors of open files - the table belongs to the task */
 /* The kind of thing sitting under a number (has to match task64.c) */

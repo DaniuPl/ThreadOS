@@ -107,6 +107,7 @@ struct task64 {
     uint64_t brk_base;           /* the start of the heap (past the program image) */
     uint64_t brk;                /* how far the program has asked for it */
     uint64_t mmap;               /* the next free address for mappings */
+    uint64_t exec;               /* ... and for executable ones */
     struct file_map {
         uint64_t start, end;  /* the address range (0 = a free entry) */
         uint32_t size;        /* how many bytes the file itself has */
@@ -350,6 +351,7 @@ void scheduler64_init(void)
     table_new(main_task);
     main_task->brk_base = main_task->brk = 0;
     main_task->mmap = USER64_MMAP_BASE;
+    main_task->exec = USER64_EXEC_BASE;
     for (int i = 0; i < MMAP_FILES; i++)
         main_task->maps[i].start = main_task->maps[i].end = 0;
     main_task->fpu = fpu64_alloc();
@@ -413,6 +415,7 @@ struct task64 *task64_create(const char *name, void (*entry)(void *),
     }
     t->brk_base = t->brk = 0;
     t->mmap = USER64_MMAP_BASE;
+    t->exec = USER64_EXEC_BASE;
     for (int i = 0; i < MMAP_FILES; i++)
         /* The whole entry, not only its ends: 'blocks' is a pointer
            that gets freed when the mapping goes, and a pointer left
@@ -488,6 +491,7 @@ struct task64 *task64_create_thread(const char *name, void (*entry)(void *),
     t->brk_base = current->brk_base;
     t->brk = current->brk;
     t->mmap = current->mmap;
+    t->exec = current->exec;
     t->cwd = current->cwd;
     t->level = current->level;
     t->uid = current->uid;
@@ -1035,6 +1039,7 @@ void task_core_enter(int nr)
     }
     t->brk_base = t->brk = 0;
     t->mmap = USER64_MMAP_BASE;
+    t->exec = USER64_EXEC_BASE;
     for (int i = 0; i < MMAP_FILES; i++)
         /* The whole entry, not only its ends: 'blocks' is a pointer
            that gets freed when the mapping goes, and a pointer left
@@ -2038,6 +2043,7 @@ void task64_set_brk_base(uint64_t base)
     /* A new program image is a new memory layout - the mappings from
        the previous one vanished with its address space */
     current->mmap = USER64_MMAP_BASE;
+    current->exec = USER64_EXEC_BASE;
 }
 
 /* --- The mapping area ------------------------------------------------
@@ -2175,14 +2181,16 @@ int task64_mmap_info(int i, uint64_t *start, uint64_t *end,
  * memory at the same moment would be handed the SAME address, each
  * convinced it was the first there. So it is written to every task
  * standing in the same space. */
-static void set_in_space(int which_brk, uint64_t value)
+static void set_in_space(int which, uint64_t value)
 {
     irqflags_t flags = irq_save();
     struct task64 *t = current;
     do {
         if (t->space == current->space) {
-            if (which_brk)
+            if (which == 1)
                 t->brk = value;
+            else if (which == 2)
+                t->exec = value;
             else
                 t->mmap = value;
         }
@@ -2193,6 +2201,8 @@ static void set_in_space(int which_brk, uint64_t value)
 
 uint64_t task64_mmap_next(void)          { return current ? current->mmap : 0; }
 void task64_set_mmap_next(uint64_t adr)  { if (current) set_in_space(0, adr); }
+uint64_t task64_exec_next(void)          { return current ? current->exec : 0; }
+void task64_set_exec_next(uint64_t adr)  { if (current) set_in_space(2, adr); }
 
 uint64_t task64_brk(void)      { return current->brk; }
 
@@ -2214,7 +2224,14 @@ void task64_set_brk(uint64_t brk)
    the process asked for and has now touched for the first time. */
 int task64_in_mmap(uint64_t addr)
 {
-    return current && addr >= USER64_MMAP_BASE && addr < current->mmap;
+    return current && ((addr >= USER64_MMAP_BASE && addr < current->mmap) ||
+                       task64_in_exec(addr));
+}
+
+/* ... and in the part of it for code: executable memory handed out */
+int task64_in_exec(uint64_t addr)
+{
+    return current && addr >= USER64_EXEC_BASE && addr < current->exec;
 }
 
 /* Does the address belong to the current task's heap? The page fault
@@ -2230,6 +2247,7 @@ void task64_inherit_brk(struct task64 *child)
     child->brk_base = current->brk_base;
     child->brk = current->brk;
     child->mmap = current->mmap;     /* the child sees the same layout */
+    child->exec = current->exec;
     child->fsbase = current->fsbase; /* and its memory, thread block included */
     /* The child inherits the right to run on any core: that is a
        property of the program, not of a single task */

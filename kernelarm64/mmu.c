@@ -282,7 +282,14 @@ void mmu_switch_on(void)
     uint64_t sctlr = read_sysreg(sctlr_el1);
     sctlr |= 1UL << 0                   /* M: the MMU */
            | 1UL << 2                   /* C: data cache */
-           | 1UL << 12;                 /* I: instruction cache */
+           | 1UL << 12                  /* I: instruction cache */
+           /* A program that writes code - a JIT - makes the instruction
+              cache see it itself, as on Linux: it reads the line sizes
+              (UCT: CTR_EL0 at EL0) and cleans and invalidates by
+              address (UCI: DC CVAU, IC IVAU at EL0). Without them its
+              first such instruction ends it. */
+           | 1UL << 15                  /* UCT */
+           | 1UL << 26;                 /* UCI */
     write_sysreg(sctlr_el1, sctlr);
     __asm__ volatile("isb" ::: "memory");
 }
@@ -300,7 +307,8 @@ void mmu_switch_on(void)
  * A program's pages are 4 KiB, in level 2 and level 3 tables made as
  * they are needed. Every one is non-global (nG), never executable at
  * EL1 (PXN), and executable at EL0 only where the program's file said
- * so; writable ones are not executable.
+ * so; writable ones are not executable - but for the memory a program
+ * asked for to write code into and run it (UMAP_CODE, a JIT's).
  */
 
 
@@ -377,7 +385,8 @@ int uspace_map(uint64_t *t, uint64_t va, uint64_t pa, int flags)
     uint64_t d = (pa & ADDR_MASK) | DESC_PAGE | ATTRIDX(ATTR_NORMAL) |
                  SH_INNER | AF | NG | PXN |
                  ((flags & UMAP_WRITE) ? AP_EL0_RW : AP_EL0_RO) |
-                 ((flags & UMAP_EXEC) && !(flags & UMAP_WRITE) ? 0 : UXN) |
+                 ((flags & UMAP_CODE) ||
+                  ((flags & UMAP_EXEC) && !(flags & UMAP_WRITE)) ? 0 : UXN) |
                  ((flags & UMAP_SHARED) ? SW_SHARED : 0);
     *pte = d;
     /* Out to where the table walk reads it - on every core: a page made

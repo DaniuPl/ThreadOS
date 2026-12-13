@@ -1217,6 +1217,42 @@ static long map_memfd(int fd, unsigned long len, int flags, long off)
 
 static long do_munmap(unsigned long addr, unsigned long len);
 
+/* Memory asked for executable (PROT_EXEC) - a JIT's, for code it
+   writes and runs. The kernel hands it out from a window of its own
+   whose pages come without the no-execute bit (T_MMAP's second
+   argument), never from the holes other memory left: a hole's pages
+   would not run. Kept here so that munmap gives such memory's pages
+   back without filing the range for data, and so that mprotect can
+   say no to making other memory executable rather than pretend. */
+#define CODE 64
+static struct { unsigned long at, len; } code[CODE];
+static int ncode;
+
+static int in_code(unsigned long at, unsigned long len)
+{
+	for (int i = 0; i < ncode; i++)
+		if (at >= code[i].at && at - code[i].at + len <= code[i].len)
+			return 1;
+	return 0;
+}
+
+static long map_code(unsigned long len)
+{
+	long at = tos(T_MMAP, len, 1, 0, 0);
+	if (at <= 0)
+		return -ENOMEM;
+	lock();
+	if (ncode < CODE) {
+		code[ncode].at = at;
+		code[ncode].len = len;
+		ncode++;
+	}
+	/* (with no room it stays executable all the same; only its
+	   munmap then files it as a hole, where its pages still run) */
+	unlock();
+	return at;
+}
+
 /* A private mapping of a file - a disk file or one of the made-up ones
    (socket.c: the system's fonts, the CA bundle) - is a copy of it:
    nothing written through a private mapping reaches the file, so the
@@ -1266,7 +1302,7 @@ static long map_copy(int fd, unsigned long len, long off)
 static long do_mmap(unsigned long addr, unsigned long len, int prot,
                     int flags, int fd, long off)
 {
-	(void)addr; (void)prot;
+	(void)addr;
 	if (!len)
 		return -EINVAL;
 	if (flags & MAP_FIXED)
@@ -1278,6 +1314,8 @@ static long do_mmap(unsigned long addr, unsigned long len, int prot,
 		return (flags & 3) == MAP_PRIVATE ? map_copy(fd, len, off)
 		                                  : -ENODEV;
 	}
+	if (prot & PROT_EXEC)
+		return map_code(len);
 	lock();
 	long r = do_mmap_locked(len);
 	unlock();
@@ -1324,6 +1362,12 @@ static long do_munmap(unsigned long addr, unsigned long len)
 	len = (len + 4095) & ~4095UL;
 	if (len) {
 		lock();
+		if (in_code(addr, len)) {
+			/* its pages go back; the addresses stay code's */
+			unlock();
+			scrub(addr, len);
+			return 0;
+		}
 		if (nshared)
 			unmap_shared(addr, addr + len);
 		hole_add(addr, len);
@@ -1898,7 +1942,19 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 		if ((c == 4 || c == 8) && b && !(a & 4095))
 			scrub(a, (b + 4095) & ~4095UL);
 		return 0;
-	case SYS_mprotect:
+	case SYS_mprotect: {
+		/* Pages are readable and writable as they are, and the ones
+		   asked for executable are executable as well: only making
+		   other memory executable cannot be done, and saying so lets
+		   a program fall back instead of dying on its first jump */
+		if (!(c & PROT_EXEC))
+			return 0;
+		unsigned long at = a & ~4095UL, len = ((a & 4095) + b + 4095) & ~4095UL;
+		lock();
+		int ok = in_code(at, len);
+		unlock();
+		return ok ? 0 : -EACCES;
+	}
 	case SYS_membarrier: return 0;
 
 	case SYS_clock_gettime: return do_clock_gettime(a, (struct timespec *)b);

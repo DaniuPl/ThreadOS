@@ -139,6 +139,7 @@ static struct uproc *new_proc(void)
         p->fds = fds;
         p->lock = (struct spinlock)SPINLOCK_FREE;
         p->mmap_next = MMAP_BASE;
+        p->exec_next = EXEC_BASE;
     }
     spin_unlock_irq(&lock, f);
     if (!p)
@@ -447,6 +448,7 @@ static int lazy(const struct uproc *p, uint64_t va)
 {
     return (va >= p->brk_start && va < p->brk) ||
            (va >= MMAP_BASE && va < p->mmap_next) ||
+           (va >= EXEC_BASE && va < p->exec_next) ||
            (va >= USER_TOP - USER_STACK && va < USER_TOP);
 }
 
@@ -462,7 +464,8 @@ static int page_in_locked(struct uproc *p, uint64_t va)
     if (!pa)
         return 0;
     memset((void *)(uintptr_t)pa, 0, 4096);
-    if (uspace_map(p->table, va, pa, UMAP_WRITE) < 0) {
+    int code = va >= EXEC_BASE && va < p->exec_next;
+    if (uspace_map(p->table, va, pa, UMAP_WRITE | (code ? UMAP_CODE : 0)) < 0) {
         pmm_free_frame(pa);
         return 0;
     }
@@ -557,25 +560,29 @@ static int64_t sys_sbrk(struct uproc *p, int64_t delta)
     return r;
 }
 
-/* An address range of its own, as on the PC: 0 when there is none */
-static uint64_t sys_mmap(struct uproc *p, uint64_t size)
+/* An address range of its own, as on the PC: 0 when there is none.
+   'code': for code the program writes and runs (a JIT's), from the
+   window whose pages are made executable (EXEC_BASE). */
+static uint64_t sys_mmap(struct uproc *p, uint64_t size, int code)
 {
+    uint64_t *next = code ? &p->exec_next : &p->mmap_next;
+    uint64_t top = code ? MMAP_TOP : EXEC_BASE;
     if (!size || size > MMAP_TOP - MMAP_BASE)
         return 0;
     size = (size + 0xFFF) & ~0xFFFUL;
     irqflags_t f = spin_lock_irq(&p->lock);
-    uint64_t base = p->mmap_next;
-    if (size > MMAP_TOP - base)
+    uint64_t base = *next;
+    if (size > top - base)
         base = 0;
     else
-        p->mmap_next = base + size;
+        *next = base + size;
     spin_unlock_irq(&p->lock, f);
     return base;
 }
 
 uint64_t ipc_map_area(uint64_t len)
 {
-    return sys_mmap(self(), len);
+    return sys_mmap(self(), len, 0);
 }
 
 /* A page of shared memory (kernel/ipc.c holds the frame for it) */
@@ -1137,6 +1144,7 @@ static int64_t sys_fork(struct uproc *p, struct trap_frame *f)
     c->brk_start = p->brk_start;
     c->brk = p->brk;
     c->mmap_next = p->mmap_next;
+    c->exec_next = p->exec_next;
     c->sig_handler = p->sig_handler;
     c->sig_restorer = p->sig_restorer;
     for (int i = 0; i < FD_MAX; i++) {
@@ -1228,6 +1236,7 @@ static int64_t sys_exec(struct uproc *p, uint64_t uname, uint64_t len,
     p->table = im.table;
     p->brk_start = p->brk = im.brk_start;
     p->mmap_next = MMAP_BASE;
+    p->exec_next = EXEC_BASE;
     p->sig_handler = p->sig_restorer = 0;   /* the old program's code */
     set_name(p, name);
     me->ttbr0 = (uint64_t)(uintptr_t)im.table;
@@ -2563,7 +2572,8 @@ void proc_syscall(struct trap_frame *f)
         r = sys_sbrk(p, (int64_t)x[0]);
         break;
     case SYS64_MMAP:
-        r = (int64_t)sys_mmap(p, x[0]);
+        /* x1 = 1: memory to run code from (a JIT's), in its window */
+        r = (int64_t)sys_mmap(p, x[0], x[1] == 1);
         break;
     case SYS64_DISCARD:
         r = sys_discard(p, x[0], x[1]);

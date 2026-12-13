@@ -24,12 +24,18 @@
 #define USER_STACK  (8UL << 20)            /* its size, at USER_TOP */
 #define MMAP_BASE   (272UL << 30)
 #define MMAP_TOP    (USER_TOP - (1UL << 30))
+/* The top 8 GiB of the mappings are for code a program writes itself -
+   a JIT's: SYS64_MMAP with 1 for its second argument hands addresses
+   out from here, and the pages made here are writable and executable
+   both. Everything else a program writes stays never run. */
+#define EXEC_BASE   (MMAP_TOP - (8UL << 30))
 #define BRK_MAX     (1UL << 30)            /* the most the heap grows */
 
 #define UMAP_WRITE  1
 #define UMAP_EXEC   2
 #define UMAP_SHARED 4                /* shared memory: fork shares it */
 #define UMAP_COW    8                /* shared after fork until written */
+#define UMAP_CODE   16               /* written and run both: a JIT's */
 
 /* mmu.c */
 uint64_t mmu_kernel_ttbr0(void);
@@ -67,6 +73,7 @@ struct uproc {
     int argc;
     uint64_t brk_start, brk;     /* its heap (SYS64_SBRK) */
     uint64_t mmap_next;          /* the next address SYS64_MMAP gives */
+    uint64_t exec_next;          /* ... and gives for code (EXEC_BASE) */
     /* Its table's entries, its threads and its files change under this
        lock: two threads touching new pages on two cores at once must
        not both make the table the pages hang from */

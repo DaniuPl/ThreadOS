@@ -54,6 +54,15 @@
 #define USER64_MMAP_BASE   0x0000008000000000ULL
 #define USER64_MMAP_MAX    (USER64_MMAP_BASE + (64ULL << 30))
 
+/* Its top 8 GiB are for code a program writes itself - a JIT's: memory
+   asked for executable (mmap with PROT_EXEC) comes from here, and only
+   here do fresh pages come without the no-execute bit. Being a place
+   and not a property of each mapping, the page fault handler tells by
+   the address alone, and fork, swap and the end of the process see the
+   mapping area they always did. Everything else stays below it. */
+#define USER64_EXEC_BASE   (USER64_MMAP_BASE + (56ULL << 30))
+#define USER64_DATA_MAX    USER64_EXEC_BASE
+
 /* The shared library lies just below the mapping area, at a fixed
    address - the same in every process, because only then can its code
    really be a single copy. The heap and the program's segments end at

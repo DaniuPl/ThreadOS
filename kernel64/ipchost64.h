@@ -53,6 +53,6 @@ static inline int ipc_map_page(uint64_t va, uint32_t frame)
 static inline uint64_t ipc_unmap_page(uint64_t va) { return paging64_unmap(va); }
 
 #define IPC_MAP_BASE USER64_MMAP_BASE
-#define IPC_MAP_MAX  USER64_MMAP_MAX
+#define IPC_MAP_MAX  USER64_DATA_MAX
 
 #endif

@@ -23,6 +23,12 @@ Both are checked from outside:
   the crash came through, nearest first: their addresses the program
   prints, their sizes the object file's symbol table gives (nm)
 
+  jitmem writes machine code into memory it asked for executable and
+  runs it - as a JIT does (JavaScriptCore's): over again, after its
+  page was thrown away, a gigabyte of it, a thread's, after fork - and
+  memory not asked for so (a mapping, the heap, the stack) does not
+  run; built on this machine too, it prints the same there
+
   js runs scripts whose output Node.js computes on this machine, and
   has to print exactly the same: number formatting, Unicode strings,
   regular expressions, JSON, sorting, classes, closures, generators,
@@ -43,7 +49,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, make_iso64, no64, Ext2Image, check_abortwhere
+from ptest import check, summary, make_iso64, no64, Ext2Image, \
+    check_abortwhere, host_jitmem, check_jitmem
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROMPT = "thread64>"
@@ -114,6 +121,13 @@ def crashes(q):
         "nm", "PC", "signal 9")
     check(f"and the program that watched them ends with 0 (got {code})",
           code == 0)
+
+
+def jit_memory(q, work):
+    """Code a program writes and runs, against glibc's build"""
+    want = host_jitmem(work)
+    got, code = run(q, "run jitmem", timeout=90)
+    check_jitmem("PC", got, code, want)
 
 
 def libc(q, work):
@@ -313,6 +327,7 @@ def main():
             q.wait_serial("] Disk ", timeout=30)
             libc(q, work)
             crashes(q)
+            jit_memory(q, work)
             q.wait_serial("[net] DHCP", timeout=40)
             javascript(q, http_port)
             console(q)

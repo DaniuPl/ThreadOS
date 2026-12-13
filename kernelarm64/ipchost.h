@@ -73,7 +73,7 @@ int ipc_map_page(uint64_t va, uint32_t frame);
 uint64_t ipc_unmap_page(uint64_t va);
 
 #define IPC_MAP_BASE MMAP_BASE
-#define IPC_MAP_MAX  MMAP_TOP
+#define IPC_MAP_MAX  EXEC_BASE
 
 /* RAM is where it is: the kernel's tables map it one to one */
 static inline void *phys_ptr(uint64_t frame)

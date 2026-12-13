@@ -523,10 +523,30 @@ uint64_t proc64_mmap(uint64_t size)
 
     uint64_t base = task64_mmap_next();
     uint64_t end = base + pages * PAGE_SIZE;
-    if (!base || end > USER64_MMAP_MAX || end < base)
+    if (!base || end > USER64_DATA_MAX || end < base)
         return 0;
 
     task64_set_mmap_next(end);
+    return base;
+}
+
+/* The same, for code the program is to write and run (a JIT): from the
+   window at the top of the mapping area, whose pages come executable
+   (kernel64/elf64.h). Writable too - the engines that ask write their
+   code where it runs - so this is the one place where a program's
+   memory is both. */
+uint64_t proc64_mmap_exec(uint64_t size)
+{
+    if (!size)
+        return 0;
+    uint64_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+
+    uint64_t base = task64_exec_next();
+    uint64_t end = base + pages * PAGE_SIZE;
+    if (!base || end > USER64_MMAP_MAX || end < base)
+        return 0;
+
+    task64_set_exec_next(end);
     return base;
 }
 
@@ -655,7 +675,7 @@ uint64_t proc64_shm(int key, uint64_t size)
 
     uint64_t base = task64_mmap_next();
     uint64_t end = base + pages * PAGE_SIZE;
-    if (!base || end > USER64_MMAP_MAX || end < base)
+    if (!base || end > USER64_DATA_MAX || end < base)
         return 0;
     /* Reserved before anything that can sleep, as proc64_mmap does:
        shm_get may evict, and so may paging64_map for a page table, and
@@ -741,7 +761,7 @@ uint64_t proc64_mmap_file(const char *name, uint64_t *size_out,
 
     uint64_t base = task64_mmap_next();
     uint64_t end = base + pages * PAGE_SIZE;
-    if (!base || end > USER64_MMAP_MAX || end < base)
+    if (!base || end > USER64_DATA_MAX || end < base)
         return 0;
     /* Set aside before the blocks are asked for, as proc64_shm does:
        each question waits for the file system's lock, the big one let

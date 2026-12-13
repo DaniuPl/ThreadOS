@@ -1549,7 +1549,8 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(uint32_t)smp_core();
         return;
     case SYS64_MMAP:
-        r->rax = proc64_mmap(a1);
+        /* a2 = 1: memory to run code from (a JIT's), in its window */
+        r->rax = a2 == 1 ? proc64_mmap_exec(a1) : proc64_mmap(a1);
         return;
     case SYS64_IPC: {
         long n = ipc64_call(a1, a2, a3, a4);

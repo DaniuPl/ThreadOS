@@ -80,6 +80,7 @@ int proc64_spawn_anycore(const char *name, const struct args64 *args,
    addresses are reserved, the pages appear on the first touch.
    Returns the address or 0. */
 uint64_t proc64_mmap(uint64_t size);
+uint64_t proc64_mmap_exec(uint64_t size);
 
 /* A thread of the current process: the same address space, its own
    stack. Returns its task number or -1. */

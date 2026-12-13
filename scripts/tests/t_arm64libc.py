@@ -48,6 +48,13 @@ the machine's own and are read on their own terms):
   the program's functions the crash came through, nearest first, by
   their addresses and their sizes in the object file (nm)
 
+  jitmem, on one core and on four: machine code written into memory
+  asked for executable runs - the instruction cache told by the program
+  itself, as a JIT tells it (cache maintenance at EL0) - over again,
+  after its page was thrown away, a gigabyte of it, a thread's, after
+  fork; memory not asked for so (a mapping, the heap, the stack) does
+  not run. Its glibc build prints the same
+
   ipctest, on one core and on four: the PC's test of processes talking
   (kernel/ipc.c, which the ARM64 kernel now builds too) - socket pairs,
   stream and seqpacket, descriptors sent with SCM_RIGHTS to a forked
@@ -72,7 +79,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
 from ptest import check, summary, ARM64_INITRD, ARM64_READY, _kernel_define, \
-    check_abortwhere
+    check_abortwhere, host_jitmem, check_jitmem
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -321,6 +328,16 @@ def main():
             "exit %d" % _kernel_define("kernelarm64/proc.h", "PROC_KILLED"))
         check(f"and the program that watched them ends with 0, every page "
               f"free again ({pages})", code == 0 and back and ready)
+
+        # --- code the program writes and runs
+        want = host_jitmem(run_dir)
+        for cores in (1, 4):
+            got, code, pages, back, ready = arm_run("jitmem", [], cores)
+            got = [l for l in got if not l.startswith(
+                   ("[proc] ", "[notify] ", "[crash] "))]
+            check_jitmem(f"ARM64, {cores} core(s)", got, code, want)
+            check(f"{cores} core(s): every page jitmem had is free again "
+                  f"({pages})", back and ready)
 
         # --- exit() in a thread
         want, want_code = host_run(pthreadtest, ["endall"], run_dir)
