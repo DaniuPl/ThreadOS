@@ -4498,3 +4498,96 @@ def arm64_image_end():
         if p_type == 1:                      # PT_LOAD
             end = max(end, p_paddr + p_memsz)
     return end
+
+
+# The C library's line on a crash (libc/overlay/src/threados/crash.c):
+# "[crash] name (pid P, thread T): SIGNAL at PC (sp SP[, lr LR]); called
+# from A B ..." - the return addresses it found, nearest first
+CRASH_LINE = re.compile(
+    r"^\[crash\] (\S+) \(pid (\d+), thread (\d+)\): (\S+) at (0x[0-9a-f]+) "
+    r"\(sp 0x[0-9a-f]+(?:, lr 0x[0-9a-f]+)?\); called from((?: 0x[0-9a-f]+)*)$",
+    re.M)
+
+
+def crash_reports(text):
+    """The crash lines in 'text', by pid: (program, signal, pc, [return
+    addresses])"""
+    return {int(m.group(2)): (m.group(1), m.group(4), int(m.group(5), 16),
+                              [int(a, 16) for a in m.group(6).split()])
+            for m in CRASH_LINE.finditer(text)}
+
+
+def object_sizes(obj, nm="nm"):
+    """The sizes of the functions in an object file, as the toolchain's
+    nm reads its symbol table"""
+    p = subprocess.run([nm, "-S", obj], capture_output=True, text=True)
+    sizes = {}
+    for line in p.stdout.splitlines():
+        f = line.split()
+        if len(f) == 4 and f[2] in "tT":
+            sizes[f[3]] = int(f[1], 16)
+    return sizes
+
+
+def check_abortwhere(text, obj, nm, where, fault_end):
+    """abortwhere (libc/tests/abortwhere.c) crashed three ways: each crash
+    left a line, and the line names the program's own functions, in the
+    order the calls were made, nearest first - each found by its start,
+    which the program printed, and its length in the object file, which
+    the toolchain reads. fault_end is what wait() says of a program its
+    kernel ended after a fault - the kernels differ there, and the line
+    is not to change it"""
+    m = re.search(r"^abortwhere: outer (0x[0-9a-f]+), middle (0x[0-9a-f]+), "
+                  r"deepest (0x[0-9a-f]+)$", text, re.M)
+    sizes = object_sizes(obj, nm)
+    funcs = {}
+    if m:
+        for i, name in enumerate(("outer", "middle", "deepest")):
+            if sizes.get(name):
+                start = int(m.group(i + 1), 16)
+                funcs[name] = (start, start + sizes[name])
+    check(f"{where}: abortwhere says where its functions start, and its "
+          f"object how long they are ({ {n: (hex(s), hex(e)) for n, (s, e) in funcs.items()} })",
+          len(funcs) == 3)
+    if len(funcs) < 3:
+        return
+    reports = crash_reports(text)
+
+    def returns_into(addresses, names):
+        """Whether the addresses hold, in this order, one just after a
+        call in each function named: a return address is the end of its
+        call, so it lies after the function's first byte and at most at
+        its end"""
+        i = 0
+        for a in addresses:
+            if i < len(names) and funcs[names[i]][0] < a <= funcs[names[i]][1]:
+                i += 1
+        return i == len(names)
+
+    # abort() with no handler is the kernel's kill on both, which wait()
+    # says as SIGKILL; with one, musl's abort() ends the program itself
+    for way, signal, code in (("abort", "SIGABRT", "signal 9"),
+                              ("abort with a handler", "SIGABRT", "exit 134"),
+                              ("fault with a handler", "SIGSEGV", fault_end)):
+        pid = re.search(r"^abortwhere: %s, pid (\d+)$" % way, text, re.M)
+        ended = re.search(r"^abortwhere: %s ended: (\w+ -?\d+)$" % way,
+                          text, re.M)
+        got = reports.get(int(pid.group(1))) if pid else None
+        check(f"{where}: {way}: the library says the program died of "
+              f"{signal} ({got and got[:2]})",
+              got is not None and got[0] == "abortwhere" and got[1] == signal)
+        if got is None:
+            continue
+        name, sig, pc, addresses = got
+        if signal == "SIGSEGV":
+            ok = funcs["deepest"][0] <= pc < funcs["deepest"][1] and \
+                returns_into(addresses, ["middle", "outer"])
+            what = "the fault in deepest, called from middle, from outer"
+        else:
+            ok = returns_into(addresses, ["deepest", "middle", "outer"])
+            what = "abort() called from deepest, from middle, from outer"
+        check(f"{where}: {way}: and where: {what} (at {hex(pc)}, called "
+              f"from {[hex(a) for a in addresses[:8]]})", ok)
+        check(f"{where}: {way}: the child still ends as it did "
+              f"(got {ended and ended.group(1)}; before: {code})",
+              ended is not None and ended.group(1) == code)

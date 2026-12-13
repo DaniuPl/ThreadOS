@@ -14159,3 +14159,56 @@ works and is checked by `make test`.
       arm64media, arm64sound, arm64nowplay, arm64user, webkit,
       weftstate, desktop64 and k64core pass; both kernels and both
       Wefts build without warnings.
+- [x] **A program that crashes says where: return addresses from its
+      stack**
+      (libc/overlay/src/threados/crash.c, syscall.c, tos.h,
+      libc/libc64.ld, libc/libcarm64.ld, libc/tests/abortwhere.c,
+      Makefile, scripts/ptest.py, scripts/tests/t_libc.py,
+      scripts/tests/t_arm64libc.py)
+      YouTube's watch page ended Weft's web process with code 134 and
+      nothing else: an abort(), which is what WebKit's RELEASE_ASSERT
+      and CRASH() come to in a build for users, in a program of a
+      hundred megabytes. Neither kernel says anything when a program
+      ends itself with SIGABRT, and the PC's word on a fault names one
+      instruction, not what led there. There are no unwind tables to
+      walk (the linker scripts throw .eh_frame away) and the code keeps
+      no frame pointers, but the stack holds the return address of
+      every call still open. So the C library, on both machines, now
+      reads the stack from where the program stopped up to the top of
+      the thread's stack (the main thread's from tos.h, which syscall.c
+      had to itself before; at most 128 KiB) and takes every word that
+      points into the program's code just after a call - E8 with a
+      target in the code, or FF /2 of the right length, on the PC; BL
+      with a target in the code, or BLR, on ARM64 - for a return
+      address. The code's ends are two hidden symbols the linker
+      scripts now give. The line, once per program, goes to stderr:
+      "[crash] wpewebproc (pid 12, thread 14): SIGABRT at 0x... (sp
+      0x..., lr 0x...); called from 0x... 0x...", nearest first, to be
+      read with addr2line against the unstripped program. A word left
+      behind by a call that has returned can pass the same test, so it
+      is a list to read, not a proven chain. It is said where a crash
+      ends a program: in the library's signal handler when the action
+      is the default one (SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP,
+      SIGFPE, SIGSYS), and - for a program that set no handler, which
+      the kernel ends itself - when the program sends itself SIGABRT.
+      On ARM64 x30 comes first when it is just after a call, as a
+      function that calls nothing never stores it.
+      abortwhere (both machines' initrds) crashes three ways in
+      children, through outer, middle and deepest of its own: abort()
+      with no handler, abort() with one, a write through a null
+      pointer with one. It prints where the three functions start; the
+      tests take their lengths from the object file with nm (the
+      program is stripped) and find, in each child's line, an address
+      inside deepest, then middle, then outer - for the fault, the
+      address it stopped at inside deepest and then middle and outer -
+      and check the child still ends as it did before: killed, exit
+      134, and after the fault the PC's kill or ARM64's code 139
+      (PROC_KILLED, read from kernelarm64/proc.h). deepest asks GCC
+      not to split it (optimize("no-reorder-blocks-and-partition")), or
+      its abort() goes to deepest.cold, outside the function's length
+      in the object. sigtest's child on ARM64 now leaves one [crash]
+      line, which t_arm64libc checks and takes out of the comparison
+      with glibc's output. The checks
+      fail on the same logs with the crash lines taken out (each way's
+      first check) or with each list of addresses reversed (each way's
+      second). libc, signals and arm64libc pass.

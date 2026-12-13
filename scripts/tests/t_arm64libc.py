@@ -41,7 +41,12 @@ the machine's own and are read on their own terms):
   its stack: the thread stands still and its frame has its stack; and
   faults as signals - SIGSEGV with its address and si_code, SIGILL,
   left by siglongjmp, as OpenSSL probes the processor - while a fault
-  with no handler of its own is still the kernel's to end and report
+  with no handler of its own is still the kernel's to end and report,
+  and the C library says where it was first
+  abortwhere: abort() with no handler and with one, and a fault - the
+  line the C library leaves (libc/overlay/src/threados/crash.c) names
+  the program's functions the crash came through, nearest first, by
+  their addresses and their sizes in the object file (nm)
 
   ipctest, on one core and on four: the PC's test of processes talking
   (kernel/ipc.c, which the ARM64 kernel now builds too) - socket pairs,
@@ -66,7 +71,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, ARM64_INITRD, ARM64_READY, _kernel_define
+from ptest import check, summary, ARM64_INITRD, ARM64_READY, _kernel_define, \
+    check_abortwhere
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -270,14 +276,21 @@ def main():
                 said, code, pages, back, ready = arm_run("sigtest", [],
                                                          cores)
                 # The kernel's own word on the child that faulted with
-                # no handler of its own, which glibc's side has not
+                # no handler of its own, and the C library's, which
+                # glibc's side has not
                 kernel = [l for l in said if l.startswith("[proc] ")]
                 notes = [l for l in said if l.startswith("[notify] ")]
-                got = [l for l in said
-                       if not l.startswith(("[proc] ", "[notify] "))]
+                crash = [l for l in said if l.startswith("[crash] ")]
+                got = [l for l in said if not l.startswith(
+                       ("[proc] ", "[notify] ", "[crash] "))]
                 ok, where = same(want, got)
                 check(f"{cores} core(s): sigtest prints exactly what "
                       f"glibc's build prints ({where})", ok)
+                check(f"{cores} core(s): the C library said where the "
+                      f"child's fault was before the kernel ended it "
+                      f"({crash})", len(crash) == 1 and
+                      re.match(r"\[crash\] sigtest \(pid \d+, thread \d+\): "
+                               r"SIGSEGV at 0x", crash[0]) is not None)
                 check(f"{cores} core(s): the child's fault with no handler "
                       f"went back to the kernel, which ended it saying "
                       f"where ({kernel})",
@@ -297,6 +310,17 @@ def main():
                 check(f"{cores} core(s): and ends with 0, every page free "
                       f"again ({pages})",
                       code == want_code == 0 and back and ready)
+
+        # --- where a crash was
+        said, code, pages, back, ready = arm_run("abortwhere", [], 1)
+        nm = "aarch64-linux-gnu-nm" if shutil.which("aarch64-linux-gnu-nm") \
+            else "nm"
+        check_abortwhere("\n".join(said), os.path.join(
+            os.path.dirname(ARM64_INITRD), "arm64", "libc", "abortwhere.o"),
+            nm, "ARM64",
+            "exit %d" % _kernel_define("kernelarm64/proc.h", "PROC_KILLED"))
+        check(f"and the program that watched them ends with 0, every page "
+              f"free again ({pages})", code == 0 and back and ready)
 
         # --- exit() in a thread
         want, want_code = host_run(pthreadtest, ["endall"], run_dir)

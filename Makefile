@@ -689,6 +689,14 @@ $(BUILD)/user64/sigtest.elf: libc/tests/sigtest.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/sigtest.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/sigtest.o) -o $@
 
+# Crashes three ways, for the line the C library leaves on stderr
+# (libc/overlay/src/threados/crash.c); the test reads where its
+# functions are from the object, which keeps its symbols
+$(BUILD)/user64/abortwhere.elf: libc/tests/abortwhere.c $(LIBC64) libc/libc64.ld \
+                                | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/abortwhere.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/abortwhere.o) -o $@
+
 $(BUILD)/user64/nettest.elf: libc/tests/nettest.c $(LIBC64) libc/libc64.ld \
                              | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/nettest.o
@@ -932,6 +940,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/fssync.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
+               $(BUILD)/user64/abortwhere.elf \
                $(BUILD)/user64/pulook.elf $(BUILD)/user64/pudemo.elf \
                $(BUILD)/user64/shuttledemo.elf \
                $(BUILD)/user64/bigram.elf \
@@ -2410,6 +2419,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    bigmap=$(BUILD)/user64/bigmap.elf \
 	    ipctest=$(BUILD)/user64/ipctest.elf \
 	    sigtest=$(BUILD)/user64/sigtest.elf \
+	    abortwhere=$(BUILD)/user64/abortwhere.elf \
 	    bigram=$(BUILD)/user64/bigram.elf \
 	    glibtest=$(BUILD)/user64/glibtest.elf \
 	    imgtest=$(BUILD)/user64/imgtest.elf \
@@ -2777,7 +2787,7 @@ libcarm64: $(LIBCARM)
 # kernel's program address. The test programs of libc/tests are the
 # PC's, unchanged - the point of them is that they print the same.
 MUSLARM_PROGS := libctest pthreadtest forkrace ipctest nettest wintest randtest \
-                 sigtest notetest sndtest pulook pudemo ownmap
+                 sigtest notetest sndtest pulook pudemo ownmap abortwhere
 MUSLARM_ELFS  := $(patsubst %,$(BUILD)/arm64/libc/%.elf,$(MUSLARM_PROGS))
 LIBCARM_CFLAGS := -std=gnu11 -O2 -march=armv8-a -mno-outline-atomics \
                   -fno-stack-protector -fno-pic \

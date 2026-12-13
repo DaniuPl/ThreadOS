@@ -17,6 +17,12 @@ Both are checked from outside:
   the heap, files (truncating, appending, seeking from the end,
   renaming), errno and its messages, fork and an exit code
 
+  abortwhere crashes three ways - abort() with no handler and with
+  one, and a fault - and the line the C library leaves on each
+  (libc/overlay/src/threados/crash.c) names the program's functions
+  the crash came through, nearest first: their addresses the program
+  prints, their sizes the object file's symbol table gives (nm)
+
   js runs scripts whose output Node.js computes on this machine, and
   has to print exactly the same: number formatting, Unicode strings,
   regular expressions, JSON, sorting, classes, closures, generators,
@@ -37,7 +43,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, make_iso64, no64, Ext2Image
+from ptest import check, summary, make_iso64, no64, Ext2Image, check_abortwhere
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROMPT = "thread64>"
@@ -98,6 +104,16 @@ def run(q, command, timeout=60):
     if os.environ.get("LIBC_DEBUG"):
         print("\n".join(body))
     return body, int(m.group(1)) if m else None
+
+
+def crashes(q):
+    """Where a crash ended a program, in the C library's own words"""
+    got, code = run(q, "run abortwhere", timeout=90)
+    check_abortwhere("\n".join(got), os.path.join(
+        os.path.dirname(os.path.abspath(KERNEL)), "libc64", "abortwhere.o"),
+        "nm", "PC", "signal 9")
+    check(f"and the program that watched them ends with 0 (got {code})",
+          code == 0)
 
 
 def libc(q, work):
@@ -296,6 +312,7 @@ def main():
             q.wait_acpica()
             q.wait_serial("] Disk ", timeout=30)
             libc(q, work)
+            crashes(q)
             q.wait_serial("[net] DHCP", timeout=40)
             javascript(q, http_port)
             console(q)

@@ -77,6 +77,12 @@ long __tos_stat_virtual(const char *path, struct kstat *st);
 __attribute__((__visibility__("hidden")))
 long __tos_unix(long n, long fd, long b, long c, long d, long e, long f);
 
+/* src/threados/crash.c: where a crash ended the program, said on stderr */
+__attribute__((__visibility__("hidden")))
+void __tos_crash_report(int sig, void *uc);
+__attribute__((__visibility__("hidden")))
+void __tos_crash_kill(long target, int thread);
+
 
 /* --- The ThreadOS side (kernel64/syscall64.h) --------------------- */
 
@@ -170,16 +176,6 @@ long __tos_unix(long n, long fd, long b, long c, long d, long e, long f);
 #define K_NULL   6                   /* /dev/null */
 
 #define T_FDS    256                 /* FD_MAX in kernel64/task64.c */
-/* Where the main thread's stack ends, and how far down it may grow:
-   USER64_STACK_TOP and _MAX (kernel64/elf64.h), USER_TOP and
-   USER_STACK on ARM64 (kernelarm64/proc.h) */
-#if defined(__aarch64__)
-#define T_STACK_TOP  (512UL << 30)
-#define T_STACK_ROOM (8UL << 20)
-#else
-#define T_STACK_TOP  0x60000000UL
-#define T_STACK_ROOM (4UL << 20)
-#endif
 #define T_HZ     100                 /* the timer, kernel64/kmain64.c */
 #define T_CHUNK  4096                /* the most one read or write moves */
 #define AT_EMPTY  0x1000             /* AT_EMPTY_PATH, a GNU name */
@@ -1544,6 +1540,10 @@ static void on_signal(int sig, siginfo_t *info, void *uc)
 		if (sig == SIGCHLD || sig == SIGWINCH || sig == SIGURG ||
 		    sig == SIGCONT)
 			return;
+		if (uc && (sig == SIGABRT || sig == SIGSEGV || sig == SIGBUS ||
+		           sig == SIGILL || sig == SIGTRAP || sig == SIGFPE ||
+		           sig == SIGSYS))
+			__tos_crash_report(sig, uc);
 		/* A fault of the program's own (si_code above 0): no handler
 		   for the kernel any more, and back to the instruction, which
 		   faults again - and the kernel ends the program saying where,
@@ -1968,11 +1968,17 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_wait4:      return do_wait4(a, (int *)b, c);
 	case SYS_kill:
 	case SYS_tkill: {
+		/* abort() in a program with no handler of its own: the kernel
+		   ends it without a word, so where it was is said here */
+		if (b == SIGABRT && !handler_installed)
+			__tos_crash_kill(a, n == SYS_tkill);
 		/* (the third argument: a thread's number, not a program's) */
 		long r = tos(T_KILL, a, b, n == SYS_tkill, 0);
 		return r == -2 ? -EPERM : r < 0 ? -ESRCH : 0;
 	}
 	case SYS_tgkill: {
+		if (c == SIGABRT && !handler_installed)
+			__tos_crash_kill(b, 1);
 		long r = tos(T_KILL, b, c, 1, 0);
 		return r == -2 ? -EPERM : r < 0 ? -ESRCH : 0;
 	}

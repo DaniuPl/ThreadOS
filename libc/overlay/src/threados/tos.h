@@ -31,4 +31,15 @@ static inline long tos(long n, long a1, long a2, long a3, long a4)
 #endif
 }
 
+/* Where the main thread's stack ends, and how far down it may grow:
+   USER64_STACK_TOP and _MAX (kernel64/elf64.h), USER_TOP and
+   USER_STACK on ARM64 (kernelarm64/proc.h) */
+#if defined(__aarch64__)
+#define T_STACK_TOP  (512UL << 30)
+#define T_STACK_ROOM (8UL << 20)
+#else
+#define T_STACK_TOP  0x60000000UL
+#define T_STACK_ROOM (4UL << 20)
+#endif
+
 #endif

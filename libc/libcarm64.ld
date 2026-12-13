@@ -62,3 +62,9 @@ PROVIDE_HIDDEN(__tls_filesz = SIZEOF(.tdata));
 PROVIDE_HIDDEN(__tls_memsz  = SIZEOF(.tbss) == 0 ? SIZEOF(.tdata)
                               : ADDR(.tbss) + SIZEOF(.tbss) - ADDR(.tdata));
 PROVIDE_HIDDEN(__tls_align  = MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)));
+
+/* The program's code, from .text to the end of .fini: what a crash
+   report (libc/overlay/src/threados/crash.c) takes a return address
+   from */
+HIDDEN(__tos_text_start = ADDR(.text));
+HIDDEN(__tos_text_end   = ADDR(.fini) + SIZEOF(.fini));
