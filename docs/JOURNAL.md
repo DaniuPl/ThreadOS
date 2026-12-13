@@ -14531,3 +14531,9 @@ works and is checked by `make test`.
       move at the end. On the kernel from before the stream stopped
       within half a minute (4287 frames twice, 99 dropped, 99 lost, one
       colour in the preview); now 21 514 frames, none lost.
+- [x] **A third disc by hand: releases go past alpha.90**
+      (.github/workflows/release.yml)
+      The camera's fix went to the laptop on a disc built by hand as
+      alpha.90, the number the next release run would have had; the
+      release's number is now the run number plus three, so run 88 is
+      alpha.91 and still above every disc that is installed.

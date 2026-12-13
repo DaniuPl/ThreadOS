@@ -3,7 +3,7 @@
 # a whole build of the system, its disc and stick image, on GitHub's
 # machines, and most pushes are not something to hand to installed
 # systems. The run number still only grows, so updates stay in order
-# (the release's number is that plus two - see 'Number' below).
+# (the release's number is that plus three - see 'Number' below).
 #
 # Releases remain 0.x pre-releases until ThreadOS is ready for daily use.
 # The SemVer label is shown in Settings; the monotonically increasing run
@@ -53,13 +53,13 @@ jobs:
           python3 -m pip install --user meson
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      # The release's number is the run number plus two: alpha.88 and
-      # alpha.89 were discs built by hand between runs 87 and 88 and are
+      # The release's number is the run number plus three: alpha.88 to
+      # alpha.90 were discs built by hand after run 87 and are
       # installed, and a system takes only a number above its own, so
-      # runs 88 and 89 would have reached nobody on them. Every later
-      # number moves up by the same two and the order stays.
+      # runs 88 to 90 would have reached nobody on them. Every later
+      # number moves up by the same three and the order stays.
       - name: Number
-        run: echo "CODE=$(( ${{ github.run_number }} + 2 ))" >> "$GITHUB_ENV"
+        run: echo "CODE=$(( ${{ github.run_number }} + 3 ))" >> "$GITHUB_ENV"
 
       - name: Build 0.1.0-alpha.${{ env.CODE }}
         run: |
