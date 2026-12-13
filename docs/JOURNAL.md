@@ -13750,3 +13750,50 @@ works and is checked by `make test`.
       over the thread's page and its write was lost; with it 4 of 12
       found the page there first, left it and its write alone, and
       mapped at the next address.
+- [x] **exec ends the program's other threads first**
+      (kernel64/task64.c, kernel64/task64.h, kernel64/proc64.c,
+      libc/tests/execthr.c, user64/execsys64.c,
+      scripts/tests/t_execthread.py)
+      exec moved the thread that called it onto a new address space
+      and freed the old one while the program's other threads still
+      stood in it: they ran on in freed page tables, on frames the
+      kernel was already handing out again, and when the program ended
+      each of them freed the old space a second time. A thread other
+      than the first one calling exec was worse still: its new image
+      ran as a C library's thread, whose end nobody waits for, and the
+      parent learned the program's end from the first thread when the
+      new image stopped it. As on Linux, the program is now the thread
+      that execs and nothing else: before the old space goes,
+      task64_exec_alone tells the other threads to end the way exit()
+      does, wakes the ones asleep (a thread parked in a read nobody
+      answers would otherwise hold the exec for good), and waits until
+      none of them stands in the space. Their end carries a mark of its
+      own: it stays out of the log and the exit records, since the
+      program has not ended, and the children they forked pass to the
+      thread that execs, so the new image can wait for them as a Linux
+      program can. A thread that is not the first takes the first's
+      number, parent and place, exchanged while both are alive, so the
+      number the parent waits for always names the program. When
+      another thread's exit() or exec comes first, the exec gives up
+      its new space and the thread ends as told.
+      execthr has the old image's other thread write a byte into a pipe
+      every millisecond; the new image inherits the pipe and counts
+      what arrives once it has started. It is built against glibc on
+      the host too, and t_execthread holds the two outputs to each
+      other line for line in four ways: main calls exec; a second
+      thread calls it; two threads call it at once (four times on four
+      cores); and a thread forks a child, then waits in a read nobody
+      answers while main calls exec, and the new image must collect the
+      child's code. execsys64 does the same with ThreadOS's own thread
+      call, whose threads are waited for like children: the new image's
+      wait must find none, and only the program's end is reported.
+      Everything runs on four cores and on one. Before the change 25
+      checks fail: the old thread wrote 29 and 30 bytes after the exec,
+      the new image's thread was not the program's first, execsys64's
+      old thread went on printing and its parent got the first thread's
+      code, 3. With it all 88 pass. Kernels each missing one part
+      fail where they should: without the wake the fork run never
+      returns (6 checks), without the hand-over the child is lost (2),
+      without the mark the ended thread's record reaches the new
+      image's wait (6), and without the give-way two execs at once
+      hang (3).

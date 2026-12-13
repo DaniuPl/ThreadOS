@@ -162,10 +162,13 @@ struct task64 {
        is still waited for like a child, as the programs written for
        that call expect. */
     int lib_thread;
-    /* Another thread ended the group: on the way out, die with this
-       code rather than as killed */
+    /* Another thread ended the group (ENDED_BY_EXIT, ENDED_BY_EXEC):
+       on the way out, die with this code rather than as killed */
     int group_exit;
     int group_code;
+    /* ENDED_BY_EXEC: the thread the program goes on in, which takes
+       over what this one forked */
+    int heir;
     /* Set by task64_wake. A task about to block looks at it under the
        task list lock, so a wake that came just before the sleep is not
        lost. */
@@ -173,6 +176,10 @@ struct task64 {
     void *raw;                   /* what kmalloc gave, before aligning */
     struct task64 *next;
 };
+
+/* Why another thread ended this one (group_exit) */
+#define ENDED_BY_EXIT 1      /* exit() in another: end with its code */
+#define ENDED_BY_EXEC 2      /* exec in another: the program goes on there */
 
 extern void context_switch64(uint64_t *old_rsp, uint64_t new_rsp);
 
@@ -1131,7 +1138,7 @@ static void end_group(int code)
     do {
         if (t != current && t->tgid == current->tgid && t->space &&
             t->state != TASK_ZOMBIE) {
-            t->group_exit = 1;
+            t->group_exit = ENDED_BY_EXIT;
             t->group_code = code;
             __atomic_fetch_or(&t->sig_pending, SIG_BIT(SIGKILL),
                               __ATOMIC_SEQ_CST);
@@ -1210,16 +1217,41 @@ int task64_end_of(int id, int *code, const char **why, uint64_t *addr)
     return 0;
 }
 
+/* A child is its forking thread's (task64_create), and so is the
+   record it leaves when it ends. A thread exec ends leaves the program
+   behind, and the program's children with it: they go to the thread the
+   program goes on in, whose wait() would otherwise find nothing while
+   they ran. At the end rather than when the thread is told to end: a
+   fork it was in the middle of then gives the child too. */
+static void hand_over_children(int heir)
+{
+    spin_lock(&lock);
+    struct task64 *t = current;
+    do {
+        if (t != current && t->parent == current->id)
+            t->parent = heir;
+        t = t->next;
+    } while (t != current);
+    for (int i = 0; i < EXIT_SLOTS; i++)
+        if (finished[i].used && finished[i].parent == current->id)
+            finished[i].parent = heir;
+    spin_unlock(&lock);
+}
+
 void task64_exit_code(int code)
 {
+    /* Ended by another thread's exec: the program has not ended, so
+       there is no end of it to note, say or report to its parent */
+    int quiet = current->group_exit == ENDED_BY_EXEC;
     say_gone();
-    note_end(code, (const char *)0, 0);
+    if (!quiet)
+        note_end(code, (const char *)0, 0);
     /* A program that ends by itself says so, with its code: a window
        closed from the desktop has no shell waiting for it to report
        the end, and "ended" and "was killed" are different outcomes to
        whoever reads the log. Its C library's threads are part of it,
        and a kernel thread is no program. */
-    if (current->space && !current->lib_thread)
+    if (current->space && !current->lib_thread && !quiet)
         printk("[kernel] process '%s' has ended (code %d)\n",
                current->name, code);
     irq_save();
@@ -1231,7 +1263,10 @@ void task64_exit_code(int code)
     proc64_msync();
     task64_mmap_release();
     drop_space(current);
-    record_exit(current, code);
+    if (!quiet)
+        record_exit(current, code);
+    else
+        hand_over_children(current->heir);
     switch_to(TASK_ZOMBIE);
     for (;;)                              /* a zombie will not be picked */
         __asm__ volatile("hlt");
@@ -1255,6 +1290,85 @@ void task64_exit_group(int code)
 int task64_group_exiting(void)
 {
     return current && current->group_exit;
+}
+
+/* The thread that execs becomes the program, as on Linux: it takes the
+   first thread's number, parent and place, and the first thread, about
+   to end, takes its. The program's parent waits for that number - and
+   learned the program's end from a thread exec stopped, while its new
+   image ran on as a thread nobody waits for. Exchanged while both are
+   alive, so that no moment has the number name nobody. What this
+   thread had forked comes back to it from the first thread's end
+   (hand_over_children). Under the task list lock. */
+static void take_place(struct task64 *first)
+{
+    int mine = current->id;
+    current->id = first->id;
+    current->parent = first->parent;
+    current->lib_thread = 0;
+    first->id = mine;
+    first->parent = current->id;
+    first->lib_thread = 1;
+}
+
+/* exec: the program is to be this thread alone before its old image
+   goes. The others run in the space exec frees - in ring 3 on another
+   core, or asleep in the kernel with the space theirs - and each one's
+   end would free it again. So they are told to end, as exit() tells
+   them (end_group), and exec waits until none of them stands in the
+   space. Told again each time round: one of them may have made another
+   thread meanwhile.
+ *
+ * Returns -1, with the code this thread is to end with, when another
+ * thread's exit() or exec came first. */
+int task64_exec_alone(int *code)
+{
+    uint64_t space = current->space;
+    for (;;) {
+        irqflags_t flags = irq_save();
+        spin_lock(&lock);
+        if (current->group_exit) {
+            *code = current->group_code;
+            spin_unlock(&lock);
+            irq_restore(flags);
+            return -1;
+        }
+        /* The number first: each thread told below learns whose the
+           program is now */
+        struct task64 *t = current;
+        do {
+            if (t != current && t->id == current->tgid && t->space &&
+                t->state != TASK_ZOMBIE)
+                take_place(t);
+            t = t->next;
+        } while (t != current);
+        int others = 0;
+        do {
+            if (t != current && t->state != TASK_ZOMBIE && t->space &&
+                (t->space == space || t->tgid == current->tgid)) {
+                others++;
+                t->group_exit = ENDED_BY_EXEC;
+                t->group_code = 0;
+                t->heir = current->id;
+                __atomic_fetch_or(&t->sig_pending, SIG_BIT(SIGKILL),
+                                  __ATOMIC_SEQ_CST);
+                t->woken = 1;
+                if (t->state == TASK_SLEEPING)
+                    t->state = TASK_READY;
+            }
+            t = t->next;
+        } while (t != current);
+        spin_unlock(&lock);
+        irq_restore(flags);
+        if (!others)
+            break;
+        task64_sleep(10);
+    }
+    /* Where the old image's C library wanted zero written when this
+       thread ends: an address in the space about to go, and in the new
+       image whatever lies there */
+    current->clear_tid = 0;
+    return 0;
 }
 
 /* Sleeps until task64_wake, a signal, or 'ticks' timer ticks (0 = no

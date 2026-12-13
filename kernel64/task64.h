@@ -42,6 +42,9 @@ void task64_exit_code(int code);    /* the same, but with an exit code for the p
 void task64_exit_group(int code);
 /* Was the current thread ended by another one's task64_exit_group */
 int task64_group_exiting(void);
+/* exec: ends the program's other threads and waits for them; -1, with
+   the code to end with, when this thread is to end instead */
+int task64_exec_alone(int *code);
 /* The current program's number: the id of its first thread */
 int task64_tgid(void);
 

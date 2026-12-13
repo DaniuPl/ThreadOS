@@ -345,6 +345,17 @@ int64_t proc64_exec(struct regs *r, const char *name, uint64_t len,
         return -1;
     }
 
+    /* The old space is freed below: the program's other threads, still
+       running in it, end first, and this thread is the program from
+       here (task64_exec_alone) */
+    int told;
+    if (task64_exec_alone(&told) < 0) {
+        paging64_free_space(space);
+        prog_close(&prog);
+        args64_free(args);
+        task64_exit_code(told);
+    }
+
     /* Writable mappings of the old image are flushed while its pages are
        still there - in a moment this space will be gone */
     proc64_msync();

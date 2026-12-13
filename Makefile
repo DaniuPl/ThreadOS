@@ -263,6 +263,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/mmapzap64.elf \
                $(BUILD)/user64/msyncrace64.elf \
                $(BUILD)/user64/shmrace64.elf \
+               $(BUILD)/user64/execsys64.elf \
                $(BUILD)/user64/longpath64.elf \
                $(BUILD)/user64/deep64.elf \
                $(BUILD)/user64/dynlib.elf \
@@ -585,6 +586,12 @@ $(BUILD)/user64/pthreadtest.elf: libc/tests/pthreadtest.c $(LIBC64) libc/libc64.
                                  | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/pthreadtest.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/pthreadtest.o) -o $@
+
+# exec while the program has other threads (t_execthread)
+$(BUILD)/user64/execthr.elf: libc/tests/execthr.c $(LIBC64) libc/libc64.ld \
+                             | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/execthr.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/execthr.o) -o $@
 
 # A program's threads at work while one of them forks (t_forkrace)
 $(BUILD)/user64/forkrace.elf: libc/tests/forkrace.c $(LIBC64) libc/libc64.ld \
@@ -915,6 +922,7 @@ $(BUILD)/user64/js.elf: apps/js/js.c $(BUILD)/libc64/prelude.h $(QJS_OBJS) \
 USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/pthreadtest.elf $(BUILD)/user64/sqlite3.elf \
                $(BUILD)/user64/forkrace.elf $(BUILD)/user64/swaprace.elf \
+               $(BUILD)/user64/execthr.elf \
                $(BUILD)/user64/pathtest.elf $(BUILD)/user64/fswalk.elf \
                $(BUILD)/user64/fswrite.elf $(BUILD)/user64/permtest.elf \
                $(BUILD)/user64/fssync.elf \
@@ -2374,6 +2382,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    mmapzap64=$(BUILD)/user64/mmapzap64.elf \
 	    msyncrace64=$(BUILD)/user64/msyncrace64.elf \
 	    shmrace64=$(BUILD)/user64/shmrace64.elf \
+	    execsys64=$(BUILD)/user64/execsys64.elf \
 	    deep64=$(BUILD)/user64/deep64.elf \
 	    dynlib=$(BUILD)/user64/dynlib.elf \
 	    cores=$(BUILD)/user64/cores.elf fspar=$(BUILD)/user64/fspar.elf \
@@ -2382,6 +2391,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    libctest=$(BUILD)/user64/libctest.elf \
 	    pthreadtest=$(BUILD)/user64/pthreadtest.elf \
 	    forkrace=$(BUILD)/user64/forkrace.elf \
+	    execthr=$(BUILD)/user64/execthr.elf \
 	    swaprace=$(BUILD)/user64/swaprace.elf \
 	    pathtest=$(BUILD)/user64/pathtest.elf \
 	    fswalk=$(BUILD)/user64/fswalk.elf \
