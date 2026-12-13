@@ -13797,3 +13797,36 @@ works and is checked by `make test`.
       without the mark the ended thread's record reaches the new
       image's wait (6), and without the give-way two execs at once
       hang (3).
+- [x] **A device's registers above 512 GiB no longer share a table
+      with every program's memory**
+      (kernel64/paging64.c, user64/mapapart.c, scripts/tests/t_highbar.py)
+      A program's mappings - anonymous memory, mapped files, shared
+      memory, its threads' stacks - lie in a 64 GiB area from 512 GiB,
+      under the second entry of its top page table. The kernel reaches
+      device registers at their own address, and OVMF puts qemu-xhci's
+      64-bit BAR at 768 GiB, under that same entry. A new space copied
+      the kernel's top table whole, so every program's mappings went
+      into the one table the kernel had made for the controller: two
+      programs asking for memory were handed each other's pages, and
+      the first to end gave that table's frame back to the pool while
+      the kernel still read the controller through it - every program
+      after it was killed on its first mapped page (seen in t_tfs3disk
+      as mmapfile64 killed after the install). A space now gets a
+      table of its own for that entry, with the kernel's gigabytes
+      past the area copied in and none of the area's. Registers that
+      lie in the area itself - OVMF's 64-bit window starts there when
+      it is made 512 GiB large - cannot be reached at their own
+      address, as a program's pages stand there in every space the
+      kernel works in; the kernel now refuses to map them and says so,
+      and the device goes unused instead of a program's memory turning
+      into its registers. t_highbar boots OVMF with a stick behind
+      qemu-xhci twice, QMP finding the registers at 768 GiB and then,
+      with the larger window, at 512 GiB: a program holds memory while
+      two more map theirs at the same address one after the other;
+      each must see only its own, nobody may be killed, and the stick
+      must read back in the first case and go unused, with the
+      kernel's word for it, in the second. Before the change 10 of its
+      17 checks fail (the later programs killed, at 512 GiB the first
+      as well); without the private table 3 fail, without the refusal
+      2 (the stick used through registers no program's space has);
+      with both all pass, and so does t_tfs3disk, whole.

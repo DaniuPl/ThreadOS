@@ -702,6 +702,35 @@ uint64_t paging64_new_space(void)
     memcpy(pdpt, table_at(pml4[0]), PAGE_SIZE);   /* the first 512 GiB */
     pdpt[PAGING64_USER_PDPT] = 0;                 /* the program's gigabyte - empty */
 
+    /* The mapping area's entry is the program's own as well. The
+       kernel may have a table there: a device's registers above 512
+       GiB, reached at their own address - OVMF puts qemu-xhci's at 768
+       GiB. Copied with the rest, that table was every program's: their
+       mappings all went into it, two programs asking for memory were
+       handed each other's pages, and the first to end gave the table's
+       frame back to the pool while the kernel still read the
+       controller through it (t_highbar). The program gets a table of
+       its own instead - the kernel's gigabytes past the area in it, as
+       the first entry's are, and nothing of the area's. A gigabyte the
+       kernel opens there later reaches the spaces made after it, as in
+       the first entry. */
+    top[PAGING64_MMAP_PML4] = 0;
+    if (pml4[PAGING64_MMAP_PML4] & PTE_PRESENT) {
+        uint32_t hi = pmm_alloc_frame();
+        if (!hi) {
+            pmm_free_frame(mid);
+            pmm_free_frame(root);
+            return 0;
+        }
+        uint64_t *own = (uint64_t *)(uintptr_t)hi;
+        tables_lock();
+        memcpy(own, table_at(pml4[PAGING64_MMAP_PML4]), PAGE_SIZE);
+        tables_unlock();
+        memset(own, 0, PAGING64_MMAP_GIGS * sizeof(uint64_t));
+        top[PAGING64_MMAP_PML4] = (uint64_t)hi | PTE_PRESENT | PTE_WRITE |
+                                  PG_USER;
+    }
+
     /* The user bit on this path opens it only from above: access is
        decided by the most restrictive entry anyway, and that lies at
        the end - in the page table */
@@ -1596,6 +1625,26 @@ int paging64_smep(void)
     return smep_on;
 }
 
+/* Whether [start, end) touches the programs' mapping area (512 to 576
+ * GiB). Every program has pages of its own at those addresses, and
+ * the kernel, working in a program's space, sees that program's - so
+ * a device the firmware put there cannot be reached at its own
+ * address, the one way the kernel reaches device registers. It is
+ * refused and said so: the device stays unused, and no program's
+ * memory turns into its registers. OVMF puts its 64-bit window there
+ * when the window is made 512 GiB large (t_highbar). */
+static int over_mmap_area(uint64_t start, uint64_t end)
+{
+    uint64_t lo = (uint64_t)PAGING64_MMAP_PML4 << 39;
+    uint64_t hi = lo + ((uint64_t)PAGING64_MMAP_GIGS << 30);
+    if (start >= hi || end <= lo)
+        return 0;
+    printk("paging: the registers at %p lie where programs map their "
+           "memory (512 to 576 GiB) - not mapped, the device stays "
+           "unused\n", (void *)(uintptr_t)start);
+    return 1;
+}
+
 /* The same as below, for a framebuffer: write-combining where the
    processor has a PAT */
 int paging64_map_phys_wc(uint64_t phys, uint64_t len)
@@ -1603,6 +1652,8 @@ int paging64_map_phys_wc(uint64_t phys, uint64_t len)
     uint64_t start = phys & ~0xFFFULL;
     uint64_t end = (phys + len + PAGE_SIZE - 1) & ~0xFFFULL;
 
+    if (over_mmap_area(start, end))
+        return -1;
     for (uint64_t a = start; a < end; a += PAGE_SIZE) {
         if (paging64_lookup(a) == a)
             continue;
@@ -1619,6 +1670,8 @@ int paging64_map_phys(uint64_t phys, uint64_t len)
     uint64_t start = phys & ~0xFFFULL;
     uint64_t end = (phys + len + PAGE_SIZE - 1) & ~0xFFFULL;
 
+    if (over_mmap_area(start, end))
+        return -1;
     for (uint64_t a = start; a < end; a += PAGE_SIZE) {
         if (paging64_lookup(a) == a)
             continue;
