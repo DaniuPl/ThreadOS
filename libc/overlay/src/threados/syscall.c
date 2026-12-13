@@ -81,7 +81,7 @@ long __tos_unix(long n, long fd, long b, long c, long d, long e, long f);
 __attribute__((__visibility__("hidden")))
 void __tos_crash_report(int sig, void *uc);
 __attribute__((__visibility__("hidden")))
-void __tos_crash_kill(long target, int thread);
+void __tos_crash_kill(long target, int thread, void *frame, void *from);
 
 
 /* --- The ThreadOS side (kernel64/syscall64.h) --------------------- */
@@ -1517,6 +1517,13 @@ static struct k_sigaction { void (*handler)(int); unsigned long flags;
 	void (*restorer)(void); unsigned mask[2]; } actions[65];
 static int handler_installed;
 
+/* SIGABRT ends the program: no handler of the program's own for it, or
+   abort() puts the default back before it sends it again */
+static int abort_ends(void)
+{
+	return actions[SIGABRT].handler == SIG_DFL;
+}
+
 /* A thread's signal mask is the kernel's (SYS64_SIGMASK): it decides
    which thread a signal for the program interrupts, and it holds one
    back across a wait */
@@ -1968,17 +1975,21 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_wait4:      return do_wait4(a, (int *)b, c);
 	case SYS_kill:
 	case SYS_tkill: {
-		/* abort() in a program with no handler of its own: the kernel
-		   ends it without a word, so where it was is said here */
-		if (b == SIGABRT && !handler_installed)
-			__tos_crash_kill(a, n == SYS_tkill);
+		/* abort(), and the program ends: where it was is said here,
+		   from where its caller's frame begins - the kernel ends a
+		   program that set no handler without a word, and our
+		   handler would read the stack from inside this function */
+		if (b == SIGABRT && abort_ends())
+			__tos_crash_kill(a, n == SYS_tkill, __builtin_dwarf_cfa(),
+			                 __builtin_return_address(0));
 		/* (the third argument: a thread's number, not a program's) */
 		long r = tos(T_KILL, a, b, n == SYS_tkill, 0);
 		return r == -2 ? -EPERM : r < 0 ? -ESRCH : 0;
 	}
 	case SYS_tgkill: {
-		if (c == SIGABRT && !handler_installed)
-			__tos_crash_kill(b, 1);
+		if (c == SIGABRT && abort_ends())
+			__tos_crash_kill(b, 1, __builtin_dwarf_cfa(),
+			                 __builtin_return_address(0));
 		long r = tos(T_KILL, b, c, 1, 0);
 		return r == -2 ? -EPERM : r < 0 ? -ESRCH : 0;
 	}

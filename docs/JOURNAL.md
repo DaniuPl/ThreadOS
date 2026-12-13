@@ -14261,3 +14261,29 @@ works and is checked by `make test`.
       there is no AV1 or HEVC decoder; getVideoPlaybackQuality()
       counts no frames. webmse needs Weft, so it is not in CI's list,
       like webmedia. webmedia, webkit and weftstate pass.
+- [x] **Crash report: the list starts in the frame of the call that
+      aborted**
+      (libc/overlay/src/threados/crash.c,
+      libc/overlay/src/threados/syscall.c, libc/tests/abortwhere.c,
+      scripts/ptest.py)
+      The first YouTube watch page that ended Weft's web process left a
+      [crash] line of 24 addresses, most of them of calls that had
+      returned long before. The report was read from the signal
+      handler, whose interrupted stack pointer is inside the library's
+      system call entry - and that function's frame is a kilobyte of
+      buffers no call of the program writes, still holding the words
+      of earlier calls. Now kill, tkill and tgkill with SIGABRT, sent to
+      the program itself while the action is the default one, say where
+      before the system call is made, from the caller's frame
+      (__builtin_dwarf_cfa(), the stack pointer as it was before the
+      call, on both machines) with the return address as the first
+      entry, whether or not the program has handlers of its own; the
+      handler still reports faults. The list is now up to 32
+      addresses. abortwhere's deepest first calls decoy, which recurses
+      sixteen deep under a 640-byte frame and returns, leaving its
+      return addresses just below where the system call entry's frame
+      lies a moment later; the new check is that none of decoy's or
+      decoy_down's addresses is in the line. With the old library the
+      check fails for abort() with and without a handler on both
+      machines (decoy's addresses in the line, 4 of 99 checks); with
+      the change libc, signals and arm64libc pass (120 checks).

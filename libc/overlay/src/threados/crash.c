@@ -19,11 +19,12 @@
  *   [crash] wpewebproc (pid 12, thread 14): SIGABRT at 0x40a1b2c3 ...;
  *   called from 0x4123abcd 0x40c0ffee ...
  *
- * syscall.c asks for it where a crash ends the program: in its signal
- * handler, when the action is the default one, and - for a program
- * that never set a handler, which the kernel ends itself - when the
- * program sends itself SIGABRT. Once: abort() raises the signal a
- * second time when the first comes back.
+ * syscall.c asks for it where a crash ends the program: when the
+ * program sends itself SIGABRT and the action is the default one, from
+ * the system call - before the kernel ends it, which it does without a
+ * word to a program that set no handler at all - and otherwise in its
+ * signal handler, when the action is the default one. Once: abort()
+ * raises the signal a second time when the first comes back.
  */
 
 #define _GNU_SOURCE
@@ -41,7 +42,7 @@ extern const unsigned char __tos_text_start[] CODE_END;
 extern const unsigned char __tos_text_end[] CODE_END;
 
 #define SCAN  (128UL << 10)          /* the most of the stack read */
-#define SAID  24                     /* the most return addresses said */
+#define SAID  32                     /* the most return addresses said */
 
 static int in_code(uintptr_t a)
 {
@@ -229,15 +230,16 @@ HIDDEN void __tos_crash_report(int sig, void *uc)
 #endif
 }
 
-/* From kill and tkill with SIGABRT, in a program that set no handler:
-   when it is sent to itself, from here up is the way to abort() */
-HIDDEN __attribute__((noinline)) void __tos_crash_kill(long target, int thread)
+/* From kill and tkill with SIGABRT and its default action: when it is
+   sent to itself, the way to abort() starts where the system call was
+   made - 'from', in the function that made it - and its stack where
+   that function's frame does. Not from the signal handler: below there
+   is syscall.c's own frame, a kilobyte that no call of the program's
+   writes, holding words of calls that ended long before */
+HIDDEN void __tos_crash_kill(long target, int thread, void *frame, void *from)
 {
 	if (thread ? target != __pthread_self()->tid :
 	    target && target != __syscall(SYS_getpid))
 		return;
-	report(SIGABRT, (uintptr_t)__builtin_return_address(0),
-	       (uintptr_t)__builtin_frame_address(0), 0);
-	/* (not a tail call: report's frame must stay below what it reads) */
-	__asm__ __volatile__ ("" ::: "memory");
+	report(SIGABRT, (uintptr_t)from, (uintptr_t)frame, 0);
 }

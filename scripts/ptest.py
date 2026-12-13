@@ -4537,19 +4537,21 @@ def check_abortwhere(text, obj, nm, where, fault_end):
     the toolchain reads. fault_end is what wait() says of a program its
     kernel ended after a fault - the kernels differ there, and the line
     is not to change it"""
+    names = ("outer", "middle", "deepest", "decoy", "decoy_down")
     m = re.search(r"^abortwhere: outer (0x[0-9a-f]+), middle (0x[0-9a-f]+), "
-                  r"deepest (0x[0-9a-f]+)$", text, re.M)
+                  r"deepest (0x[0-9a-f]+), decoy (0x[0-9a-f]+), "
+                  r"decoy_down (0x[0-9a-f]+)$", text, re.M)
     sizes = object_sizes(obj, nm)
     funcs = {}
     if m:
-        for i, name in enumerate(("outer", "middle", "deepest")):
+        for i, name in enumerate(names):
             if sizes.get(name):
                 start = int(m.group(i + 1), 16)
                 funcs[name] = (start, start + sizes[name])
     check(f"{where}: abortwhere says where its functions start, and its "
           f"object how long they are ({ {n: (hex(s), hex(e)) for n, (s, e) in funcs.items()} })",
-          len(funcs) == 3)
-    if len(funcs) < 3:
+          len(funcs) == len(names))
+    if len(funcs) < len(names):
         return
     reports = crash_reports(text)
 
@@ -4588,6 +4590,14 @@ def check_abortwhere(text, obj, nm, where, fault_end):
             what = "abort() called from deepest, from middle, from outer"
         check(f"{where}: {way}: and where: {what} (at {hex(pc)}, called "
               f"from {[hex(a) for a in addresses[:8]]})", ok)
+        # decoy's calls were over before the crash; their return
+        # addresses lie below the frames still open, where the system
+        # call that abort() makes has its own
+        over = [hex(a) for a in addresses
+                if any(funcs[n][0] < a <= funcs[n][1]
+                       for n in ("decoy", "decoy_down"))]
+        check(f"{where}: {way}: and only from calls still open, none from "
+              f"decoy's, which were over ({over})", not over)
         check(f"{where}: {way}: the child still ends as it did "
               f"(got {ended and ended.group(1)}; before: {code})",
               ended is not None and ended.group(1) == code)
