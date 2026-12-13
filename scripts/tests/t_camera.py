@@ -54,6 +54,17 @@ leave their Huffman tables out, as a webcam's do:
   closing the window turns the camera off - the dot goes, the stream
   stops - and so does killing the program
 
+And a camera whose every frame differs, with the Camera open while
+other programs come and go in front of it, for some forty seconds:
+
+  the stream never stops - 'camera' counts more frames every time it
+  is asked - and not one TD is lost on the way, and the preview still
+  moves once the Camera is in front again. The ring used to be kept
+  full, and an overrun the controller reported at the entry where it
+  stopped was taken for that entry's TD: within seconds the jump back
+  was handed over under the controller, which stopped for good, and
+  the picture stood still.
+
 Run on its own or through scripts/run_tests.py.
 """
 
@@ -382,10 +393,108 @@ def app_machine():
                 os.unlink(f)
 
 
+def moving_machine():
+    print("--- a picture that keeps moving, with other programs in front ---")
+    cam = UvcCamera()                 # every frame a colour of its own
+    r = Redir(cam)
+    disk = tempfile.mktemp(suffix=".img")
+    with open(disk, "wb") as fh:
+        fh.truncate(16 * 1024 * 1024)
+    try:
+        q = Qemu(KERNEL, INITRD, disk,
+                 devices=["-device", "qemu-xhci,id=xhci", *r.qemu_args(0)])
+        try:
+            check("the desktop came up", q.wait_desktop())
+            W, H = q.size()
+            q.mouse_home()
+            q.launch_menu("gcamera")
+            q.mouse_goto(W - 10, H // 2)
+            wx = wy = None
+            end = time.time() + 15
+            while time.time() < end and wx is None:
+                time.sleep(0.5)
+                for slot in range(8):
+                    x, y = cascade(slot, CAM_W0 + 2, CAM_H0 + TITLE_H + 2,
+                                   w=W, h=H)
+                    if q.window_title(x, y, CAM_W0 + 2) == "Camera":
+                        wx, wy = x, y
+                        break
+            check("the Camera opens", wx is not None)
+            if wx is None:
+                return
+            mid = (wx + 1 + CAM_W0 // 2,
+                   wy + CONTENT_DY + (CAM_H0 - STRIP_H) // 2)
+
+            def colours(secs):
+                seen, end = set(), time.time() + secs
+                while time.time() < end:
+                    _, _, at = q.screen_raw()
+                    seen.add(at(*mid))
+                    time.sleep(0.2)
+                return seen
+
+            def counts():
+                # (nobody's window in focus, so the keys reach the shell)
+                q.click_desktop()
+                out = q.command("camera", " lost", timeout=15, line=True)
+                m = re.search(r"streaming mode \d+ for program \d+: "
+                              r"(\d+) frames, (\d+) dropped, (\d+) lost",
+                              out)
+                return tuple(int(v) for v in m.groups()) if m else None
+
+            seen = colours(3)
+            check("the preview moves: %d colours in three seconds"
+                  % len(seen), len(seen) >= 3)
+
+            # Programs in front of it and back again, while 'camera' is
+            # asked every few seconds how the stream goes - eight times,
+            # about forty seconds, which the stream from before did not
+            # last
+            taken, stopped = [], None
+            others = ["gfiles", "gcalc", "gpaint"]
+            t0 = time.time()
+            for _ in range(8):
+                if others:
+                    q.launch_menu(others.pop(0))
+                    q.mouse_goto(W - 10, H // 2)
+                    time.sleep(3)
+                    # the Camera's title, above the newer window
+                    q.click(wx + CAM_W0 // 2, wy + TITLE_H // 2)
+                    q.mouse_goto(W - 10, H // 2)
+                time.sleep(2)
+                c = counts()
+                taken.append(c)
+                if c is None or (len(taken) > 1 and taken[-2] is not None
+                                 and c[0] <= taken[-2][0]):
+                    stopped = len(taken)
+                    break
+            frames = [c[0] for c in taken if c]
+            check("the stream never stopped: more frames every time "
+                  "'camera' was asked, %d times in %d seconds (%s)"
+                  % (len(taken), time.time() - t0, frames),
+                  stopped is None and len(taken) == 8)
+            last = taken[-1] if taken else None
+            check("and no TD was lost on the way (%s frames, %s dropped, "
+                  "%s lost)" % (last if last else ("-",) * 3),
+                  last is not None and last[2] == 0)
+            q.click(wx + CAM_W0 // 2, wy + TITLE_H // 2)
+            q.mouse_goto(W - 10, H // 2)
+            seen = colours(3)
+            check("and in front again, the preview still moves: %d colours "
+                  "in three seconds" % len(seen), len(seen) >= 3)
+        finally:
+            q.close()
+    finally:
+        r.close()
+        if os.path.exists(disk):
+            os.unlink(disk)
+
+
 def main():
     machine(bulk=False)
     machine(bulk=True)
     app_machine()
+    moving_machine()
     return summary()
 
 

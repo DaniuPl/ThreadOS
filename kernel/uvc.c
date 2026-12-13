@@ -361,6 +361,14 @@ void uvc_print(void)
             printk(", payload %u B, alternate %d (%u B)\n", m->payload,
                    m->alt, m->alt_bytes);
     }
+    /* While it streams, how it goes: a picture that stopped moving is
+       told apart here from a program that stopped drawing it */
+    static struct cam_info ci;
+    uvc_info(&ci);
+    if (ci.streaming >= 0)
+        printk("  streaming mode %d for program %d: %u frames, %u dropped, "
+               "%u lost\n", ci.streaming, ci.owner, ci.frames, ci.dropped,
+               ci.lost);
 }
 
 /* --- pictures ------------------------------------------------------------

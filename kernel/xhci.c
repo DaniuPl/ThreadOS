@@ -127,6 +127,8 @@
 #define CODE_NO_SLOTS   9           /* every device slot is taken */
 #define CODE_SHORT      13          /* less arrived than we asked for - that is not an error */
 #define CODE_BANDWIDTH  8           /* no room on the bus for that endpoint */
+#define CODE_UNDERRUN   14          /* an isochronous ring ran dry ... */
+#define CODE_OVERRUN    15          /* ... going out, or coming in */
 #define TRB_SIA         (1u << 31)  /* isochronous: as soon as possible */
 
 /* Devices at once. Four was enough for a keyboard and a stick in QEMU;
@@ -1553,11 +1555,22 @@ int xhci_port_connected(int port)
  *
  * So the ring is filled once with a TD for every interval of about the
  * next thirty milliseconds, each with its own buffer, and each TD that
- * comes back is handed out and put straight back where it was: TD i is
- * always ring entry i and buffer i, and since the ring is refilled in
- * the order it is used, the cycle bits alone say whose an entry is.
- * Every TD asks for an event, and the events of this endpoint are
- * sorted here instead of into the device's queue.
+ * comes back is handed out and the ring filled again: entry i always
+ * has buffer i, and since the ring is refilled in the order it is used,
+ * the cycle bits alone say whose an entry is. Every TD asks for an
+ * event, and the events of this endpoint are sorted here instead of
+ * into the device's queue.
+ *
+ * One entry is always left empty. The ring used to be full, the TD
+ * that came back going straight back in its own place; but the last
+ * one's place comes right before the jump back, and putting it back
+ * hands the jump over for the next turn too - with the controller,
+ * which had finished that TD but not yet followed the jump, still to
+ * read it for this turn. It then took the jump for one it did not own,
+ * said the ring had overrun, and stayed there for good: the picture
+ * stopped, and stayed stopped. With an entry to spare the jump is only
+ * handed over once the controller is past it: what is put back is the
+ * entry behind the one just handed out, which it has left already.
  *
  * One stream at a time: one camera. Starting as soon as possible
  * (SIA) rather than at a frame number keeps this away from the
@@ -1592,9 +1605,16 @@ static int iso_event(int slot, int dci, const struct trb *t)
         return 0;
     uint64_t at = (uint64_t)t->p0 | ((uint64_t)t->p1 << 32);
     uint64_t first = fiz(iso.trbs);
-    if (at >= first && at < first + (uint64_t)iso.tds * sizeof(struct trb)) {
+    uint32_t code = t->status >> 24;
+    /* An overrun names the entry the controller stopped at - one it
+       does not own, so no TD of ours ended there. Taken for one, it
+       was handed out as lost and filled again while TDs before it
+       were still out: the empty entry was gone, and the jump back
+       could be handed over under the controller again. */
+    if (code != CODE_UNDERRUN && code != CODE_OVERRUN && at >= first &&
+        at < first + (uint64_t)iso.tds * sizeof(struct trb)) {
         uint32_t i = (uint32_t)((at - first) / sizeof(struct trb));
-        iso.code[i] = (uint8_t)(t->status >> 24);
+        iso.code[i] = (uint8_t)code;
         iso.left[i] = t->status & 0xFFFFFF;
         iso.done[i] = 1;
     } else {
@@ -1644,11 +1664,13 @@ int xhci_iso_open(int slot, int ep, int raw_mps, int binterval)
     if (period > 15)
         period = 15;
 
-    /* About thirty milliseconds of TDs: the driver is read every ten */
+    /* About thirty milliseconds of TDs: the driver is read every ten;
+       and the entry that is always empty */
     int us = 125 << period;
     int tds = 30000 / us;
     if (tds < 16)
         tds = 16;
+    tds++;
     if (tds > ISO_TD_MAX)
         tds = ISO_TD_MAX;
 
@@ -1722,14 +1744,14 @@ int xhci_iso_start(int slot)
     iso.next = 0;
     iso.overruns = 0;
     iso.running = 1;
-    for (int i = 0; i < iso.tds; i++)
+    for (int i = 0; i < iso.tds - 1; i++)
         iso_queue((uint32_t)i);
     doorbells[slot] = (uint32_t)iso.dci;
     return 0;
 }
 
-/* Hands out every TD that has come back, oldest first, and puts each
-   back on the ring. A TD skipped by the controller (a missed service
+/* Hands out every TD that has come back, oldest first, and fills the
+   ring again for each. A TD skipped by the controller (a missed service
    interval leaves no event of its own) is handed out as lost, once a
    later one is known to be done. The number handed out, or -1. */
 int xhci_iso_poll(int slot, void (*fn)(void *arg, const uint8_t *data,
@@ -1761,7 +1783,10 @@ int xhci_iso_poll(int slot, void (*fn)(void *arg, const uint8_t *data,
             fn(arg, (const uint8_t *)0, 0, 1);
         }
         iso.done[i] = 0;
-        iso_queue(i);
+        /* The empty entry - the one handed out before this one, which
+           the controller has left behind - is filled, and this one is
+           the empty one now. Only this thread fills the ring. */
+        iso_queue(iso.ring.index);
         iso.next = (i + 1) % (uint32_t)iso.tds;
         handed++;
     }

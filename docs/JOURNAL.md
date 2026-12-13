@@ -14506,3 +14506,28 @@ works and is checked by `make test`.
       own and used for the label, the version code, update.txt's
       signature and the release's tag, so they cannot disagree; run 88
       is alpha.90 and the order of every later release stays.
+- [x] **The camera's picture no longer stops when another program
+      comes to the front** (kernel/xhci.c, kernel/uvc.c)
+      On the laptop the Camera's picture froze for good after switching
+      to any other program. Programs coming and going only changed the
+      timing; two faults in the isochronous ring were behind it. The
+      ring was kept full: the last TD was handed back together with the
+      link TRB behind it, and when the controller had finished that TD
+      but not yet followed the link, it found a link it did not own,
+      stopped there and reported Ring Overrun from then on. And a Ring
+      Overrun event names the entry the controller stopped at, which
+      iso_event took for that TD's completion - a frame handed out that
+      was never written (some 3% of frames came out lost or dropped
+      under QEMU). Now one entry of the ring is always empty, as xHCI
+      asks of a ring software keeps filling: the ring has one entry more
+      than TDs, a finished TD fills the empty entry behind it and
+      becomes the empty one, and overrun and underrun events count as
+      overruns, never as a TD. 'camera' prints the stream's frame,
+      dropped and lost counts while it runs. t_camera's moving_machine()
+      gives a camera whose every frame differs, opens Camera and puts
+      Files, Calculator and Paint in front of it, bringing the Camera
+      back eight times over a minute: the frame count must grow each
+      time, nothing may be lost or dropped, and the preview must still
+      move at the end. On the kernel from before the stream stopped
+      within half a minute (4287 frames twice, 99 dropped, 99 lost, one
+      colour in the preview); now 21 514 frames, none lost.
