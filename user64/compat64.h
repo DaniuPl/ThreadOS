@@ -255,6 +255,14 @@ static inline int32_t sys_snd_beep(uint32_t hz, uint32_t ms)
 #define INST_STEPS       7
 #define INST_STEPS_WHOLE 10
 
+/* kernel/include/install.h's: the disk's partitions, for a picture */
+#define INST_PARTS 8
+struct install_part {
+    uint32_t start_mib, size_mib;
+    char kind[INST_NAME];
+    char label[INST_NAME];
+};
+
 struct install_info {
     uint32_t ok;
     uint32_t problem;
@@ -278,6 +286,8 @@ struct install_info {
     char label[INST_NAME];
     uint32_t apps_size;
     uint32_t apps;
+    uint32_t listed;
+    struct install_part part[INST_PARTS];
 };
 
 static inline int32_t sys_install_look(int32_t mode, int32_t disk,

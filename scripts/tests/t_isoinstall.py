@@ -46,6 +46,9 @@ from ptest import (check, summary, no64, make_gpt_disk, gpt_intact,
 
 ESP_START = 2048
 ESP_SECTORS = 204800
+# The installer's first screen as t_ginstal reads it
+from t_ginstal import installer_up, version_of
+
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
@@ -254,22 +257,16 @@ def main():
                  qemu="qemu-system-x86_64", uefi=(OVMF_CODE, nvram))
         try:
             q.wait_serial("The installer is starting", timeout=120)
-            time.sleep(10)
-            q.mouse_goto(900, 600)
-            time.sleep(0.8)
             # The installer's own screen, read the way t_ginstal reads
-            # it: no menu bar over the aurora, and its heading
-            w, h, at = q.screen_raw()
-            top = sum(1 for x in range(0, w, 8)
-                      if at(x, 3) == aurora_px(x, 3, w, h))
-            head = q.read_ui(14, ui_font_baseline_in(BAR_PX + 2, 8, 20),
-                             width=260, px=BAR_PX + 2, face="bold",
-                             fg=(255, 255, 255),
-                             under=lambda x, y: aurora_px(x, y, w, h))
+            # it: its ground to every edge, with no desktop round it, and
+            # the name and the version under its logo
+            name, ver, ground, aurora, n = installer_up(q, 90)
             check("the install entry starts the installer by itself, on the "
-                  f"whole screen ('{head}', bare aurora {top}/{w // 8} "
-                  "along the top)",
-                  "ThreadOS - installation" in head and top == w // 8)
+                  "whole screen ('%s', its ground %d/%d along the edges, the "
+                  "aurora %d)" % (name, ground, n, aurora),
+                  name == "ThreadOS" and ground == n and aurora == 0)
+            check("and it names the version on the disc ('%s')" % ver,
+                  ver == version_of(INITRD64))
         finally:
             q.close()
         boot_menu(work, shell_iso, register_iso, nvram)

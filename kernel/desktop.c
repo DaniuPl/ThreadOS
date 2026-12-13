@@ -879,6 +879,8 @@ static const char *kiosk_app;
 static int kiosk_launches;         /* how many times we have started it */
 static int kiosk_wait;             /* frames before starting it again */
 static int kiosk_gave_up;
+static volatile int kiosk_leave_req;   /* KIOSK_LEAVE asked, for the next frame */
+static int kiosk_tried;                /* the desktop came out of a kiosk */
 
 #define KIOSK_BTN_W 152
 #define KIOSK_BTN_H 20
@@ -886,6 +888,22 @@ static int kiosk_gave_up;
 
 static int kiosk_btn_x(void) { return video_w() - KIOSK_BTN_W - 8; }
 static int kiosk_btn_y(void) { return 8; }
+static int kiosk_pid = -1;
+
+/* Whether the kiosk's program has the whole screen (desktop_win_full).
+   Then the screen is the program's, edge to edge - the kiosk's name for
+   it and its Restart would be drawn over the program's own, and the
+   program offers restarting itself (KIOSK_RESTART), except while it is
+   writing a disk, which is exactly when a button that restarts the
+   machine should not be there. */
+static int kiosk_bare(void)
+{
+    for (int i = 0; i < MAX_WIN; i++)
+        if (wins[i].used && wins[i].content && wins[i].bare &&
+            wins[i].owner == kiosk_pid)
+            return 1;
+    return 0;
+}
 #define MENU_N ((int)(sizeof(menu_items) / sizeof(menu_items[0])))
 
 /* Virtual desktops.
@@ -3792,7 +3810,8 @@ static void handle_input(int mx, int my, int buttons)
                 win_enqueue(w, WEV_SCROLL, cx, cy, notch);
         }
         if (pressed && !prev_pressed) {
-            if (in_rect(mx, my, kiosk_btn_x(), kiosk_btn_y(),
+            if (!kiosk_bare() &&
+                in_rect(mx, my, kiosk_btn_x(), kiosk_btn_y(),
                         KIOSK_BTN_W, KIOSK_BTN_H)) {
                 printk("Restarting...\n");
                 if (!acpi_reboot())
@@ -4795,6 +4814,11 @@ static uint32_t thread_colour(int dark)
    follow the sun - light from seven in the morning to seven at night */
 static int theme_is_dark(void)
 {
+    /* The installer is drawn for one ground, the night's: it is the
+       first thing anybody sees of the system, before there is anybody
+       whose taste in themes could be known */
+    if (kiosk)
+        return 1;
     const char *t = config_get("theme");
     if (t && !strcmp(t, "sun")) {
         struct rtc_time now;
@@ -10247,6 +10271,9 @@ int desktop_win_draw(int winid, int owner, const struct win_draw *d,
                      WD_PACKED_X(d->px) * 16 + 8, WD_PACKED_Y(d->px) * 16 + 8,
                      d->w * 16 + 8, d->h * 16 + 8, r ? r : 16, d->rgb, a);
         return 0;
+    case WD_MARK:
+        mark_draw(&t, d->x, d->y, d->w, d->rgb, a);
+        return 0;
     case WD_TEXT:
         return (s ? ui_font_text_s(&t, font, px, d->x, d->y, s, d->rgb) : d->x) +
                (win->clip ? win->clx : 0);
@@ -10365,7 +10392,6 @@ int desktop_win_poll(int winid, int owner, void *out)
  * window in the middle of it, and the single thing the environment
  * itself offers: restarting the machine.
  */
-static int kiosk_pid = -1;
 static int kiosk_uptime;           /* frames the program has been alive */
 static char kiosk_why[64];         /* how its last try ended, when it gave up */
 
@@ -10412,8 +10438,45 @@ static void kiosk_say_why(void)
     printk("[desktop] the kiosk gave up: %s\n", kiosk_why);
 }
 
+static void session_begin(void);
+
+/* Out of the kiosk into the desktop, from the stick: what "Try it" on
+   the installer's first screen and "Keep trying it" on its last one
+   mean. In the compositor's own frame rather than in the program's
+   call, because everything changed here is what the frame draws by.
+
+   Whose session it is follows from the machine. A disk with a system
+   of ours on it has accounts, and its lock screen asks for one, as at
+   any start; a disk with nothing of ours (somebody's Windows, or no
+   disk) has nobody to log in as and nowhere to keep an account made
+   now, so the session is a guest's - the least anybody can be. */
+static void kiosk_leave(void)
+{
+    kiosk = 0;
+    kiosk_tried = 1;
+    for (int i = 0; i < MAX_WIN; i++)
+        if (wins[i].used && wins[i].owner == kiosk_pid)
+            win_enqueue(&wins[i], WEV_CLOSE, 0, 0, 0);
+    /* the style the installer was in, for this boot - unless somebody
+       already chose one */
+    const char *lay = config_get("layout");
+    if (lay && !strcmp(lay, "mac"))
+        config_set_session("layout", "weave");
+    session_begin();
+    look_refresh(1);
+    scene_changed();
+    printk("[desktop] out of the kiosk: a %s session\n",
+           locked ? "locked" : "guest's");
+}
+
 static void kiosk_frame(int mx, int my)
 {
+    if (kiosk_leave_req) {
+        kiosk_leave_req = 0;
+        kiosk_leave();
+        return;
+    }
+
     /* The one program. Not running - never started, or ended - means
        starting it again: a kiosk with nothing in it is a machine that
        looks broken. A program that dies at once is a different matter,
@@ -10436,31 +10499,38 @@ static void kiosk_frame(int mx, int my)
         }
     }
 
-    ui_font_text_l(UI_BOLD, BAR_PX + 2, 14,
-                   ui_font_baseline_in(BAR_PX + 2, kiosk_btn_y(), KIOSK_BTN_H),
-                   "ThreadOS - installation", 0xFFFFFF);
+    int bare = kiosk_bare();
+    if (!bare) {
+        ui_font_text_l(UI_BOLD, BAR_PX + 2, 14,
+                       ui_font_baseline_in(BAR_PX + 2, kiosk_btn_y(),
+                                           KIOSK_BTN_H),
+                       "ThreadOS - installation", 0xFFFFFF);
 
-    int bx = kiosk_btn_x(), by = kiosk_btn_y();
-    int over = in_rect(mouse_x, mouse_y, bx, by, KIOSK_BTN_W, KIOSK_BTN_H);
-    gfx_frost(bx, by, KIOSK_BTN_W, KIOSK_BTN_H, KIOSK_BTN_H / 2, 6,
-              over ? L.accent : 0xFFFFFF, over ? 230 : 50);
-    gfx_rring16(bx * 16, by * 16, KIOSK_BTN_W * 16, KIOSK_BTN_H * 16,
-                KIOSK_BTN_H * 8, 16, 0xFFFFFF, 110);
-    int rw = ui_font_width_l(UI_SANS, UI_PX, "Restart");
-    ui_font_text_l(UI_SANS, UI_PX, bx + (KIOSK_BTN_W - rw) / 2,
-                   ui_baseline_in(by, KIOSK_BTN_H), "Restart", 0xFFFFFF);
+        int bx = kiosk_btn_x(), by = kiosk_btn_y();
+        int over = in_rect(mouse_x, mouse_y, bx, by, KIOSK_BTN_W,
+                           KIOSK_BTN_H);
+        gfx_frost(bx, by, KIOSK_BTN_W, KIOSK_BTN_H, KIOSK_BTN_H / 2, 6,
+                  over ? L.accent : 0xFFFFFF, over ? 230 : 50);
+        gfx_rring16(bx * 16, by * 16, KIOSK_BTN_W * 16, KIOSK_BTN_H * 16,
+                    KIOSK_BTN_H * 8, 16, 0xFFFFFF, 110);
+        int rw = ui_font_width_l(UI_SANS, UI_PX, "Restart");
+        ui_font_text_l(UI_SANS, UI_PX, bx + (KIOSK_BTN_W - rw) / 2,
+                       ui_baseline_in(by, KIOSK_BTN_H), "Restart", 0xFFFFFF);
+    }
 
     /* The window, in the middle. It is put there every frame because
        in this mode nobody may move it - there is nowhere to move it
-       to. */
+       to. One on the whole screen is already where it goes. */
     for (int i = 0; i < MAX_WIN; i++) {
         struct window *w = &wins[i];
         if (!w->used || !w->content)
             continue;
-        w->x = (video_w() - w->w) / 2;
-        w->y = (video_h() - w->h) / 2;
-        if (w->y < 30)
-            w->y = 30;
+        if (!w->bare) {
+            w->x = (video_w() - w->w) / 2;
+            w->y = (video_h() - w->h) / 2;
+            if (w->y < 30)
+                w->y = 30;
+        }
         w->minimized = 0;
         w->desk = cur_desk;
         focus_idx = i;
@@ -10755,7 +10825,10 @@ static void idle_settings(void)
     dock_magnify = config_get_num("dockmag", 0) != 0;
     bar_autohide = config_get_num("barhide", 0) != 0;
     const char *lay = config_get("layout");
-    int weave = lay && !strcmp(lay, "weave");
+    /* The kiosk is in ThreadOS's own style whatever the setting says:
+       the installer was drawn in it (docs/weave/canvas/Install*), and
+       a machine started from the stick has no setting of its own yet */
+    int weave = kiosk || (lay && !strcmp(lay, "weave"));
     int win_style = weave || (lay && !strcmp(lay, "windows"));
     if (win_style != ui_win || weave != ui_weave) {
         int th0 = TH;
@@ -11115,35 +11188,70 @@ int desktop_start_kiosk(const char *program)
     return 1;
 }
 
+/* Who the desktop is for, as it starts: the first-start card, the lock
+   screen, or straight in for an account with no password - and, out of
+   the kiosk on a disk with nothing of ours, a guest (kiosk_leave). */
+static void session_begin(void)
+{
+    user_session_guest();
+    setup_mode = user_setup_required();
+    locked = 1;
+    lock_out = !setup_mode;
+    lock_wrong = 0;
+    setup_error = 0;
+    setup_focus = 0;
+    setup_light = !theme_is_dark();
+    setup_try = 0;
+    memset(setup_login, 0, sizeof(setup_login));
+    memset(setup_display, 0, sizeof(setup_display));
+    memset(setup_password, 0, sizeof(setup_password));
+    memset(setup_confirm, 0, sizeof(setup_confirm));
+    memset(setup_len, 0, sizeof(setup_len));
+    lock_user_len = 5;
+    memcpy(lock_user, "admin", 6);
+    lock_len = 0;
+    lock_pass[0] = 0;
+    lock_field = 1;
+    if (!setup_mode && user_auto_login() == 0)
+        locked = 0;
+    if (kiosk_tried && !fs_ready()) {
+        setup_mode = 0;
+        locked = 0;
+    }
+}
+
+int desktop_kiosk_ask(int pid, int op, int arg)
+{
+    if (!desktop_kiosk_is(pid))
+        return -1;
+    switch (op) {
+    case KIOSK_RESTART:
+        printk("Restarting...\n");
+        if (!acpi_reboot())
+            outb(0x64, 0xFE);
+        return -1;
+    case KIOSK_OFF:
+        printk("Switching off...\n");
+        acpi_poweroff();
+        return -1;
+    case KIOSK_LEAVE:
+        kiosk_leave_req = 1;
+        return 0;
+    case KIOSK_LANGUAGE:
+        return config_set_session("language", arg ? "pl" : "en");
+    default:
+        return -1;
+    }
+}
+
 void desktop_start(void)
 {
     if (compositor_running)                      /* one compositor is enough */
         return;
     compositor_running = 1;
 
-    if (!kiosk) {
-        user_session_guest();
-        setup_mode = user_setup_required();
-        locked = 1;
-        lock_out = !setup_mode;
-        lock_wrong = 0;
-        setup_error = 0;
-        setup_focus = 0;
-        setup_light = !theme_is_dark();
-        setup_try = 0;
-        memset(setup_login, 0, sizeof(setup_login));
-        memset(setup_display, 0, sizeof(setup_display));
-        memset(setup_password, 0, sizeof(setup_password));
-        memset(setup_confirm, 0, sizeof(setup_confirm));
-        memset(setup_len, 0, sizeof(setup_len));
-        lock_user_len = 5;
-        memcpy(lock_user, "admin", 6);
-        lock_len = 0;
-        lock_pass[0] = 0;
-        lock_field = 1;
-        if (!setup_mode && user_auto_login() == 0)
-            locked = 0;
-    }
+    if (!kiosk)
+        session_begin();
 
     /* From here the screen is the compositor's. Whatever used to write
        into the corner of the text screen - the mouse's position, the

@@ -288,7 +288,7 @@ static uint32_t append(char *dst, uint32_t at, const char *src)
     return at;
 }
 
-int config_set(const char *key, const char *value)
+int config_set_session(const char *key, const char *value)
 {
     struct setting *s = find(key);
     if (!s)
@@ -307,7 +307,13 @@ int config_set(const char *key, const char *value)
        a new server is in force at once, as a new name in the prompt is */
     if (!strcmp(key, "dns"))
         net_prefer_dns(config_get_num("dns", 0));
+    return 0;
+}
 
+int config_set(const char *key, const char *value)
+{
+    if (config_set_session(key, value) < 0)
+        return -1;
     if (!fs_ready())
         return -1;                          /* changed here, but not remembered */
 

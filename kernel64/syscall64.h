@@ -264,6 +264,11 @@ struct machstat64 {
    or -1 (the phone's: kernelarm64/winmob.c; the PC takes it and changes
    nothing) */
 #define SYS64_WIN_BACK 139
+/* a1 = what the kiosk's program asks of the machine (KIOSK_* in
+   kernel/include/desktop.h: restart, switch off, out into the desktop,
+   the language for this boot), a2 = its argument -> 0, or -1 for
+   anybody but that program (kernel/desktop.c, desktop_kiosk_ask) */
+#define SYS64_KIOSK 140
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

@@ -14404,6 +14404,63 @@ works and is checked by `make test`.
       the C loop, prints the same lines at a ratio of 1, and that check
       fails. webmedia, webmse and weftstate pass on the PC with the JIT
       on. The phone's Weft takes the same options (make weft-arm64).
+- [x] **The installer in Weave, on the whole screen, with its version**
+      (user/ginstal.c, kernel/desktop.c, kernel/config.c, kernel/install.c,
+      kernel/locale.c, kernel64/syscall64.c, user/udraw.h,
+      user64/usys64.h, scripts/tests/t_ginstal.py, t_swapinstall.py,
+      t_isoinstall.py, t_stick.py)
+      The installer a stick starts was still the old window over the
+      aurora: the first thing anybody sees of ThreadOS, and it said
+      nothing of which ThreadOS it was, so an old stick could not be
+      told from a new one. It is now docs/weave/canvas/Install1-5: a
+      bare window on the whole screen in the dark Weave (Inter and
+      JetBrains Mono), ThreadOS's mark (WD_MARK draws kernel/mark.c for
+      a program), the name and, under it, the version from the initrd;
+      two cards, "Try it" and "Install on this computer"; where it
+      goes, with the disk's bar now and after (install_info lists the
+      partitions it found), beside the other system or the whole disk;
+      what will be written and what will not be touched, and the word
+      to type; the writing as a cloth that grows, the steps on a
+      thread; done, or where it stopped and why. The bare window hides
+      the kiosk's own Restart, so the program offers Restart, Switch off
+      and Keep trying it through SYS64_KIOSK, which answers the kiosk's
+      program only: leaving starts a guest's session (a stick has no
+      file system to log in to), and the language chip switches English
+      and Polish for this boot without saving (config_set_session;
+      config_set no longer tries to save with no file system). The
+      design's measures apply from 1000 x 740 up and a smaller set below
+      (QEMU's 800 x 600). Lines that mix words with numbers are built
+      whole in the program (L(english, polish)) and drawn in one call:
+      drawn in pieces they end a fraction of a pixel apart. t_ginstal
+      reads every screen at 800 x 600 in Polish: the version is the
+      initrd's, the edges are the installer's ground and none of the
+      aurora; the language chip turns the cards English and back; the
+      bars of the disk say what the test's own GPT holds; the lists name
+      the loader's and the system's sizes from the files; a button that
+      cannot be pressed yet is not there by colour, a wrong word leaves
+      it so and ERASE turns the field's line green; after the done
+      screen, Keep trying it ends in a guest's session with the aurora
+      at the edges; and the disk is checked byte for byte with mtools
+      and booted. t_swapinstall reads its reason off the new failure
+      screen, and t_isoinstall and t_stick find the installer by its
+      ground, its name and the disc's version. Those three boot through
+      threadboot on OVMF's 1280 x 800, so the installer is drawn at the
+      design's measures there: t_ginstal's readers take the size from
+      the screen (Lay picks the same measure the program does), and
+      read_line lets a gap between words grow with the type, since at
+      40 px the space between two words is wider than the 14 px that
+      used to end a piece and the heading was read a word at a time.
+      The installer asks for its colours while its window is small and
+      only then for the whole screen. The other way round, on a machine
+      whose memory programs had filled (t_swapinstall's, before it asks
+      for the installer), the whole screen came in palette bytes, the
+      colours - a run of frames four times as long, which the page
+      tables between the programs' pages leave nowhere - were refused at
+      the first thing drawn, and the screen stayed blank while the
+      program waited for a click. Now a screen that cannot be had leaves
+      a window in the middle of the kiosk, drawn at the smaller
+      measures; t_swapinstall finds it (installer_up's window, read
+      through t_ginstal's view) and failed on the blank screen before.
 - [x] **Bluetooth: every name stays with its device, and stays**
       (kernel/bt.c, user/gsettings.c, scripts/btadapter.py,
       scripts/tests/t_bt.py)

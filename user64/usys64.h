@@ -117,6 +117,14 @@
    -1. The PC has no back gesture: there it is taken and changes
    nothing. */
 #define SYS64_WIN_BACK 139
+/* a1 = KIOSK_* below, a2 = its argument -> 0, or -1: what the program
+   the kernel started as the kiosk (the installer) may ask of the
+   machine; anybody else is told no */
+#define SYS64_KIOSK    140
+#define KIOSK_RESTART  0
+#define KIOSK_OFF      1
+#define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */
+#define KIOSK_LANGUAGE 3   /* a2: 0 English, 1 Polish - for this boot */
 #define SYS64_UI_LOOK  69
 #define SYS64_NOTIFY   70
 #define SYS64_BG_PREVIEW 71
@@ -1178,6 +1186,11 @@ static inline int sys_machstat(struct machstat *out)
 static inline int sys_sync(void)
 {
     return (int)syscall64(SYS64_SYNC, 0, 0);
+}
+
+static inline int sys_kiosk(int op, int arg)
+{
+    return (int)syscall64(SYS64_KIOSK, op, arg);
 }
 
 static inline int vol_mount(int disk, uint32_t lba)

@@ -49,6 +49,12 @@ uint32_t config_get_num(const char *key, uint32_t fallback);
    end up with a file half from before and half from now. */
 int config_set(const char *key, const char *value);
 
+/* The same, for this boot only: nothing is written. What a machine
+   started from a stick is told - the language its installer speaks -
+   is not a reason to change the settings of a system that may already
+   be on its disk. */
+int config_set_session(const char *key, const char *value);
+
 /* Walking the settings, for whoever wants to show them all. Returns 0
    past the last one. */
 int config_count(void);

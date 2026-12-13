@@ -20,6 +20,17 @@ int desktop_start_kiosk(const char *program);
 /* Is pid the kiosk's one program - the installer the kernel started */
 int desktop_kiosk_is(int pid);
 
+/* What the kiosk's program may ask of the machine (SYS64_KIOSK). Its
+   window on the whole screen hides the kiosk's own Restart, so the
+   program offers it - and, being the only thing on the screen, the way
+   off, the way out into a session from the stick, and the language
+   for this boot. Anybody else is told no (-1). */
+#define KIOSK_RESTART  0
+#define KIOSK_OFF      1
+#define KIOSK_LEAVE    2    /* the desktop instead, from the next frame */
+#define KIOSK_LANGUAGE 3    /* arg 0 = English, 1 = Polish; not saved */
+int desktop_kiosk_ask(int pid, int op, int arg);
+
 /* API for ring 3 applications (called from syscalls). owner = process pid. */
 int desktop_win_create(int owner, int cw, int ch, const char *title);
 int desktop_win_rect(int winid, int owner, int x, int y, int w, int h,
@@ -118,6 +129,10 @@ int desktop_win_blit_hi(int winid, int owner, int x, int y, int w, int h,
 #define WD_STITCH  16
 #define WD_KNOT    17
 #define WD_THREAD  18
+/* ThreadOS's mark (kernel/mark.c) in the middle of a w x w box whose
+   top left is x, y, in rgb - the logo an installer shows before
+   anything else, which a program could not draw from rectangles */
+#define WD_MARK    19
 #define WD_PACK(x, y)   ((int)((uint32_t)(uint16_t)(x) << 16 | (uint16_t)(y)))
 #define WD_PACKED_X(v)  ((int)(int16_t)((uint32_t)(v) >> 16))
 #define WD_PACKED_Y(v)  ((int)(int16_t)((uint32_t)(v) & 0xFFFF))

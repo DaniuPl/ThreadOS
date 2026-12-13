@@ -69,6 +69,13 @@
 void install_set_booted_installed(int installed);
 int install_update_allowed(void);
 
+#define INST_PARTS 8
+struct install_part {
+    uint32_t start_mib, size_mib;
+    char kind[INST_NAME];        /* as part.c names it: "EFI (ESP)", "NTFS/exFAT" */
+    char label[INST_NAME];       /* GPT's name for it, when it has one */
+};
+
 struct install_info {
     uint32_t ok;                 /* 1 = it can be done */
     uint32_t problem;            /* one of INST_* above */
@@ -92,6 +99,12 @@ struct install_info {
     char label[INST_NAME];       /* what the partition calls itself */
     uint32_t apps_size;          /* the packages brought, all together, or 0 */
     uint32_t apps;               /* 1 = they fit and will be written */
+    /* The disk as it is, for a picture of it: its first INST_PARTS
+       partitions in the table's order, each where it starts and how
+       big it is - what a person needs to see which part of the disk
+       is somebody else's before anything is written next to it */
+    uint32_t listed;             /* how many of part[] are filled */
+    struct install_part part[INST_PARTS];
 };
 
 /* Reads a disk and fills the shape above for the way of installing

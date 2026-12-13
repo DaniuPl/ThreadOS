@@ -2569,6 +2569,10 @@ static void handle(struct regs *r)
     case SYS64_SYNC:
         r->rax = (uint64_t)(int64_t)fs_sync();
         return;
+    case SYS64_KIOSK:
+        r->rax = (uint64_t)(int64_t)desktop_kiosk_ask(
+            (int)task64_current_id(), (int)a1, (int)a2);
+        return;
     case SYS64_WIN_THEMEBAR:
         r->rax = (uint64_t)(int64_t)desktop_win_theme_bar(
             (int)a1, task64_current_id(), (int)a2);

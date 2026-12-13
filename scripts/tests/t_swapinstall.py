@@ -58,10 +58,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
 from ptest import (check, summary, no64, mtools_ok, fat_get, gpt_read,
                    GUID_ESP4, GUID_TFS4, Ext2Image)
-# The installer's window as t_ginstal reads it: where the kiosk puts it,
-# its rows, its buttons
-from t_ginstal import (WIN_W, WIN_H, BTN_W, BTN_H, BTN_GAP, find_window,
-                       read_rows, wait_text)
+# The installer as t_ginstal reads it: its screens, its cards, its
+# buttons
+from t_ginstal import (installer_up, view, raw, choice_rect, mode_rect,
+                       click, poll, read_where, read_check, read_work,
+                       buttons, press, BTN, DANGER)
 
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
@@ -416,49 +417,52 @@ def through_the_window(work):
 
         seen = len(q.serial())
         q.type_line("install")
-        deadline = time.time() + 90
-        while time.time() < deadline and find_window(q)[0] is None:
-            time.sleep(0.5)
-        wx, wy = find_window(q)
-        check("'install' puts the installer's window on the screen",
-              wx is not None)
-        if wx is None:
+        # The whole screen wants a run of frames four times the window's,
+        # and with memory this full there may be none: the installer then
+        # stays a window in the kiosk's frame - drawn, not a blank screen
+        # every draw of which was refused
+        name, _, ground, aurora, n = installer_up(q, 90, window=True)
+        vx, vy, vw, vh = view()
+        check("'install' puts the installer on the screen, drawn: on the "
+              "whole of it, or with no memory for a buffer that size in its "
+              "window (%s; '%s', its ground %d/%d along the edges)"
+              % ("the whole screen" if vw is None else
+                 "a %dx%d window" % (vw, vh), name, ground, n),
+              name == "ThreadOS" and ground == n)
+        if name != "ThreadOS":
             return
-        cx, cy = wx + 1, wy + CONTENT_DY
-        # The pointer out of the way of the letters (t_ginstal)
-        sw, sh = q.size()
-        q.mouse_home()
-        q.mouse_goto(sw - 4, sh - 4)
-        time.sleep(0.8)
-        by = cy + WIN_H - BTN_H - 12 + BTN_H // 2
-        left = cx + (WIN_W - (2 * BTN_W + BTN_GAP)) // 2 + BTN_W // 2
-        right = left + BTN_W + BTN_GAP
+        screen = raw(q)
+        x, y, w, h = choice_rect("install", screen)
+        click(q, x + w // 2, y + h // 2)
 
-        # A disk with no table cannot take ThreadOS beside anything, and
-        # the window offers the whole of it instead - the right button
-        text = wait_text(q, cx, cy, "Można użyć całego dysku", tries=20)
-        check("the window offers the whole disk",
-              "Można użyć całego dysku" in text)
-        q.mouse_goto(right, by)
-        q.mouse_click()
-        text = wait_text(q, cx, cy, "Cały dysk dla ThreadOS")
-        check("which it describes", "Cały dysk dla ThreadOS" in text)
-        q.mouse_goto(right, by)          # "Erase and install"
-        q.mouse_click()
-        text = wait_text(q, cx, cy, "Wpisz ERASE")
+        # A disk with no table cannot take ThreadOS beside anything: that
+        # card says so, and nothing can go on until the whole disk is
+        # chosen
+        text = poll(q, read_where, "Dysk nie ma tablicy partycji")
+        check("the installer says the disk has no partition table",
+              "Dysk nie ma tablicy partycji" in text)
+        check("and offers nothing to go on with beside it",
+              [c for _, _, c in buttons(q)] == [BTN])
+        x, y, w, h = mode_rect("whole", screen)
+        click(q, x + w // 2, y + h // 2)
+        text = poll(q, read_where, "Wszystko na tym dysku zostanie usunięte")
+        check("the whole disk, which it says will be erased",
+              "Wszystko na tym dysku zostanie usunięte" in text and
+              [c for _, _, c in buttons(q)] == [BTN, DANGER])
+        press(q, DANGER)
+        text = poll(q, lambda q: read_check(q, 6) + read_check(q, 7),
+                    "Wpisz ERASE")
         check("and asks for the word", "Wpisz ERASE" in text)
-        q.mouse_goto(sw - 4, sh - 4)
-        time.sleep(0.5)
         q.type_line("ERASE")
 
         deadline = time.time() + 120
         text = ""
         while time.time() < deadline:
-            text = read_rows(q, cx, cy, 10)
+            text = read_work(q)
             if "Operacja się nie powiodła" in text or "Gotowe" in text:
                 break
             time.sleep(0.5)
-        check("the window says it did not work",
+        check("the installer says it did not work",
               "Operacja się nie powiodła" in text and "Gotowe" not in text)
         check("and why: the programs' memory in this disk's swap file, "
               "with no room for it in RAM",

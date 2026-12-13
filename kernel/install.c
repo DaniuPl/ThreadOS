@@ -252,6 +252,15 @@ static int look(int mode, int disk, struct install_info *out)
 
     int np = part_scan();
     in->parts = np > 0 ? (uint32_t)np : 0;
+    for (int i = 0; i < np && in->listed < INST_PARTS; i++) {
+        if (!part_get(i, &pt))
+            break;
+        struct install_part *p = &in->part[in->listed++];
+        p->start_mib = (uint32_t)(pt.start / 2048);
+        p->size_mib = (uint32_t)(pt.sectors / 2048);
+        say(p->kind, pt.kind, INST_NAME);
+        say(p->label, pt.label, INST_NAME);
+    }
 
     if (in->mode == INST_WHOLE) {
         /* Nothing to look at on the disk: what matters is whether

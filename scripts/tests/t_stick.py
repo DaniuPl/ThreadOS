@@ -26,6 +26,9 @@ from ptest import *          # noqa: F401,F403
 from ptest import (check, summary, no64, mtools_ok, fat_get, fat_dir,
                    fat_kind, gpt_read, GUID_ESP4)
 
+# The installer's first screen as t_ginstal reads it
+from t_ginstal import installer_up, version_of
+
 OVMF_CODE = "/usr/share/OVMF/OVMF_CODE_4M.fd"
 OVMF_VARS = "/usr/share/OVMF/OVMF_VARS_4M.fd"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
@@ -130,25 +133,16 @@ def main():
                   and "The desktop is starting" not in q.serial())
 
             # The installer's own screen, read the way t_ginstal reads
-            # it: no menu bar over the aurora, and its heading. Polled -
-            # it is drawn once the program has started
-            head, top, w = "", 0, 1
-            deadline = time.time() + 60
-            while time.time() < deadline:
-                q.mouse_goto(900, 600)
-                time.sleep(0.8)
-                w, h, at = q.screen_raw()
-                top = sum(1 for x in range(0, w, 8)
-                          if at(x, 3) == aurora_px(x, 3, w, h))
-                head = q.read_ui(14, ui_font_baseline_in(BAR_PX + 2, 8, 20),
-                                 width=260, px=BAR_PX + 2, face="bold",
-                                 fg=(255, 255, 255),
-                                 under=lambda x, y: aurora_px(x, y, w, h))
-                if "ThreadOS - installation" in head and top == w // 8:
-                    break
-            check("and it is on the whole screen ('%s', bare aurora %d/%d "
-                  "along the top)" % (head, top, w // 8),
-                  "ThreadOS - installation" in head and top == w // 8)
+            # it: its ground to every edge, with no desktop round it, and
+            # the name and the version under its logo. Polled - it is
+            # drawn once the program has started
+            name, ver, ground, aurora, n = installer_up(q, 60)
+            check("and it is on the whole screen ('%s', its ground %d/%d "
+                  "along the edges, the aurora %d)" % (name, ground, n,
+                                                       aurora),
+                  name == "ThreadOS" and ground == n and aurora == 0)
+            check("naming the version on the stick ('%s')" % ver,
+                  ver == version_of(INITRD64))
             check("nothing stopped it",
                   "was stopped" not in q.serial() and
                   "Invalid Opcode" not in q.serial())

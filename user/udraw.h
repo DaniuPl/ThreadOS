@@ -53,6 +53,7 @@
 #define UD_OP_STITCH  16
 #define UD_OP_KNOT    17
 #define UD_OP_THREAD  18
+#define UD_OP_MARK    19
 
 /* The theme's colours, as the desktop hands them out (in this order) */
 struct ud_look {
@@ -306,6 +307,12 @@ static inline void ud_thread(int win, int x0, int y0, int x1, int y1,
         (int)((uint32_t)(uint16_t)x2 << 16 | (uint16_t)y2), (const char *)0
     };
     sys_win_draw(win, &c);
+}
+
+/* ThreadOS's mark, in the middle of a d x d box whose top left is x, y */
+static inline void ud_mark(int win, int x, int y, int d, uint32_t rgb)
+{
+    ud_op(win, UD_OP_MARK, x, y, d, d, 0, rgb, 0, 0, 0, (const char *)0);
 }
 
 #endif
