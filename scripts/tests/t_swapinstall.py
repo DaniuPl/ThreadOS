@@ -77,11 +77,14 @@ OVER_MIB = 12
 # The pages the first program has to have in the swap file when the
 # installer starts for the test to say anything: 4 MiB of them
 LEAST_SWAPPED = 1000
-# Before the installer's window: only a little past the free memory.
-# The screen the window takes is memory too - some 11 MiB of it, pushed
-# out into the same 16 MiB of swap file - and once memory has been full
-# the pages that went out cannot all come back with room to spare.
-WINDOW_OVER_MIB = 1
+# Before the installer's window: past the free memory by more than the
+# 4 MiB the refusal is to name, and not by so much that the window's own
+# memory - pushed out into the same 16 MiB of swap file - fills it. Only
+# the pages a run of frames for the window needs go out for it (it used
+# to be thousands more, wherever the swapper's hand was), so the 4 MiB
+# have to come from the programs themselves; and once memory has been
+# full the pages that went out cannot all come back with room to spare.
+WINDOW_OVER_MIB = 6
 
 
 def blob(path):

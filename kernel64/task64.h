@@ -152,6 +152,9 @@ int task64_id_current(void);
 /* The task's virtual console (inherited from the parent) */
 /* Handing pages out to disk when the PMM has no free frames left */
 int task64_reclaim_page(void);
+/* Programs' pages in the frames [lo, hi) handed out to disk: how many
+   frames came free */
+int task64_reclaim_frames(uint32_t lo, uint32_t hi);
 /* The address spaces of the live tasks, each once, at most 'max' of
    them in 'out': how many */
 int task64_spaces(uint64_t *out, int max);

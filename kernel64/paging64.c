@@ -1117,7 +1117,7 @@ __attribute__((noinline))
 static int take_shared(uint64_t space, uint64_t *own, uint64_t va,
                        uint64_t w, uint32_t refs, const uint64_t *spaces,
                        int nspaces, uint64_t *touched, int *slot_out,
-                       uint32_t *gen_out)
+                       uint32_t *gen_out, int ranged)
 {
     uint64_t frame = w & ADDR_MASK;
     uint64_t *at[SHARERS], was[SHARERS];
@@ -1147,11 +1147,12 @@ static int take_shared(uint64_t space, uint64_t *own, uint64_t va,
         return 0;
 
     /* The second chance is the page's, not an entry's: a touch by
-       either side is use */
+       either side is use. None for a frame a run needs (the ranged
+       sweep makes one pass, and a page let off would stay in the run) */
     int used = 0;
     for (int k = 0; k < n; k++)
         used |= (was[k] & PTE_ACCESSED) != 0;
-    if (used) {
+    if (used && !ranged) {
         for (int k = 0; k < n; k++)
             __atomic_fetch_and(at[k], ~(uint64_t)PTE_ACCESSED,
                                __ATOMIC_RELAXED);
@@ -1207,12 +1208,16 @@ uint32_t paging64_shared_out(void)
     return shared_out;
 }
 
-int paging64_reclaim_pages(uint64_t space, int want)
+/* Frames in [lo, hi) only, when lo < hi: a run of them is wanted
+   (pmm_alloc_contiguous). Every page there goes, used lately or not,
+   and the hand stays where the ordinary sweep left it. */
+static int reclaim_sweep(uint64_t space, int want, uint32_t lo, uint32_t hi)
 {
     if (!space || space == (uint64_t)(uintptr_t)pml4)
         return 0;
     if (want > RECLAIM_BATCH)
         want = RECLAIM_BATCH;
+    int ranged = lo < hi;
 
     uint64_t *top = (uint64_t *)(uintptr_t)space;
     struct {
@@ -1234,9 +1239,9 @@ int paging64_reclaim_pages(uint64_t space, int want)
     /* Two sweeps: the first clears the "accessed" bits, the second
        takes. The hand goes round every directory of the program's,
        the mapping area's too (user_pd). */
-    for (int pass = 0; pass < 2 && count < want; pass++) {
+    for (int pass = 0; pass < (ranged ? 1 : 2) && count < want; pass++) {
         for (int n = 0; n < USER_PDS * 512 && count < want; n++) {
-            int at = (clock_pd + n) % (USER_PDS * 512);
+            int at = ranged ? n : (clock_pd + n) % (USER_PDS * 512);
             uint64_t base;
             uint64_t *pd = user_pd(top, at / 512, &base);
             if (!pd) {
@@ -1250,7 +1255,7 @@ int paging64_reclaim_pages(uint64_t space, int want)
             /* Inside a table we also start where we stopped - otherwise
                every search would sweep again over pages that went to
                disk long ago */
-            int start = (n == 0) ? clock_pt : 0;
+            int start = (n == 0 && !ranged) ? clock_pt : 0;
             for (int k = 0; k < 512 && count < want; k++) {
                 int j = (start + k) % 512;
                 uint64_t w = pt[j];
@@ -1262,6 +1267,8 @@ int paging64_reclaim_pages(uint64_t space, int want)
                 if (w & PG_FILE)
                     continue;
                 uint64_t frame = w & ADDR_MASK;
+                if (ranged && (frame < lo || frame >= hi))
+                    continue;
                 if (shm_is_shared((uint32_t)frame))
                     continue;
                 uint32_t refs = pmm_frame_refs((uint32_t)frame);
@@ -1273,7 +1280,8 @@ int paging64_reclaim_pages(uint64_t space, int want)
                     int slot;
                     uint32_t gen;
                     int r = take_shared(space, &pt[j], va, w, refs, spaces,
-                                        nspaces, &touched, &slot, &gen);
+                                        nspaces, &touched, &slot, &gen,
+                                        ranged);
                     if (r < 0)
                         goto out;          /* the swap file is full */
                     if (r == 0)
@@ -1284,8 +1292,10 @@ int paging64_reclaim_pages(uint64_t space, int want)
                     owners[count] = (uint8_t)refs;
                     count++;
                     shared_out++;
-                    clock_pd = at;
-                    clock_pt = j + 1;
+                    if (!ranged) {
+                        clock_pd = at;
+                        clock_pt = j + 1;
+                    }
                     continue;
                 }
                 if (refs != 1)
@@ -1293,7 +1303,7 @@ int paging64_reclaim_pages(uint64_t space, int want)
                 /* In one locked instruction, both: a processor of the
                    program's sets the dirty bit in the same word as it
                    writes, and a plain store would undo that */
-                if (w & PTE_ACCESSED) {
+                if ((w & PTE_ACCESSED) && !ranged) {
                     __atomic_fetch_and(&pt[j], ~(uint64_t)PTE_ACCESSED,
                                        __ATOMIC_RELAXED);  /* second chance */
                     continue;
@@ -1315,8 +1325,10 @@ int paging64_reclaim_pages(uint64_t space, int want)
                 taken[count].gen = gen;
                 owners[count] = 1;
                 count++;
-                clock_pd = at;
-                clock_pt = j + 1;
+                if (!ranged) {
+                    clock_pd = at;
+                    clock_pt = j + 1;
+                }
             }
         }
         /* After the first sweep all the bits are cleared - the second
@@ -1350,6 +1362,16 @@ out:
         freed += !kept;
     }
     return freed ? freed : -1;
+}
+
+int paging64_reclaim_pages(uint64_t space, int want)
+{
+    return reclaim_sweep(space, want, 0, 0);
+}
+
+int paging64_reclaim_frames(uint64_t space, uint32_t lo, uint32_t hi)
+{
+    return lo < hi ? reclaim_sweep(space, RECLAIM_BATCH, lo, hi) : 0;
 }
 
 /* Bringing a page back is two steps with a sleep between them. Two

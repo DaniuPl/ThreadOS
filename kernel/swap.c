@@ -130,6 +130,7 @@ ready:
     slot_count = slots;
 
     pmm_set_reclaim(task_reclaim_page);
+    pmm_set_reclaim_range(task_reclaim_frames);
     printk("[ OK ] Page swapping: %u KiB on the disk (swap.sys)\n",
            slots * PAGE_SIZE / 1024);
 }
@@ -360,6 +361,7 @@ int swap_let_go(int d, uint64_t lba, uint64_t count)
     }
 
     pmm_set_reclaim(0);
+    pmm_set_reclaim_range(0);
     flags = spin_lock_irq(&lock);
     slot_count = 0;
     disk = -1;

@@ -13943,3 +13943,56 @@ works and is checked by `make test`.
       program's beside them (about 3 s each, the host busy). The other failure of those 20 - the first stall
       of the boot, a read in memory waiting 442 ms against a 1578 ms
       sync - was seen once and is not explained yet.
+- [x] **A run of frames sends out only the pages that stand in its way**
+      (kernel/pmm.c, kernel/include/pmm.h, kernel/swap.c,
+      kernel64/paging64.c, kernel64/paging64.h, kernel64/task64.c,
+      kernel64/task64.h, kernel/include/task.h, kernel64/compat64.c,
+      kernel64/isr64.c, kernel64/shell64.c, scripts/tests/t_swapruns.py,
+      scripts/tests/t_swapinstall.py)
+      When no run of frames in a row was free, pmm_alloc_contiguous
+      asked the swapper n + 4 times for a batch of 32 pages, wherever
+      its hand happened to be. Freed frames land all over memory -
+      above the low gigabyte as often as not, where no run is ever made
+      - so a window's buffer could send hundreds of megabytes of
+      programs to disk, fill the swap file and still find no run. Now
+      the allocator keeps a bitmap of the low frames that hold a
+      program's page, picks the stretch of n frames (each free or such
+      a page) with the fewest pages in it, and the swapper sends out
+      exactly those: a sweep of every address space limited to that
+      physical range, by task number, in one pass with no second
+      chance. The stretch is held while it empties, so that no other
+      allocation takes the frames as they come free, and then taken
+      whole. Where the kernel's own frames break every stretch of n,
+      nothing is written at all; a page that will not go (a writable
+      file mapping's, or any once the swap file is full) keeps its
+      stretch out of the next of at most three tries, so one call
+      writes at most 3n pages. A read-only page of a file mapping now
+      comes from where programs' pages come from and is noted as one -
+      it was always a page the swapper sends out, but taken as the
+      kernel's it broke every stretch it lay in. The shell's 'lowmem
+      try <pages>' asks for a run and gives it back. t_swapruns boots
+      the text-mode shell twice. With 1536 MiB, a program holding
+      64 MiB and every run of 256 frames held by the shell, a run of
+      512 cannot be made: nothing may go to the swap file for it. With
+      256 MiB, eight runs of 256 given back between runs the shell
+      holds and a program that fills them and the swap file with the
+      rest, a run of 256 must be made of the program's pages, writing
+      no more than 256 of them, and the program must live. On the old
+      allocator both fail: the swap file fills (0 pages in it, then
+      4030 of 4030), and 384 pages go out for the 256. A review of the
+      change found four things, fixed before it went in: the ranged
+      sweep ran with interrupts on from a kernel thread (the desktop
+      holds the big lock with them on), so a tick could let the lock go
+      mid-walk and an exit free the tables being read - it turns them
+      off as the ordinary sweep does; the swapper's two functions are
+      read once per call, since swap_let_go can clear them while the
+      allocator sleeps; a page shared after a fork still had its second
+      chance in the ranged sweep; and the stretch was not held. Those
+      four have no test of their own: they close windows of a few
+      instructions between cores. t_swapinstall's refusal through the
+      installer's window expected 4 MiB in the swap file, which only
+      the old blind eviction put there; its programs now reach 6 MiB
+      past the free memory instead of 1, and the check is the same.
+      swapruns, swapinstall, memruns, swap64, swaprace, forkrace, mmap,
+      mmapwrite, bigram, bigmap, shm64, shmrace, execthread, faults and
+      the desktop and window groups pass.

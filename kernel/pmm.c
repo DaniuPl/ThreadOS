@@ -61,6 +61,13 @@ static uint32_t low_total, low_used;   /* the same, of the low gigabyte */
 static uint32_t ram_kib;        /* all detected memory */
 static uint64_t managed_top;    /* the address just past the last managed frame */
 
+/* Which taken frames of the low gigabyte hold a program's page
+   (pmm_alloc_user_frame) - the only taken frames the swapper can
+   empty. A run of frames in a row is made of free frames and these, or
+   it cannot be made at all (pmm_alloc_contiguous). Above the low
+   gigabyte no run is ever made, so nothing there is noted. */
+static uint32_t user_low[LOW_FRAMES / 32];
+
 static void frame_set(uint32_t frame)   { bitmap[frame / 32] |=  (1u << (frame % 32)); }
 static void frame_clear(uint32_t frame) { bitmap[frame / 32] &= ~(1u << (frame % 32)); }
 static int  frame_test(uint32_t frame)  { return bitmap[frame / 32] & (1u << (frame % 32)); }
@@ -206,10 +213,16 @@ static struct spinlock lock = SPINLOCK_FREE;
    PMM knows nothing about processes or disks - it is only given a
    function that has to free at least one frame. */
 static int (*reclaim)(void);
+static int (*reclaim_range)(uint32_t lo, uint32_t hi);
 
 void pmm_set_reclaim(int (*fn)(void))
 {
     reclaim = fn;
+}
+
+void pmm_set_reclaim_range(int (*fn)(uint32_t lo, uint32_t hi))
+{
+    reclaim_range = fn;
 }
 
 /* Where the last search stopped.
@@ -224,6 +237,14 @@ void pmm_set_reclaim(int (*fn)(void))
  * that finds nothing ahead starts over from the beginning. */
 static uint32_t cursor, high_cursor = LOW_FRAMES;
 
+/* The run of frames pmm_alloc_contiguous is emptying, [hold_lo,
+   hold_hi): kept for it. The swapper frees them one by one and sleeps
+   on the disk between, and on a full machine they are the only free
+   frames there are - any other allocation would land on them, and the
+   run would not come of it after all. The others look elsewhere, or
+   ask the swapper as they would have. */
+static uint32_t hold_lo, hold_hi;
+
 /* One free frame in [from, to), the search starting at '*at' and going
    round once. A word of the bitmap with all 32 taken is passed over
    whole: a full gigabyte is 8192 words, not 262144 bits. Called with
@@ -233,7 +254,12 @@ static uint32_t take_one(uint32_t from, uint32_t to, uint32_t *at)
     uint32_t span = to - from;
     uint32_t f = *at < from || *at >= to ? from : *at;
     for (uint32_t seen = 0; seen < span; ) {
-        if ((f & 31) == 0 && bitmap[f / 32] == 0xFFFFFFFFu && f + 32 <= to) {
+        if (f >= hold_lo && f < hold_hi) {
+            uint32_t past = hold_hi < to ? hold_hi : to;
+            seen += past - f;
+            f = past;
+        } else if ((f & 31) == 0 && bitmap[f / 32] == 0xFFFFFFFFu &&
+                   f + 32 <= to) {
             f += 32;
             seen += 32;
         } else {
@@ -271,7 +297,7 @@ static uint32_t alloc_contiguous_raw(uint32_t n)
        enough that walking the whole map is not worth avoiding */
     uint32_t run = 0;
     for (uint32_t f = 0; f < LOW_FRAMES; f++) {
-        if (frame_test(f)) {
+        if (frame_test(f) || (f >= hold_lo && f < hold_hi)) {
             run = 0;
             continue;
         }
@@ -291,19 +317,141 @@ static uint32_t alloc_contiguous_raw(uint32_t n)
     return 0;
 }
 
+/* The run [first, first + n) if every frame of it is free, taken */
+static uint32_t take_run(uint32_t first, uint32_t n)
+{
+    irqflags_t flags = spin_lock_irq(&lock);
+    for (uint32_t f = first; f < first + n; f++)
+        if (frame_test(f)) {
+            spin_unlock_irq(&lock, flags);
+            return 0;
+        }
+    for (uint32_t f = first; f < first + n; f++) {
+        frame_set(f);
+        refs[f] = 1;
+    }
+    used_frames += n;
+    low_used += n;
+    spin_unlock_irq(&lock, flags);
+    return first * PAGE_SIZE;
+}
+
+/* The run of n low frames that the swapper could empty with the
+   fewest pages written out: each frame free or a program's page, and
+   none in the 'tried' runs of n before it (a page there would not go).
+   Returns its first frame and the pages in it in *pages; -1 when no
+   such run is free of the kernel's own frames, so that nothing the
+   swapper can do would make one. The run is held (hold_lo) when no
+   other is; *held says whether this one is. */
+static int64_t emptiable_run(uint32_t n, uint32_t *pages,
+                             const int64_t *tried, int ntried, int *held)
+{
+    uint32_t top = (uint32_t)(managed_top / PAGE_SIZE);
+    if (top > LOW_FRAMES)
+        top = LOW_FRAMES;
+    int64_t best = -1;
+    uint32_t fewest = 0, run = 0, in = 0;
+    irqflags_t flags = spin_lock_irq(&lock);
+    for (uint32_t f = 0; f < top; f++) {
+        int taken = frame_test(f) != 0;
+        int users = (user_low[f / 32] >> (f % 32)) & 1;
+        for (int k = 0; k < ntried; k++)
+            if (f >= tried[k] && f < tried[k] + n)
+                users = 0;
+        if (f >= hold_lo && f < hold_hi) {
+            taken = 1;                  /* another call's run */
+            users = 0;
+        }
+        if (taken && !users) {
+            run = in = 0;               /* the kernel's: no run across it */
+            continue;
+        }
+        run++;
+        in += taken;
+        if (run > n) {                  /* the frame that left the window */
+            uint32_t out = f - n;
+            in -= frame_test(out) != 0;
+        }
+        if (run >= n && (best < 0 || in < fewest)) {
+            best = (int64_t)(f + 1 - n);
+            fewest = in;
+        }
+    }
+    *held = best >= 0 && !hold_hi;
+    if (*held) {
+        hold_lo = (uint32_t)best;
+        hold_hi = (uint32_t)best + n;
+    }
+    spin_unlock_irq(&lock, flags);
+    *pages = fewest;
+    return best;
+}
+
+/* The run taken if it is all free now, and let go of either way */
+static uint32_t take_held(uint32_t first, uint32_t n, int held)
+{
+    uint32_t addr = take_run(first, n);
+    if (held) {
+        irqflags_t flags = spin_lock_irq(&lock);
+        hold_lo = hold_hi = 0;
+        spin_unlock_irq(&lock, flags);
+    }
+    return addr;
+}
+
 uint32_t pmm_alloc_contiguous(uint32_t n)
 {
+    /* Read once: the swapper's sleeps on the disk let swap_let_go run,
+       and it sets both to nothing - the functions themselves only find
+       no slot to write to then, and give nothing back */
+    int (*one)(void) = reclaim;
+    int (*range)(uint32_t lo, uint32_t hi) = reclaim_range;
     uint32_t addr = alloc_contiguous_raw(n);
-    if (addr || !reclaim)
+    if (addr || !one || !n)
         return addr;
 
-    /* No free frames: try to reclaim as many as are needed by
-       evicting unused process pages to disk. When reclaiming stops
-       yielding anything, there really is no memory. */
-    for (uint32_t tries = 0; tries < n + 4; tries++) {
-        if (!reclaim())
-            break;
-        addr = alloc_contiguous_raw(n);
+    /* One frame: any program's page sent to disk may free one, and a
+       few of reclaim()'s small batches are enough to find out */
+    if (n == 1 || !range) {
+        for (uint32_t tries = 0; tries < 5; tries++) {
+            if (!one())
+                break;
+            addr = alloc_contiguous_raw(n);
+            if (addr)
+                return addr;
+        }
+        return 0;
+    }
+
+    /* A run. Programs' pages sent to disk wherever the swapper's hand
+       happens to be free frames scattered over all of memory - above
+       the low gigabyte as often as not, where no run is made - and a
+       run needs every frame of one stretch. That used to be tried with
+       n + 4 batches of 32 pages: a maximised window's buffer, two
+       thousand frames, could write 256 MiB of programs out and fill
+       the swap file without making a run. So the stretch is chosen
+       first: the one with the fewest programs' pages, and only those
+       go out. Where the kernel's own frames break every stretch of n,
+       nothing goes out at all. A page that will not go (a mapped
+       file's, one on its way in, or any when the swap file is full)
+       keeps its stretch from being a run, and the next try leaves that
+       stretch out - three tries, so no more than 3n pages are ever
+       written for one call. The stretch is held while it empties
+       (hold_lo). */
+    int64_t tried[3];
+    for (int tries = 0; tries < 3; tries++) {
+        uint32_t pages;
+        int held;
+        int64_t first = emptiable_run(n, &pages, tried, tries, &held);
+        if (first < 0)
+            return 0;
+        tried[tries] = first;
+        if (pages)
+            range((uint32_t)first * PAGE_SIZE,
+                  ((uint32_t)first + n) * PAGE_SIZE);
+        addr = take_held((uint32_t)first, n, held);
+        if (!addr)
+            addr = alloc_contiguous_raw(n);
         if (addr)
             return addr;
     }
@@ -325,8 +473,11 @@ static uint32_t user_raw(void)
     irqflags_t flags = spin_lock_irq(&lock);
     if (top > LOW_FRAMES)
         addr = take_one(LOW_FRAMES, top, &high_cursor);
-    if (!addr && (top <= LOW_FRAMES || low_total - low_used > LOW_RESERVE))
+    if (!addr && (top <= LOW_FRAMES || low_total - low_used > LOW_RESERVE)) {
         addr = take_one(0, LOW_FRAMES, &cursor);
+        if (addr)
+            user_low[addr / PAGE_SIZE / 32] |= 1u << (addr / PAGE_SIZE % 32);
+    }
     spin_unlock_irq(&lock, flags);
     return addr;
 }
@@ -336,9 +487,10 @@ static uint32_t user_raw(void)
    there is none, pages go to the swap file as for any frame. */
 uint32_t pmm_alloc_user_frame(void)
 {
+    int (*one)(void) = reclaim;       /* read once: pmm_alloc_contiguous */
     uint32_t addr = user_raw();
-    for (uint32_t tries = 0; !addr && reclaim && tries < 4; tries++) {
-        if (!reclaim())
+    for (uint32_t tries = 0; !addr && one && tries < 4; tries++) {
+        if (!one())
             break;
         addr = user_raw();
     }
@@ -370,6 +522,8 @@ void pmm_free_frame(uint32_t addr)
             frame_clear(frame);
             used_frames--;
             low_used -= frame < LOW_FRAMES;
+            if (frame < LOW_FRAMES)
+                user_low[frame / 32] &= ~(1u << (frame % 32));
         }
     }
     spin_unlock_irq(&lock, flags);

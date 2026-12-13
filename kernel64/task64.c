@@ -1838,6 +1838,37 @@ static int space_alive(uint64_t space)
     return alive;
 }
 
+/* The frames [lo, hi) emptied of programs' pages (pmm_alloc_contiguous
+ * wants a run of frames there). Any page in them may be any program's,
+ * so every space is swept for them, by the tasks' numbers as above:
+ * each batch sleeps on the disk, and the space is looked for again
+ * before the next. Only under the big lock, as task64_reclaim_page.
+ * Returns how many frames came free. */
+int task64_reclaim_frames(uint32_t lo, uint32_t hi)
+{
+    if (!current || !biglock_held() || lo >= hi)
+        return 0;
+    /* Interrupts off, as for task64_reclaim_page: a kernel thread (the
+       desktop, wanting a window's buffer) holds the big lock with them
+       on, and a tick that switched it away mid-walk would let the lock
+       go - an exit on another core could then free the very tables the
+       walk is reading. A sleep on the disk keeps them off across it. */
+    irqflags_t flags = irq_save();
+    int freed = 0, id = 0;
+    uint32_t batches = (hi - lo) / PAGE_SIZE / 32 + 2;
+    uint64_t space;
+    while ((space = space_after(id, &id)) != 0) {
+        for (uint32_t b = 0; b < batches && space_alive(space); b++) {
+            int r = paging64_reclaim_frames(space, lo, hi);
+            if (r <= 0)
+                break;
+            freed += r;
+        }
+    }
+    irq_restore(flags);
+    return freed;
+}
+
 int task64_swap_in_all(void)
 {
     if (!current || !biglock_held())

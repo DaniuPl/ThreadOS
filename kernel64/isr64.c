@@ -191,10 +191,14 @@ int isr64_page_in(uint64_t addr)
      * end in a fault rather than in data quietly getting lost. */
     uint32_t first = 0, remaining = 0, write = 0;
     if (task64_mmap_find(addr, &first, &remaining, &write)) {
-        uint32_t frame = pmm_alloc_frame();
+        /* A read-only page is a program's page like any other, which
+           the swapper sends out: from where programs' pages come, and
+           noted as one, or a run of frames could never be made across
+           it. A writable one stays the file's (PG_FILE) and never goes. */
+        uint32_t frame = write ? pmm_alloc_frame() : pmm_alloc_user_frame();
         if (!frame)
             return 0;
-        uint8_t *dst = (uint8_t *)(uintptr_t)frame;
+        uint8_t *dst = phys_ptr(frame);
         memset(dst, 0, PAGE_SIZE);
         /* the block size is the format's constant: asking for it
            steps into no file system state */

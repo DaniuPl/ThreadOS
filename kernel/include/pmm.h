@@ -24,6 +24,11 @@ uint32_t pmm_alloc_user_frame(void);
    left to give back". Set by the swapper (swap_init). */
 void pmm_set_reclaim(int (*fn)(void));
 
+/* Whom to ask to empty the frames [lo, hi): every program's page in
+   them goes to the swap file. Returns how many frames came free. Set
+   by the swapper with the other one. */
+void pmm_set_reclaim_range(int (*fn)(uint32_t lo, uint32_t hi));
+
 /* Returns the address of the first of n consecutive free frames (0 = none) */
 uint32_t pmm_alloc_contiguous(uint32_t n);
 

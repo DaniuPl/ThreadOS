@@ -101,6 +101,11 @@ int task_reclaim_page(void)
     return task64_reclaim_page();
 }
 
+int task_reclaim_frames(uint32_t lo, uint32_t hi)
+{
+    return task64_reclaim_frames(lo, hi);
+}
+
 int task_swap_in_all(void)
 {
     return task64_swap_in_all();

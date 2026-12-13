@@ -201,7 +201,8 @@ static void cmd_mem(void)
  * one thing a program cannot arrange: it never sees where its frames
  * lie. So the shell takes every run of <pages> frames there is and
  * holds them, and gives back one whose neighbours it holds - the one
- * such run left on the machine, exactly that long. */
+ * such run left on the machine, exactly that long. 'try' asks for one
+ * run of another length and gives it straight back. */
 #define LOWMEM_RUNS 4096
 static uint32_t lowmem_at[LOWMEM_RUNS];
 static uint32_t lowmem_runs, lowmem_pages;
@@ -265,8 +266,25 @@ static void cmd_lowmem(const char *arg)
         while (lowmem_runs)
             lowmem_give(lowmem_runs - 1);
         printk("lowmem: gave back %u runs\n", n);
+    } else if (starts_with(arg, "try ")) {
+        /* One run of any length asked for, as a device's buffer or a
+           window's would be, and given straight back: what it cost the
+           programs' pages is in 'mem' */
+        uint32_t n = 0;
+        for (const char *a = arg + 4; *a >= '0' && *a <= '9'; a++)
+            n = n * 10 + (uint32_t)(*a - '0');
+        if (!n || n > 65536) {
+            printk("lowmem: 1 to 65536 pages a run\n");
+            return;
+        }
+        uint32_t at = pmm_alloc_contiguous(n);
+        for (uint32_t p = 0; at && p < n; p++)
+            pmm_free_frame(at + p * 4096);
+        printk("lowmem: %s run of %u pages%s\n", at ? "found a" : "no", n,
+               at ? ", given back" : "");
     } else {
-        printk("usage: lowmem hold <pages> | give | take | free\n");
+        printk("usage: lowmem hold <pages> | give | take | try <pages> | "
+               "free\n");
     }
 }
 

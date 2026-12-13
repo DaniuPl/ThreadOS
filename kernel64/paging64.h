@@ -159,6 +159,10 @@ void *paging64_phys_view(uint64_t phys, uint64_t len);
  * fetches back the one the program has just tried to touch (1 = it is
  * back, the instruction can be repeated). */
 int paging64_reclaim_pages(uint64_t space, int want);
+/* The same for the pages whose frames lie in [lo, hi), whatever their
+   use - the frames are wanted, not the coldest pages - and leaving
+   the hand of the ordinary sweep where it was */
+int paging64_reclaim_frames(uint64_t space, uint32_t lo, uint32_t hi);
 int paging64_swap_in(uint64_t space, uint64_t virt);
 
 /* The two halves of swap_in, for bringing back the pages of a space
