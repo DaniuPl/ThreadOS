@@ -14070,3 +14070,15 @@ works and is checked by `make test`.
       arm64sound, arm64win, arm64tablet, arm64weft, arm64media,
       arm64nowplay, arm64threads, arm64user and webkit pass, 362
       checks.
+- [ ] **While exec loads the new image, the old space is no task's**
+      (kernel64/proc64.c)
+      proc64_exec puts the new space in, loads the program into it and
+      only then frees the old one. Meanwhile no task names the old
+      space, so a page it shares with another space since a fork has
+      two owners of which the reclaim sweep finds one, and is left
+      where it is: those pages cannot go to swap while the image loads.
+      It cannot make exec fail - the new image's own pages, and every
+      other space's, can still go - so it decides which pages leave,
+      not whether exec works. Not changed: freeing the old space before
+      the load would end it, but nothing a test can see tells the two
+      apart yet.
