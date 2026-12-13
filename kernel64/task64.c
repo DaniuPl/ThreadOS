@@ -834,6 +834,13 @@ void task64_enter_space(uint64_t space, uint64_t kstack_top)
     irq_restore(flags);
 }
 
+void task64_give_space(struct task64 *t, uint64_t space)
+{
+    irqflags_t flags = irq_save();
+    t->space = space;
+    irq_restore(flags);
+}
+
 /* Replaces the address space with a new one and hands back the old -
    for the caller to free, but only AFTER the processor has stepped off
    it. */

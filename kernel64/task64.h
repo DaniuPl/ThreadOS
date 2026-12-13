@@ -87,6 +87,11 @@ int task64_in_mmap(uint64_t addr);
    switches to it right away. It frees itself when the task ends. */
 void task64_enter_space(uint64_t space, uint64_t kstack_top);
 
+/* Names the space a new task will enter when it first runs (fork's
+   child) as its own from now on, for those who look for the owners of
+   its pages; the task still enters it itself. */
+void task64_give_space(struct task64 *t, uint64_t space);
+
 /* Replaces the space and hands back the old one - to be freed by the
    caller only after the processor has left it (exec) */
 uint64_t task64_swap_space(uint64_t space, uint64_t kstack_top);

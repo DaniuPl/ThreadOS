@@ -266,6 +266,14 @@ int64_t proc64_fork(struct regs *r)
 
     struct task64 *child = task64_create("child", child_start, fa);
     if (child) {
+        /* The space is the child's from here, not from when it first
+           runs: until then nothing else named it, and every page the
+           fork left shared had an owner the eviction could not find.
+           With memory full, the frames the parent needed before the
+           child ran - for its first write, to its stack on the way out
+           of this call, as for anything it asked for - could come only
+           from free memory: there was no page it could evict. */
+        task64_give_space(child, space);
         task64_inherit_fds(child);   /* open files go with the memory */
         task64_inherit_brk(child);
         task64_mmap_inherit(child);  /* and mapped files too */

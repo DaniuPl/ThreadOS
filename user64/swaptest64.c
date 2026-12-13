@@ -56,12 +56,18 @@
  * The child, then the parent once the child has gone (its pages still
  * marked, though alone now), takes more frames than are free into a
  * memfd, where nothing can evict them: only the shared pages can make
- * room. Then each reads all of its memory back.
+ * room. Then each reads all of its memory back. And the parent first,
+ * before the child has run at all: the fork made the child's space, but
+ * the kernel named it the child's only when the child first ran, so the
+ * eviction found one owner of two for every page left shared and took
+ * none - the parent's first frames after the fork could come only from
+ * free memory, and here its memfd was refused.
  *
  * Usage: run swaptest64 [MiB] (14 by default).
  *        runw swaptest64 <MiB> hold <file>
  *        run swaptest64 <MiB> fork
  *        run swaptest64 <MiB> cowfull
+ *        run swaptest64 <MiB> cowfirst
  *        run swaptest64 <MiB> edge
  *        runw swaptest64 <MiB> shrink <file>
  */
@@ -231,22 +237,56 @@ static uint64_t free_frames(void)
     return (si.ram_kib - si.used_kib) / 4;
 }
 
+/* HOARD_OVER pages more than are free now, in whole steps */
+static uint64_t hoard_want(void)
+{
+    return (free_frames() + HOARD_OVER + HOARD_STEP - 1) / HOARD_STEP *
+           HOARD_STEP;
+}
+
+/* "<who>held <got> of the <want> pages asked for, ..." in one write:
+   the other side of a fork may be printing too, and a line written in
+   pieces comes out with its lines in between */
+static void say_held(const char *who, uint64_t got, uint64_t want)
+{
+    char line[160];
+    int n = 0;
+    const char *parts[3] = { "held ", " of the ", " pages asked for, " };
+    uint64_t nums[3] = { got, want, HOARD_OVER };
+    while (*who && n < 60)
+        line[n++] = *who++;
+    for (int k = 0; k < 3; k++) {
+        for (const char *t = parts[k]; *t; t++)
+            line[n++] = *t;
+        char tmp[24];
+        utoa(nums[k], tmp);
+        for (int i = 0; tmp[i]; i++)
+            line[n++] = tmp[i];
+    }
+    for (const char *t = " more than were free\n"; *t; t++)
+        line[n++] = *t;
+    line[n] = '\0';
+    print(line);
+}
+
 /* Frames held where nothing evicts them: a memfd grown a few pages at
-   a time, up to HOARD_OVER pages more than are free now or until the
-   kernel has no frame to give. Reports how far it got. */
+   a time, up to 'want' or until the kernel has no frame to give.
+   Reports how far it got. */
+static int hoard_into(const char *who, int fd, uint64_t want)
+{
+    uint64_t got = 0;
+    while (fd >= 0 && got < want &&
+           sys_ftruncate(fd, (got + HOARD_STEP) * PAGE_MARK) == 0)
+        got += HOARD_STEP;
+    say_held(who, got, want);
+    return got == want ? 0 : 1;
+}
+
 static int hoard(const char *who, int *fd)
 {
-    uint64_t want = (free_frames() + HOARD_OVER + HOARD_STEP - 1) /
-                    HOARD_STEP * HOARD_STEP;
-    uint64_t got = 0;
+    uint64_t want = hoard_want();
     *fd = sys_memfd();
-    while (*fd >= 0 && got < want &&
-           sys_ftruncate(*fd, (got + HOARD_STEP) * PAGE_MARK) == 0)
-        got += HOARD_STEP;
-    report(who, "held ", got, "");
-    report("", " of the ", want, "");
-    report("", " pages asked for, ", HOARD_OVER, " more than were free\n");
-    return got == want ? 0 : 1;
+    return hoard_into(who, *fd, want);
 }
 
 static int cowfull(uint64_t mib)
@@ -290,6 +330,163 @@ static int cowfull(uint64_t mib)
     if (fd >= 0)
         sys_close(fd);
     return bad || held || code != 0;
+}
+
+/* Frames the fork itself takes before the parent asks for any: the
+   child's page tables, its kernel stack, the rest of a new task */
+#define FORK_ROOM 64
+#define COWFIRST_TRIES 5
+
+/* Whether the child has run: its first act is to empty a memfd of one
+   page that both of them hold */
+static int child_ran(int mark)
+{
+    struct fdinfo64 fi;
+    return sys_fdinfo(mark, &fi) != 0 || fi.size == 0;
+}
+
+/* One fork with the parent first. Returns 0 when the parent came first
+   and held all it asked for, 1 when the try went wrong, 2 when the
+   child ran before the parent's first call that had to evict and the
+   try shows nothing. */
+static int cowfirst_try(uint64_t *p, uint64_t pages, uint64_t mib, int n)
+{
+    /* The rest of memory where nothing evicts it, short of the room
+       the fork needs: only the shared pages can make more */
+    int full = sys_memfd();
+    uint64_t free = free_frames();
+    if (full < 0 || free <= FORK_ROOM ||
+        sys_ftruncate(full, (free - FORK_ROOM) * PAGE_MARK) != 0) {
+        report("[swaptest64] ", "try ", (uint64_t)n,
+               " could not be made: memory could not be filled\n");
+        return 1;
+    }
+    int mark = sys_memfd();
+    int fd = sys_memfd();
+    if (mark < 0 || fd < 0 || sys_ftruncate(mark, PAGE_MARK) != 0) {
+        report("[swaptest64] ", "try ", (uint64_t)n,
+               " could not be made: no memfd\n");
+        return 1;
+    }
+    uint64_t want = hoard_want();
+
+    report("[swaptest64] ", "forking with ", mib, " MiB shared, try ");
+    report("", "", (uint64_t)n, "\n");
+    uint64_t tick = sys_ticks();
+    while (sys_ticks() == tick)
+        ;
+    int64_t child = sys_fork();
+    if (child < 0) {
+        report("[swaptest64] ", "try ", (uint64_t)n,
+               " could not be made: fork refused\n");
+        return 1;
+    }
+    if (child == 0) {
+        sys_ftruncate(mark, 0);
+        sys_exit(verdict("[swaptest64 child] ", p, pages));
+    }
+
+    /* The mark is read before every call up to the first one that
+       starts with fewer frames free than it takes, or is refused: what
+       counts is whether the child had run before the parent needed an
+       eviction. A call runs with interrupts off and the eviction polls
+       the disk, so the child can run only at a call's return, on a
+       tick that came during it - as it does after the long calls that
+       evict, which is no longer the case being tested. A call that
+       evicted with a few frames still free (the kernel's own heap
+       took one) is read past: the next reading then finds the child
+       run, and the try counts for nothing rather than for a pass. */
+    uint64_t got = 0;
+    int early = 1, refused = 0;
+    while (got < want) {
+        int last = free_frames() < HOARD_STEP;
+        early = child_ran(mark);
+        if (sys_ftruncate(fd, (got + HOARD_STEP) * PAGE_MARK) != 0) {
+            refused = 1;
+            break;
+        }
+        got += HOARD_STEP;
+        if (last)
+            break;
+    }
+    /* Not after a refusal: the child may have run at its return, and
+       the next call would find both owners even on the old kernel */
+    while (!refused && got < want &&
+           sys_ftruncate(fd, (got + HOARD_STEP) * PAGE_MARK) == 0)
+        got += HOARD_STEP;
+    say_held("[swaptest64 parent] ", got, want);
+    print(early ? "[swaptest64 parent] the child had run before memory "
+                  "ran out\n"
+                : "[swaptest64 parent] the child had not run yet when "
+                  "memory ran out\n");
+    int bad = verdict("[swaptest64 parent] ", p, pages);
+    sys_close(fd);
+    sys_close(full);
+    int code = -1;
+    if (sys_wait(&code) != child) {
+        print("[swaptest64] the child was not waited for\n");
+        return 1;
+    }
+    sys_close(mark);
+    if (code < 0)
+        print("[swaptest64] the child was killed\n");
+    else
+        report("[swaptest64] ", "the child ended with code ", (uint64_t)code,
+               "\n");
+    /* Short with the child run first is wrong as well: then the old
+       kernel too finds both owners of every shared page */
+    if (got != want) {
+        report("[swaptest64] ", "the parent did NOT hold all it asked for "
+               "in try ", (uint64_t)n,
+               early ? ", the child having run first\n"
+                     : ", before the child had run\n");
+        return 1;
+    }
+    if (bad || code != 0)
+        return 1;
+    if (early) {
+        report("[swaptest64] ", "the child ran first in try ", (uint64_t)n,
+               ", which shows nothing\n");
+        return 2;
+    }
+    report("[swaptest64] ", "the parent came first in try ", (uint64_t)n,
+           " and held all it asked for\n");
+    return 0;
+}
+
+/* The parent first, before the child has run at all. That needs a fork
+   that does not outlast a tick: a system call runs with interrupts off,
+   a tick that came during it is taken on the way out, and the scheduler
+   then gives the processor to the next task in line - the child, just
+   put there. A fork of all of memory takes longer than a tick, so the
+   child ran first, every time, and the shared pages had both owners
+   named before the parent wanted a frame. So memory is filled by a
+   memfd the fork does not copy, what the fork leaves shared is 'mib'
+   MiB, the fork comes right after a tick, and the parent's first calls
+   after it ask for more frames than are free. A try the child got into
+   first anyway shows nothing, and another one is made. */
+static int cowfirst(uint64_t mib)
+{
+    uint64_t pages = mib * 1024u * 1024u / PAGE_MARK;
+    uint64_t *p = sys_sbrk((int64_t)((pages + 1) * PAGE_MARK));
+    if (!p) {
+        report("[swaptest64] ", "sbrk refused ", mib, " MiB\n");
+        return 1;
+    }
+    p = (uint64_t *)(((uintptr_t)p + PAGE_MARK - 1) &
+                     ~(uintptr_t)(PAGE_MARK - 1));
+    for (uint64_t i = 0; i < pages; i++)
+        for (uint64_t w = 0; w < WORDS; w++)
+            p[i * WORDS + w] = word(i, w);
+
+    for (int n = 1; n <= COWFIRST_TRIES; n++) {
+        int r = cowfirst_try(p, pages, mib, n);
+        if (r != 2)
+            return r;
+    }
+    report("[swaptest64] ", "the child ran first in all ", COWFIRST_TRIES,
+           " tries\n");
+    return 1;
 }
 
 #define REGION (2u * 1024 * 1024)
@@ -438,6 +635,8 @@ void _start(int argc, char **argv)
         sys_exit(forked(mib));
     if (argc > 2 && same(argv[2], "cowfull"))
         sys_exit(cowfull(mib));
+    if (argc > 2 && same(argv[2], "cowfirst"))
+        sys_exit(cowfirst(mib));
     if (argc > 2 && same(argv[2], "edge"))
         sys_exit(edge(mib));
     if (argc > 3 && same(argv[2], "shrink"))

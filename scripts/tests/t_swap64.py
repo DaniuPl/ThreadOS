@@ -26,7 +26,11 @@ marked to be copied on the next write - pages the eviction passed over,
 so that with nothing else in memory the first frame either side needed
 came from nowhere and the program was killed. The child, then the
 parent alone, hold more frames than are free where nothing can evict
-them; only the shared pages can make the room.
+them; only the shared pages can make the room. And the parent first,
+before the child has run: the space the fork made was named the
+child's only when the child first ran, so the eviction found no second
+owner for any shared page, and the frames the parent asked for right
+after the fork were refused.
 """
 
 import os
@@ -48,6 +52,7 @@ from ptest import check, summary, make_iso64, no64, _kernel_define
 # bigger, and what the program asks for is reckoned from what 'mem'
 # says is free once the system is up.
 RAM_MIB = 128
+COWFIRST_MIB = 4            # shared by the parent-first fork
 # How far beyond the free memory the program reaches: every page of it
 # has to go out to the swap file (8 MiB) and back, with room to spare
 OVER_MIB = 5
@@ -304,6 +309,69 @@ def main():
                   shared1 - shared0 >= HOARD_OVER)
             after = swap_stat(q)
             check("and with both gone the swap file is empty again (%s)"
+                  % (after[2] if after else "-"),
+                  after is not None and after[2] == 0)
+
+            # The same with the parent first: it holds the frames as
+            # soon as the fork returns, before the child has run at all.
+            # The child's space exists from the fork on; a kernel that
+            # named it the child's only when the child first ran found
+            # one owner of two for every shared page, evicted none, and
+            # refused the parent its frames. Memory is filled with a
+            # memfd and only a few MiB are shared: a fork of all of
+            # memory outlasts a tick, and the tick taken on its way out
+            # runs the child first.
+            mem = q.command("mem", "thread64>", timeout=20)
+            m = re.search(r"shared pages to disk (\d+)", mem)
+            shared0 = int(m.group(1)) if m else None
+            out = q.command("run swaptest64 %d cowfirst" % COWFIRST_MIB,
+                            "[swaptest64] done", timeout=600, line=True)
+            # A try counts only if the child had not run yet when the
+            # parent's memory ran out: the child empties a mark as its
+            # first act, and the parent reads it before each call up to
+            # the first that has to evict
+            tries = out.split("[swaptest64] forking with ")
+            last = tries[-1] if len(tries) > 1 else ""
+            held = re.search(r"\[swaptest64 parent\] held (\d+) of the "
+                             r"(\d+) pages asked for", last)
+            end = re.search(r"\[swaptest64\] (the parent came first[^\n]*|"
+                            r"the parent did NOT[^\n]*|the child ran first "
+                            r"in all[^\n]*|try \d+ could not be made[^\n]*)",
+                            out)
+            check("in one of the tries the parent came first (%s)"
+                  % (end.group(1) if end else "-"),
+                  "the child had not run yet when memory ran out" in last)
+            check("right after that fork, with memory full, the parent "
+                  "holds %d frames more than were free (%s)"
+                  % (HOARD_OVER, held.group(0) if held else "-"),
+                  end is not None and
+                  end.group(1).startswith("the parent came first") and
+                  held is not None and held.group(1) == held.group(2) and
+                  int(held.group(2)) >= HOARD_OVER)
+            for who in ("parent", "child"):
+                said = re.findall(r"\[swaptest64 %s\] ([^\n]*pages[^\n]*"
+                                  r"whole|WRONG[^\n]*)" % who, out)
+                check("the %s reads all of its memory back in every try (%s)"
+                      % (who, "; ".join(said) if said else "-"),
+                      len(said) == len(tries) - 1 and len(said) > 0 and
+                      all(x.startswith("all") for x in said))
+            codes = re.findall(r"\[swaptest64\] the child ended with code "
+                               r"(\d+)", out)
+            check("every child ended well and so did the parent (%s)"
+                  % ",".join(codes),
+                  len(codes) == len(tries) - 1 and len(codes) > 0 and
+                  all(c == "0" for c in codes) and
+                  "[swaptest64] done, exit code 0" in out)
+            mem = q.command("mem", "thread64>", timeout=20)
+            m = re.search(r"shared pages to disk (\d+)", mem)
+            shared1 = int(m.group(1)) if m else None
+            check("the room was made of shared pages again (%s went to "
+                  "disk)" % ((shared1 - shared0) if shared0 is not None and
+                             shared1 is not None else "-"),
+                  shared0 is not None and shared1 is not None and
+                  shared1 - shared0 >= HOARD_OVER)
+            after = swap_stat(q)
+            check("and the swap file is empty once both are gone (%s)"
                   % (after[2] if after else "-"),
                   after is not None and after[2] == 0)
         finally:

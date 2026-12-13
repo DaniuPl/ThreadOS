@@ -13692,3 +13692,36 @@ works and is checked by `make test`.
       its checks fail - the AML ran in spite of the word, and the
       tables were found by searching the BIOS areas; with them both
       pass, and so do the 18 boot and memory groups around them.
+- [x] **A forked child's memory has its owner from the fork on**
+      (kernel64/proc64.c, kernel64/task64.c, kernel64/task64.h,
+      user64/swaptest64.c, scripts/tests/t_swap64.py)
+      A page the fork leaves shared is evicted only when every entry
+      that names it is found, and the eviction looks for them in the
+      spaces of the tasks it can see. The child's space was made by
+      the fork but named the child's only when the child first ran, so
+      until then each shared page had one owner found of two and
+      stayed in memory. With memory full, the first frames the parent
+      needed after the fork - for its first write to its stack, or for
+      anything it asked for - could come only from free memory: there
+      was nothing it could evict. proc64_fork now gives the child its
+      space as soon as the task exists (task64_give_space); the child
+      still enters it when it first runs.
+      The bug hides on a machine of one core: a system call runs with
+      interrupts off, a tick that comes during it is taken on the way
+      out, and the scheduler gives the processor to the next task in
+      line - the child, put there by the fork. A fork of all of memory
+      lasts longer than a tick, so the child ran first and named its
+      space before the parent wanted a frame; the first version of the
+      test passed on the old kernel in 9 runs of 10. 'swaptest64 4
+      cowfirst' therefore fills memory with a memfd, which the fork
+      does not copy and nothing evicts, leaves 4 MiB shared, forks
+      right after a tick, and has the parent take 256 frames more than
+      are free into another memfd: only the shared pages can make the
+      room. The child's first act is to empty a memfd of one page; the
+      parent looks at it right before its first call that has to
+      evict, and a try the child got into first counts for nothing
+      (up to five are made). Before the change swap64 fails 3 checks
+      in each of 6 runs, every time in the first try and with the
+      child not yet run - the parent held 48 of the 320 pages it asked
+      for, was refused the rest, and no shared page went to disk; with
+      it all pass.
