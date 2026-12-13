@@ -192,6 +192,24 @@ int swap_share_slot(int slot, uint32_t gen)
     return ok ? 0 : -1;
 }
 
+int swap_more_refs(int slot, uint32_t gen, uint32_t more)
+{
+    irqflags_t flags = spin_lock_irq(&lock);
+    int ok = live(slot, gen) && slot_refs[slot] + more <= 0xFFFF;
+    if (ok)
+        slot_refs[slot] += (uint16_t)more;
+    spin_unlock_irq(&lock, flags);
+    return ok ? 0 : -1;
+}
+
+uint32_t swap_slot_refs(int slot, uint32_t gen)
+{
+    irqflags_t flags = spin_lock_irq(&lock);
+    uint32_t n = live(slot, gen) ? slot_refs[slot] : 0;
+    spin_unlock_irq(&lock, flags);
+    return n;
+}
+
 /* The slot is free now: what it kept goes back to the pool. Under the
    lock; the frame is freed by the caller, after it. */
 static uint32_t emptied(int slot)

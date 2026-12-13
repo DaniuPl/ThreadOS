@@ -49,9 +49,19 @@
  * gives all of it back, waits while the test looks at the swap file,
  * then grows the heap again and reads it.
  *
+ * And forking with memory full: after the fork every page of the two is
+ * shared, to be copied on the first write, and such pages were passed
+ * over by the eviction - with nothing else in memory, the first page
+ * either of them needed came from nowhere and the program was killed.
+ * The child, then the parent once the child has gone (its pages still
+ * marked, though alone now), takes more frames than are free into a
+ * memfd, where nothing can evict them: only the shared pages can make
+ * room. Then each reads all of its memory back.
+ *
  * Usage: run swaptest64 [MiB] (14 by default).
  *        runw swaptest64 <MiB> hold <file>
  *        run swaptest64 <MiB> fork
+ *        run swaptest64 <MiB> cowfull
  *        run swaptest64 <MiB> edge
  *        runw swaptest64 <MiB> shrink <file>
  */
@@ -210,6 +220,78 @@ static int forked(uint64_t mib)
     return verdict("[swaptest64 parent] ", p, pages) || code != 0;
 }
 
+#define HOARD_OVER 256          /* pages beyond the free ones */
+#define HOARD_STEP 16
+
+static uint64_t free_frames(void)
+{
+    struct sysinfo64 si;
+    if (sys_sysinfo(&si) != 0 || si.ram_kib < si.used_kib)
+        return 0;
+    return (si.ram_kib - si.used_kib) / 4;
+}
+
+/* Frames held where nothing evicts them: a memfd grown a few pages at
+   a time, up to HOARD_OVER pages more than are free now or until the
+   kernel has no frame to give. Reports how far it got. */
+static int hoard(const char *who, int *fd)
+{
+    uint64_t want = (free_frames() + HOARD_OVER + HOARD_STEP - 1) /
+                    HOARD_STEP * HOARD_STEP;
+    uint64_t got = 0;
+    *fd = sys_memfd();
+    while (*fd >= 0 && got < want &&
+           sys_ftruncate(*fd, (got + HOARD_STEP) * PAGE_MARK) == 0)
+        got += HOARD_STEP;
+    report(who, "held ", got, "");
+    report("", " of the ", want, "");
+    report("", " pages asked for, ", HOARD_OVER, " more than were free\n");
+    return got == want ? 0 : 1;
+}
+
+static int cowfull(uint64_t mib)
+{
+    uint64_t pages = mib * 1024u * 1024u / PAGE_MARK;
+    uint64_t *p = sys_sbrk((int64_t)((pages + 1) * PAGE_MARK));
+    if (!p) {
+        report("[swaptest64] ", "sbrk refused ", mib, " MiB\n");
+        return 1;
+    }
+    p = (uint64_t *)(((uintptr_t)p + PAGE_MARK - 1) &
+                     ~(uintptr_t)(PAGE_MARK - 1));
+    for (uint64_t i = 0; i < pages; i++)
+        for (uint64_t w = 0; w < WORDS; w++)
+            p[i * WORDS + w] = word(i, w);
+
+    report("[swaptest64] ", "forking with ", mib, " MiB\n");
+    int64_t child = sys_fork();
+    if (child < 0) {
+        print("[swaptest64] fork refused\n");
+        return 1;
+    }
+    int fd;
+    if (child == 0) {
+        int held = hoard("[swaptest64 child] ", &fd);
+        sys_exit(verdict("[swaptest64 child] ", p, pages) || held);
+    }
+
+    int code = -1;
+    if (sys_wait(&code) != child) {
+        print("[swaptest64] the child was not waited for\n");
+        return 1;
+    }
+    if (code < 0)
+        print("[swaptest64] the child was killed\n");
+    else
+        report("[swaptest64] ", "the child ended with code ", (uint64_t)code,
+               "\n");
+    int held = hoard("[swaptest64 parent] ", &fd);
+    int bad = verdict("[swaptest64 parent] ", p, pages);
+    if (fd >= 0)
+        sys_close(fd);
+    return bad || held || code != 0;
+}
+
 #define REGION (2u * 1024 * 1024)
 #define EDGES 16
 #define FALL 4
@@ -354,6 +436,8 @@ void _start(int argc, char **argv)
         sys_exit(hold(mib, argv[3]));
     if (argc > 2 && same(argv[2], "fork"))
         sys_exit(forked(mib));
+    if (argc > 2 && same(argv[2], "cowfull"))
+        sys_exit(cowfull(mib));
     if (argc > 2 && same(argv[2], "edge"))
         sys_exit(edge(mib));
     if (argc > 3 && same(argv[2], "shrink"))

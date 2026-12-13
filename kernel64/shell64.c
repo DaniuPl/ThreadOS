@@ -164,9 +164,10 @@ static void cmd_mem(void)
     uint32_t used = pmm_used_frames();
     printk("Memory: %u KiB RAM, frames %u/%u used (%u KiB free)\n",
            pmm_ram_kib(), used, total, (total - used) * 4);
-    printk("Paging: identity-mapped %u MiB, split pages %u\n",
+    printk("Paging: identity-mapped %u MiB, split pages %u, "
+           "shared pages to disk %u\n",
            (uint32_t)(paging64_identity_top() / (1024 * 1024)),
-           paging64_cow_splits());
+           paging64_cow_splits(), paging64_shared_out());
 
     uint32_t wuz, not_at_all, wout, win;
     swap_stats(&wuz, &not_at_all, &wout, &win);

@@ -13537,3 +13537,54 @@ works and is checked by `make test`.
       Split off: proc64_mmap_file takes its address before it reads the
       file's block numbers, which can sleep too. No test hit that
       window, so it stays open until one does.
+
+- [x] **A fork with memory full: shared pages go to the swap file
+      and come back shared** (kernel64/paging64.c, kernel/swap.c,
+      kernel64/task64.c, kernel64/isr64.c, kernel64/shell64.c,
+      user64/swaptest64.c, scripts/tests/t_swap64.py)
+      After a fork every writable page of both sides is shared, marked
+      to be copied on the next write. Eviction passed over such pages,
+      and over any frame with more than one owner. A program that
+      filled memory and forked left nothing that could go to disk, so
+      the first frame either side needed came from nowhere: the first
+      write to the child's stack, a new page of the parent's heap. The
+      side that asked was killed with a page fault on its own memory.
+      Eviction now takes such a page for every space at once. A fork
+      keeps the addresses, so the other owners are looked for at the
+      same address in the other spaces. The page goes only when the
+      entries found are every owner its frame counts. All the entries
+      become one slot's under the tables' lock, the slot holding the
+      page's rights from before the fork. The disk gets the page once,
+      and the frame is freed once per owner. Coming back, a page whose
+      slot several entries name is put back for all of them at once,
+      as one frame marked to be copied again. The first version gave
+      each side a copy of its own instead. A child reading the memory
+      it shared with its parent then doubled it page by page, until
+      neither memory nor the swap file had room: the fork case below
+      killed the child. A write fault that finds its page gone to
+      disk in the meantime is told to repeat, which faults the page
+      in; taken for a refusal, it had killed the program, and the
+      check of a user range for writing looks at the page again after
+      such a fault rather than call it writable. Swap-in is reached
+      from kernel threads too - the shell's format empties the swap
+      file through swap_let_go - and those hold the big lock with
+      interrupts on; a switch between finding the other owners and
+      changing their entries would let an owner exit and free the
+      tables being written, so that stretch runs with interrupts off.
+      The search for owners lives in a function of its own, so its
+      arrays are not on the eviction sweep's stack for the whole sweep.
+      'mem' counts the shared pages sent to disk.
+      swaptest64 'cowfull' fills what is free, forks, and has the child
+      hold 256 frames more than are free in a memfd, where nothing can
+      evict them, and read all of its memory. Then the parent, alone
+      with its pages still marked, does the same. swap64 checks that
+      both get every frame they asked for and read all of their memory
+      back, that both end well, and that the room was made of shared
+      pages. On the kernel before this change 4 of its 25 checks fail:
+      the child holds none of its 272 pages before it is killed, and
+      the parent 32 of 288. With eviction alone, and no sharing on the
+      way back, 4 fail as well, the fork case's child among them. With
+      both, all 25 pass. The fork case now sends twice as many pages
+      to disk, since the shared pages take their turn too; it used to
+      keep them all in memory and duplicate the pages already in the
+      swap file instead.

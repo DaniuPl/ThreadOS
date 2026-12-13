@@ -144,6 +144,9 @@ int task64_id_current(void);
 /* The task's virtual console (inherited from the parent) */
 /* Handing pages out to disk when the PMM has no free frames left */
 int task64_reclaim_page(void);
+/* The address spaces of the live tasks, each once, at most 'max' of
+   them in 'out': how many */
+int task64_spaces(uint64_t *out, int max);
 /* Every page of every program that lies in the swap file brought back
    into memory (with the big lock held, and no new ones going out):
    how many came back, or -1 when one did not */

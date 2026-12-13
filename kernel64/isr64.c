@@ -278,7 +278,8 @@ void isr64_handler(struct regs *r)
        present and the frame under it changes. */
     if (r->int_no == 14) {
         uint64_t cr2 = read_cr2();
-        if (((r->err_code & 0x02) && paging64_handle_cow(cr2)) ||
+        if (((r->err_code & 0x02) &&
+             paging64_handle_cow(cr2, (int)(r->err_code & 0x01))) ||
             (z_ring3 && !(r->err_code & 0x01) && demand_page_nolock(cr2))) {
             count_nolock();
             /* A thread that only touches new memory still takes a
@@ -335,7 +336,7 @@ static void isr64_dispatch(struct regs *r)
          * ring - with write protection enabled the kernel gets a fault
          * here too when it writes to a process's memory. */
         if (r->int_no == 14 && (r->err_code & 0x02) &&
-            paging64_handle_cow(read_cr2()))
+            paging64_handle_cow(read_cr2(), (int)(r->err_code & 0x01)))
             return;
 
         /* A page that is not there. For a program that may be a page of

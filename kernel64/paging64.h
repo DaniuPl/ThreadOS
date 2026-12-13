@@ -123,11 +123,17 @@ uint64_t paging64_new_space(void);        /* 0 = it did not work */
 uint64_t paging64_clone_space(uint64_t src);   /* a copy for fork() */
 
 /* An attempted write to a page shared after a fork. Returns 1 when the
-   page has been split and the program may try again. */
-int paging64_handle_cow(uint64_t virt);
+   page has been split and the program may try again. 'present': the
+   write found the page there (a protection fault, or a check of the
+   entry), so a page gone to the swap file since is a reason to try
+   again too - the next attempt faults on its absence and brings it
+   back. */
+int paging64_handle_cow(uint64_t virt, int present);
 
 /* How many pages really had to be copied */
 uint32_t paging64_cow_splits(void);
+/* Pages several spaces mapped, sent to the swap file for all of them */
+uint32_t paging64_shared_out(void);
 uint64_t paging64_current_space(void);
 void paging64_switch(uint64_t space);
 void paging64_free_space(uint64_t space);

@@ -20,6 +20,13 @@ And the edge of memory: a page whose 2 MiB has no page table yet,
 touched with exactly one frame free, needs two. The fault served
 without the big lock took the one, found none for the table and could
 not evict, and the program faulted on the same page forever.
+
+And a fork with memory full: every page of both sides shared after it,
+marked to be copied on the next write - pages the eviction passed over,
+so that with nothing else in memory the first frame either side needed
+came from nowhere and the program was killed. The child, then the
+parent alone, hold more frames than are free where nothing can evict
+them; only the shared pages can make the room.
 """
 
 import os
@@ -55,6 +62,9 @@ FORK_OVER_MIB = 3
 # comes back to it
 EDGE_OVER_MIB = 4
 EDGES = _kernel_define("user64/swaptest64.c", "EDGES")
+# What the program that forks with memory full holds beyond the free
+# frames, in the child and then in the parent
+HOARD_OVER = _kernel_define("user64/swaptest64.c", "HOARD_OVER")
 # What of a program that gave its heap back may still lie in the swap
 # file: its code, data and stack, which the sweep can take as well
 SHRINK_LEFT = 16
@@ -250,6 +260,52 @@ def main():
             check("grown again, the heap reads as zeros (%s)"
                   % (m.group(1).strip() if m else "-"),
                   m is not None and "pages read as zeros" in m.group(1))
+
+            # A fork with memory full: the program fills what is free,
+            # and after the fork every page of it is shared with the
+            # child, marked to be copied on the next write. The child
+            # holds more frames than are free in a memfd, where nothing
+            # can evict them, and reads all of its memory; then the
+            # parent, alone now with pages still marked, does the same.
+            # Only the shared pages can make that room.
+            mem = q.command("mem", "thread64>", timeout=20)
+            m = re.search(r"\((\d+) KiB free\)", mem)
+            free_kib = int(m.group(1)) if m else RAM_MIB * 1024
+            m = re.search(r"shared pages to disk (\d+)", mem)
+            shared0 = int(m.group(1)) if m else None
+            request = free_kib // 1024
+            out = q.command("run swaptest64 %d cowfull" % request,
+                            "[swaptest64] done", timeout=300, line=True)
+            for who in ("child", "parent"):
+                held = re.search(r"\[swaptest64 %s\] held (\d+) of the "
+                                 r"(\d+) pages asked for" % who, out)
+                check("after a fork with memory full the %s holds %d frames "
+                      "more than were free (%s)"
+                      % (who, HOARD_OVER,
+                         held.group(0) if held else "-"),
+                      held is not None and
+                      held.group(1) == held.group(2) and
+                      int(held.group(2)) >= HOARD_OVER)
+                said = re.search(r"\[swaptest64 %s\] ([^\n]*pages[^\n]*"
+                                 r"whole|WRONG[^\n]*)" % who, out)
+                check("and reads all of its memory back (%s)"
+                      % (said.group(1) if said else "-"),
+                      said is not None and said.group(1).startswith("all"))
+            check("the child ended well and so did the parent",
+                  "[swaptest64] the child ended with code 0" in out and
+                  "[swaptest64] done, exit code 0" in out)
+            mem = q.command("mem", "thread64>", timeout=20)
+            m = re.search(r"shared pages to disk (\d+)", mem)
+            shared1 = int(m.group(1)) if m else None
+            check("the room was made of shared pages (%s went to disk)"
+                  % ((shared1 - shared0) if shared0 is not None and
+                     shared1 is not None else "-"),
+                  shared0 is not None and shared1 is not None and
+                  shared1 - shared0 >= HOARD_OVER)
+            after = swap_stat(q)
+            check("and with both gone the swap file is empty again (%s)"
+                  % (after[2] if after else "-"),
+                  after is not None and after[2] == 0)
         finally:
             q.close()
     finally:

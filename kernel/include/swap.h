@@ -42,6 +42,12 @@ int swap_alloc_slot(uint32_t *gen);
 int swap_share_slot(int slot, uint32_t gen);
 /* An entry that named the use no longer does */
 void swap_free_slot(int slot, uint32_t gen);
+/* 'more' entries naming a use whose page is still on its way out: a
+   page several spaces map goes to the disk once, for all of them
+   (kernel64/paging64.c). 0, or -1 when the use is over. */
+int swap_more_refs(int slot, uint32_t gen, uint32_t more);
+/* How many entries name the use: 0 when it is over */
+uint32_t swap_slot_refs(int slot, uint32_t gen);
 
 /* Moves 4 KiB between a frame and the disk. swap_write: 1 = the frame
    is the caller's to free (the page is on the disk, or nobody names it

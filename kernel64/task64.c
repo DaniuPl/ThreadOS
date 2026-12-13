@@ -1686,6 +1686,27 @@ static uint64_t space_after(int after, int *id)
     return found;
 }
 
+int task64_spaces(uint64_t *out, int max)
+{
+    int n = 0;
+    irqflags_t flags = irq_save();
+    spin_lock(&lock);
+    struct task64 *t = current;
+    do {
+        if (t->space && t->state != TASK_ZOMBIE) {
+            int k = 0;
+            while (k < n && out[k] != t->space)
+                k++;
+            if (k == n && n < max)
+                out[n++] = t->space;
+        }
+        t = t->next;
+    } while (t != current);
+    spin_unlock(&lock);
+    irq_restore(flags);
+    return n;
+}
+
 static int space_alive(uint64_t space)
 {
     irqflags_t flags = irq_save();

@@ -758,6 +758,22 @@ static inline int64_t sys_sysinfo(struct sysinfo64 *out)
     return syscall64(SYS64_SYSINFO, (int64_t)(uintptr_t)out, 0);
 }
 
+#define SYS64_FTRUNCATE 88
+
+/* Memory that is no file's: a descriptor of size 0 whose pages the
+   kernel makes, zeroed, as it grows (kernel/ipc.c). Mapped by nobody,
+   they are nothing the swap file can take. */
+static inline int sys_memfd(void)
+{
+    return (int)syscall64_3(SYS64_IPC, 6 /* IPC_MEMFD */, 0, 0);
+}
+
+/* A file or a memfd made 'size' bytes long: 0, or below 0 */
+static inline int64_t sys_ftruncate(int fd, uint64_t size)
+{
+    return syscall64(SYS64_FTRUNCATE, fd, (int64_t)size);
+}
+
 /* A file seen as memory.
  *
  * Returns the address at which the file's contents are visible and

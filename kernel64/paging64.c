@@ -25,6 +25,8 @@
 #include "../kernel/include/printk.h"
 #include "../kernel/include/swap.h"
 #include "../kernel/include/shm.h"
+#include "../kernel/include/biglock.h"
+#include "task64.h"
 
 #define PTE_PRESENT 0x001
 #define PTE_WRITE   0x002
@@ -618,14 +620,20 @@ static int user_access(uint64_t virt, uint64_t len, int write)
     int program = (uint64_t)(uintptr_t)top != (uint64_t)(uintptr_t)pml4;
 
     for (uint64_t va = virt & ~0xFFFULL; va < virt + len; va += 4096) {
-        uint64_t e = user_entry(top, va);
-        if (!e && program && isr64_page_in(va))
-            e = user_entry(top, va);
-        if (!e)
-            return 0;
-        if (write && !(e & PG_WRITE) &&
-            (!(e & PG_COW) || !paging64_handle_cow(va)))
-            return 0;
+        /* Looked at again after a split: the split's frame may have
+           been made by evicting this very page, shared and all, and a
+           page answered for must be there for the write that follows */
+        for (int tries = 0;; tries++) {
+            uint64_t e = user_entry(top, va);
+            if (!e && program && isr64_page_in(va))
+                e = user_entry(top, va);
+            if (!e)
+                return 0;
+            if (!write || (e & PG_WRITE))
+                break;
+            if (!(e & PG_COW) || tries == 4 || !paging64_handle_cow(va, 1))
+                return 0;
+        }
     }
     return 1;
 }
@@ -808,7 +816,7 @@ uint64_t paging64_clone_space(uint64_t src)
  *
  * Returns 1 when the page was split and the program can retry the
  * write; 0 means this was not a fault of that kind. */
-int paging64_handle_cow(uint64_t virt)
+int paging64_handle_cow(uint64_t virt, int present)
 {
     uint64_t *top = root_now();
     if (!top)
@@ -841,9 +849,17 @@ int paging64_handle_cow(uint64_t virt)
         i = (int)((virt >> 12) & 0x1FF);
         if (!(pt[i] & PTE_PRESENT) || !(pt[i] & PG_COW)) {
             /* Somebody split it a moment ago - which is an answer too:
-               the instruction may be repeated and will go through */
-            int done = (pt[i] & PTE_PRESENT) && (pt[i] & PG_WRITE) &&
-                       !(pt[i] & PG_COW);
+               the instruction may be repeated and will go through. So
+               is a page found there by the write that went to the swap
+               file since (shared pages go too, take_shared): repeated,
+               the access faults on its absence, and that brings it
+               back - taken for a refusal, it killed a program that had
+               only written to its own memory. A write that found it
+               absent already is not told so: told to repeat, it would
+               fault on it here for ever. */
+            int done = ((pt[i] & PTE_PRESENT) && (pt[i] & PG_WRITE) &&
+                        !(pt[i] & PG_COW)) ||
+                       (present && is_swapped(pt[i]));
             tables_unlock();
             if (fresh)
                 pmm_free_frame(fresh);
@@ -989,9 +1005,10 @@ static int clock_pd, clock_pt;
  * clear it - if nobody touches it before the next sweep, it goes. So
  * we take the ones that really lay fallow.
  *
- * We leave alone shared pages (shm), pages given over to copy-on-write
- * and frames belonging to more than one space: with those, swapping
- * would require counting owners on disk as well.
+ * We leave alone shared memory (shm), mapped files and pages that more
+ * than one space maps read-only. A page marked to be copied on its next
+ * write, the other side of a fork still mapping it or not, goes for
+ * every space at once (take_shared).
  *
  * We walk only the program's gigabyte (PAGING64_USER_PDPT). Kernel
  * memory does not go to disk - and even if it did, there would be
@@ -1016,7 +1033,150 @@ static int clock_pd, clock_pt;
  * could be freed (the disk refused them all) - either way, once
  * anything was taken, the call has slept, and the space may be gone by
  * the time it returns. */
+/* The entry for 'virt' in a space's tables; NULL when a table on the
+   way is missing or the address lies under a 2 MiB page */
+static uint64_t *entry_in(uint64_t space, uint64_t virt)
+{
+    uint64_t *top = (uint64_t *)(uintptr_t)space;
+    uint64_t e = top[(virt >> 39) & 0x1FF];
+    if (!(e & PTE_PRESENT))
+        return (uint64_t *)0;
+    e = table_at(e)[(virt >> 30) & 0x1FF];
+    if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
+        return (uint64_t *)0;
+    e = table_at(e)[(virt >> 21) & 0x1FF];
+    if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
+        return (uint64_t *)0;
+    return &table_at(e)[(virt >> 12) & 0x1FF];
+}
+
 #define RECLAIM_BATCH 32
+
+/* A page marked to be copied on its next write: shared since a fork,
+ * or alone since the other side of it has gone.
+ *
+ * Passed over, such pages were the whole of memory once a big program
+ * forked with memory full: every page of both sides was shared, none
+ * could go to disk, and the first of the two to need a page back from
+ * the swap file found no frame for it and was killed (t_swap64,
+ * cowfull). Pages that were never writable stay shared in memory, as a
+ * library's do: the system keeps those anyway (kernel64/elf64.c), and
+ * looking for their owners on every sweep would cost a walk of every
+ * space for nothing.
+ *
+ * A fork keeps the addresses, so the other owners are looked for at the
+ * same address in the other spaces, and the page goes only when the
+ * entries found there are every owner the frame counts; an owner found
+ * nowhere keeps the page in memory. All the
+ * entries become one slot's under the tables' lock, because the split
+ * of a page written to (paging64_handle_cow) changes its entry under
+ * it with a plain store. The slot keeps the page's rights before the
+ * fork, writable, and the page comes back for every side at once, to
+ * be copied on the next write again (paging64_swap_settle).
+ *
+ * 1 and the slot when the entries were taken, 0 to pass the page over,
+ * -1 when the swap file is full. Under the big lock, which keeps the
+ * other spaces and their tables from going away meanwhile. */
+#define SHARERS 16
+#define SWEEP_SPACES 64
+
+static uint32_t shared_out;
+
+/* Not inlined: its arrays would stay on the sweep's stack through the
+   disk writes that follow, a stack already deep when a frame runs out */
+__attribute__((noinline))
+static int take_shared(uint64_t space, uint64_t *own, uint64_t va,
+                       uint64_t w, uint32_t refs, const uint64_t *spaces,
+                       int nspaces, uint64_t *touched, int *slot_out,
+                       uint32_t *gen_out)
+{
+    uint64_t frame = w & ADDR_MASK;
+    uint64_t *at[SHARERS], was[SHARERS];
+    int of[SHARERS];
+    int n = 0;
+    if (refs == 0 || refs > SHARERS)
+        return 0;
+    at[0] = own;
+    was[0] = w;
+    of[0] = -1;
+    n = 1;
+    for (int s = 0; s < nspaces; s++) {
+        if (spaces[s] == space)
+            continue;
+        uint64_t *e = entry_in(spaces[s], va);
+        uint64_t v = e ? __atomic_load_n(e, __ATOMIC_ACQUIRE) : 0;
+        if (!(v & PTE_PRESENT) || (v & ADDR_MASK) != frame)
+            continue;
+        if ((v & PG_FILE) || !(v & PG_USER) || n == (int)refs)
+            return 0;
+        at[n] = e;
+        was[n] = v;
+        of[n] = s;
+        n++;
+    }
+    if (n != (int)refs)
+        return 0;
+
+    /* The second chance is the page's, not an entry's: a touch by
+       either side is use */
+    int used = 0;
+    for (int k = 0; k < n; k++)
+        used |= (was[k] & PTE_ACCESSED) != 0;
+    if (used) {
+        for (int k = 0; k < n; k++)
+            __atomic_fetch_and(at[k], ~(uint64_t)PTE_ACCESSED,
+                               __ATOMIC_RELAXED);
+        return 0;
+    }
+
+    uint32_t gen;
+    int slot = swap_alloc_slot(&gen);
+    if (slot < 0)
+        return -1;
+    if (n > 1 && swap_more_refs(slot, gen, (uint32_t)(n - 1)) < 0) {
+        swap_cancel_slot(slot, gen);
+        return 0;
+    }
+
+    /* Every entry as it was read, or none: the processor sets the
+       accessed bit without the lock, and a write fault on another core
+       may have split the page since */
+    int k = 0;
+    tables_lock();
+    if (pmm_frame_refs((uint32_t)frame) == refs) {
+        for (; k < n; k++) {
+            uint64_t expect = was[k];
+            uint64_t right = (was[k] & PG_COW)
+                                 ? (was[k] & (PG_USER | PG_NX)) | PG_WRITE
+                                 : was[k];
+            if (!__atomic_compare_exchange_n(at[k], &expect,
+                                             swap_pte(slot, gen, right), 0,
+                                             __ATOMIC_SEQ_CST,
+                                             __ATOMIC_SEQ_CST))
+                break;
+        }
+    }
+    if (k < n) {
+        /* An entry naming a slot is not present: nothing but this lock's
+           holders changes it, so the old one goes back as it was */
+        while (k-- > 0)
+            __atomic_store_n(at[k], was[k], __ATOMIC_SEQ_CST);
+        tables_unlock();
+        swap_cancel_slot(slot, gen);
+        return 0;
+    }
+    tables_unlock();
+    for (k = 1; k < n; k++)
+        *touched |= 1ull << of[k];
+    *slot_out = slot;
+    *gen_out = gen;
+    return 1;
+}
+
+uint32_t paging64_shared_out(void)
+{
+    return shared_out;
+}
 
 int paging64_reclaim_pages(uint64_t space, int want)
 {
@@ -1031,7 +1191,16 @@ int paging64_reclaim_pages(uint64_t space, int want)
         int slot;
         uint32_t gen;
     } taken[RECLAIM_BATCH];
+    uint8_t owners[RECLAIM_BATCH];  /* entries that named the frame */
     int count = 0;
+
+    /* The spaces a shared page is looked for in, listed at the first
+       such page. Not on the stack - deep enough already when a frame
+       runs out - and safe in one place: only the big lock's holder
+       sweeps, and the list is done with before the first sleep. */
+    static uint64_t spaces[SWEEP_SPACES];
+    int nspaces = -1;
+    uint64_t touched = 0;
 
     /* Two sweeps: the first clears the "accessed" bits, the second
        takes. The hand goes round every directory of the program's,
@@ -1056,7 +1225,7 @@ int paging64_reclaim_pages(uint64_t space, int want)
             for (int k = 0; k < 512 && count < want; k++) {
                 int j = (start + k) % 512;
                 uint64_t w = pt[j];
-                if (!(w & PTE_PRESENT) || !(w & PG_USER) || (w & PG_COW))
+                if (!(w & PTE_PRESENT) || !(w & PG_USER))
                     continue;
                 /* There is no point evicting a page of a writable mapping
                    to the swap file - its place on disk is the mapped
@@ -1064,8 +1233,33 @@ int paging64_reclaim_pages(uint64_t space, int want)
                 if (w & PG_FILE)
                     continue;
                 uint64_t frame = w & ADDR_MASK;
-                if (shm_is_shared((uint32_t)frame) ||
-                    pmm_frame_refs((uint32_t)frame) != 1)
+                if (shm_is_shared((uint32_t)frame))
+                    continue;
+                uint32_t refs = pmm_frame_refs((uint32_t)frame);
+                if (w & PG_COW) {
+                    if (nspaces < 0)
+                        nspaces = task64_spaces(spaces, SWEEP_SPACES);
+                    uint64_t va = base | ((uint64_t)i << 21) |
+                                  ((uint64_t)j << 12);
+                    int slot;
+                    uint32_t gen;
+                    int r = take_shared(space, &pt[j], va, w, refs, spaces,
+                                        nspaces, &touched, &slot, &gen);
+                    if (r < 0)
+                        goto out;          /* the swap file is full */
+                    if (r == 0)
+                        continue;
+                    taken[count].was = w;
+                    taken[count].slot = slot;
+                    taken[count].gen = gen;
+                    owners[count] = (uint8_t)refs;
+                    count++;
+                    shared_out++;
+                    clock_pd = at;
+                    clock_pt = j + 1;
+                    continue;
+                }
+                if (refs != 1)
                     continue;
                 /* In one locked instruction, both: a processor of the
                    program's sets the dirty bit in the same word as it
@@ -1090,6 +1284,7 @@ int paging64_reclaim_pages(uint64_t space, int want)
                 taken[count].was = w;
                 taken[count].slot = slot;
                 taken[count].gen = gen;
+                owners[count] = 1;
                 count++;
                 clock_pd = at;
                 clock_pt = j + 1;
@@ -1107,6 +1302,9 @@ out:
        core running this space. Once it returns, nobody writes to these
        frames any more and their contents are final. */
     tlb_flush_space((uintptr_t)space);
+    for (int s = 0; s < nspaces; s++)
+        if (touched & (1ull << s))
+            tlb_flush_space((uintptr_t)spaces[s]);
 
     /* The entries are not touched again: the writes sleep, and by the
        time one is done the page may have come back in, been unmapped,
@@ -1115,29 +1313,14 @@ out:
     int freed = 0;
     for (int v = 0; v < count; v++) {
         uint32_t frame = (uint32_t)(taken[v].was & ADDR_MASK);
-        if (swap_write(taken[v].slot, taken[v].gen, frame)) {
+        /* Each entry held the frame once; a page the disk refused stays
+           in it, and its slot holds one of them */
+        uint32_t kept = !swap_write(taken[v].slot, taken[v].gen, frame);
+        for (uint32_t k = kept; k < owners[v]; k++)
             pmm_free_frame(frame);
-            freed++;
-        }
+        freed += !kept;
     }
     return freed ? freed : -1;
-}
-
-/* The entry for 'virt' in a space's tables; NULL when a table on the
-   way is missing or the address lies under a 2 MiB page */
-static uint64_t *entry_in(uint64_t space, uint64_t virt)
-{
-    uint64_t *top = (uint64_t *)(uintptr_t)space;
-    uint64_t e = top[(virt >> 39) & 0x1FF];
-    if (!(e & PTE_PRESENT))
-        return (uint64_t *)0;
-    e = table_at(e)[(virt >> 30) & 0x1FF];
-    if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
-        return (uint64_t *)0;
-    e = table_at(e)[(virt >> 21) & 0x1FF];
-    if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
-        return (uint64_t *)0;
-    return &table_at(e)[(virt >> 12) & 0x1FF];
 }
 
 /* Bringing a page back is two steps with a sleep between them. Two
@@ -1167,25 +1350,104 @@ int paging64_swap_fetch(uint64_t space, uint64_t virt, uint64_t *was,
     return 1;
 }
 
+/* A page that more than one space's entry names comes back for all of
+ * them at once, as it went out (take_shared): one frame, to be copied
+ * on the next write if it was writable, as a fork leaves a page.
+ * Brought back for one side alone, each side got a copy of its own,
+ * and a child reading the memory it shares with its parent doubled it
+ * page by page, until neither memory nor the swap file had room and
+ * the child was killed (t_swap64, the fork case).
+ *
+ * The other entries are looked for at the same address, where a fork
+ * leaves them, and only under the big lock, which keeps the other
+ * spaces from going away meanwhile; without it, or for an entry found
+ * nowhere, the slot stays named, and that side brings the page back
+ * for itself later. 'at' and 'seen' get the entries and what they
+ * said; the count is returned. */
+static int sharers_of(uint64_t space, uint64_t virt, uint64_t was,
+                      uint64_t **at, uint64_t *seen)
+{
+    static uint64_t spaces[SWEEP_SPACES];   /* the big lock's holder's */
+    int slot = swapped_slot(was);
+    uint32_t gen = swapped_gen(was);
+    if (!biglock_held() || swap_slot_refs(slot, gen) < 2)
+        return 0;
+    int nspaces = task64_spaces(spaces, SWEEP_SPACES);
+    int n = 0;
+    for (int s = 0; s < nspaces && n < SHARERS - 1; s++) {
+        if (spaces[s] == space)
+            continue;
+        uint64_t *e = entry_in(spaces[s], virt);
+        uint64_t v = e ? __atomic_load_n(e, __ATOMIC_ACQUIRE) : 0;
+        if (!is_swapped(v) || swapped_slot(v) != slot ||
+            swapped_gen(v) != gen)
+            continue;
+        at[n] = e;
+        seen[n] = v;
+        n++;
+    }
+    return n;
+}
+
+/* The entry of a frame that several entries map: read-only, and to be
+   copied on the next write where the page was writable */
+static uint64_t shared_page(uint32_t frame, uint64_t right)
+{
+    uint64_t page = (uint64_t)frame | PTE_PRESENT |
+                    (right & (PG_USER | PG_NX));
+    return (right & PG_WRITE) ? page | PG_COW : page;
+}
+
 int paging64_swap_settle(uint64_t space, uint64_t virt, uint64_t was,
                          uint32_t frame)
 {
-    uint64_t page = (uint64_t)frame | PTE_PRESENT |
-                    (was & (PG_WRITE | PG_USER | PG_NX));
+    uint64_t *at[SHARERS - 1], seen[SHARERS - 1];
+    int got[SHARERS - 1];
+    /* From the look at the other spaces to the last exchange, nobody
+       else may run: a kernel thread holds the big lock with interrupts
+       on, and preempted in between it gave the lock up - a space found
+       could end, its tables freed with the entry still in them, and the
+       exchange would succeed in a freed frame, taking the slot's owner
+       from a side that still needs it */
+    irqflags_t flags = irq_save();
+    int n = sharers_of(space, virt, was, at, seen);
+    uint64_t page = n ? shared_page(frame, was)
+                      : (uint64_t)frame | PTE_PRESENT |
+                            (was & (PG_WRITE | PG_USER | PG_NX));
+    /* Each entry that may get the frame owns it before anyone can see
+       it there; nobody but this call knows the frame yet */
+    for (int k = 0; k < n; k++)
+        pmm_frame_ref(frame);
+
     /* Under the tables' lock: an unmap reads an entry and clears it in
        two steps under it, and a page put in between would be cleared
        with its frame left to nobody */
+    int more = 0;
     tables_lock();
     uint64_t *pte = entry_in(space, virt);
     int won = pte && __atomic_compare_exchange_n(pte, &was, page, 0,
                                                  __ATOMIC_SEQ_CST,
                                                  __ATOMIC_SEQ_CST);
+    for (int k = 0; won && k < n; k++) {
+        uint64_t expect = seen[k];
+        got[k] = __atomic_compare_exchange_n(at[k], &expect,
+                                             shared_page(frame, seen[k]), 0,
+                                             __ATOMIC_SEQ_CST,
+                                             __ATOMIC_SEQ_CST);
+        more += got[k];
+    }
     tables_unlock();
+    irq_restore(flags);
     if (!won) {
-        pmm_free_frame(frame);
+        for (int k = 0; k <= n; k++)
+            pmm_free_frame(frame);
         return 0;
     }
-    swap_free_slot(swapped_slot(was), swapped_gen(was));
+    for (int k = 0; k < n; k++)
+        if (!got[k])
+            pmm_free_frame(frame);
+    for (int k = 0; k <= more; k++)
+        swap_free_slot(swapped_slot(was), swapped_gen(was));
     /* An entry with no present bit is never in a translation buffer;
        the paging-structure caches of the core standing in the space
        are told anyway, as for any entry changed here */
