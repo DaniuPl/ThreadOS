@@ -14496,3 +14496,13 @@ works and is checked by `make test`.
       the self-test reads two devices out of one inquiry result, each
       with its own address and signal. The kernel from before fails
       ten of those checks (twelve devices, none of the named ones).
+- [x] **Releases are numbered past the discs built by hand**
+      (.github/workflows/release.yml)
+      Two discs were built by hand between release runs 87 and 88, as
+      alpha.88 and alpha.89, and are installed. An installed system
+      takes only an update whose number is above its own, so the next
+      two runs would have been offered to nobody on them. The release's
+      number is now the run number plus two, set once in a step of its
+      own and used for the label, the version code, update.txt's
+      signature and the release's tag, so they cannot disagree; run 88
+      is alpha.90 and the order of every later release stays.

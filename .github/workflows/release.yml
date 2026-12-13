@@ -2,7 +2,8 @@
 # Actions -> release -> Run workflow. Not after every push: a release is
 # a whole build of the system, its disc and stick image, on GitHub's
 # machines, and most pushes are not something to hand to installed
-# systems. The run number still only grows, so updates stay in order.
+# systems. The run number still only grows, so updates stay in order
+# (the release's number is that plus two - see 'Number' below).
 #
 # Releases remain 0.x pre-releases until ThreadOS is ready for daily use.
 # The SemVer label is shown in Settings; the monotonically increasing run
@@ -52,13 +53,21 @@ jobs:
           python3 -m pip install --user meson
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Build 0.1.0-alpha.${{ github.run_number }}
+      # The release's number is the run number plus two: alpha.88 and
+      # alpha.89 were discs built by hand between runs 87 and 88 and are
+      # installed, and a system takes only a number above its own, so
+      # runs 88 and 89 would have reached nobody on them. Every later
+      # number moves up by the same two and the order stays.
+      - name: Number
+        run: echo "CODE=$(( ${{ github.run_number }} + 2 ))" >> "$GITHUB_ENV"
+
+      - name: Build 0.1.0-alpha.${{ env.CODE }}
         run: |
-          VERSION_LABEL="0.1.0-alpha.${{ github.run_number }}"
-          make -j$(nproc) VERSION=${{ github.run_number }} \
+          VERSION_LABEL="0.1.0-alpha.$CODE"
+          make -j$(nproc) VERSION=$CODE \
             VERSION_LABEL="$VERSION_LABEL" \
             build/threados64.bin build/initrd64.img efi
-          make VERSION=${{ github.run_number }} \
+          make VERSION=$CODE \
             VERSION_LABEL="$VERSION_LABEL" iso64 stick
           xz -T0 -9 -k build/threados-stick.img
 
@@ -77,7 +86,7 @@ jobs:
           fi
           umask 077
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
-          python3 scripts/mkupdate.py build/update.txt ${{ github.run_number }} \
+          python3 scripts/mkupdate.py build/update.txt "$CODE" \
             "$RUNNER_TEMP/key.pem" \
             build/threados64.bin build/initrd64.img build/BOOTX64.EFI
           rm -f "$RUNNER_TEMP/key.pem"
@@ -87,8 +96,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.1.0-alpha.${{ github.run_number }}" \
-            --title "ThreadOS 0.1.0-alpha.${{ github.run_number }}" \
+          gh release create "v0.1.0-alpha.$CODE" \
+            --title "ThreadOS 0.1.0-alpha.$CODE" \
             --notes "Pre-1.0 alpha release built from ${{ github.sha }}. An installed system takes it with 'sudo run update'; a new machine starts from threados64.iso. LICENSES.txt lists the third-party components the images contain and their licences; the Source code archive below is the complete source they were built from, those components included." \
             --latest \
             build/update.txt build/threados64.bin build/initrd64.img \
