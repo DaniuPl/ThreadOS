@@ -14,10 +14,10 @@
  *
  *   fspar stall <MiB>
  *       The parent writes <MiB> MiB and then syncs it, which takes the
- *       disk a while. Meanwhile two children measure how long their
- *       own system calls wait: one asks the kernel something that has
- *       nothing to do with files (sysinfo) - it waits only if the sync
- *       holds the whole kernel; the other opens and reads a small file
+ *       disk a while. Meanwhile children measure how long their own
+ *       system calls wait: two ask the kernel something that has
+ *       nothing to do with files (sysinfo) - they wait only if the sync
+ *       holds the whole kernel; one opens and reads a small file
  *       already in memory - it waits only if the sync holds the file
  *       system for its whole length rather than a batch at a time.
  *       The longest waits, and how long the sync took, are printed in
@@ -266,14 +266,18 @@ static uint64_t counts_per_ms(void)
 
 /* --- stall ----------------------------------------------------------- */
 
-/* What the three share: whether the parent is done, and what each
-   child measured */
+/* What they share: whether the parent is done, and what the children
+   measured - the probers' longest wait, their calls and their cores
+   taken together */
 struct board {
     volatile uint32_t ready, stop, syncing, go;
     volatile uint64_t kernel_max, file_max;
     volatile uint32_t kernel_calls, file_calls;
     volatile uint32_t kernel_cores, file_cores;
 };
+
+#define STALL_PROBERS 2     /* with the reader and the parent, one for
+                               each of t_tfs4cores's four cores */
 
 static void prober(struct board *b)
 {
@@ -293,9 +297,13 @@ static void prober(struct board *b)
         if (b->syncing)
             cores |= 1u << (uint32_t)sys_core();
     }
-    b->kernel_max = worst;
-    b->kernel_calls = n;
-    b->kernel_cores = cores;
+    uint64_t seen = b->kernel_max;
+    while (worst > seen &&
+           !__atomic_compare_exchange_n(&b->kernel_max, &seen, worst, 0,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        ;
+    __atomic_fetch_add(&b->kernel_calls, n, __ATOMIC_SEQ_CST);
+    __atomic_fetch_or(&b->kernel_cores, cores, __ATOMIC_SEQ_CST);
     sys_exit(0);
 }
 
@@ -334,6 +342,8 @@ static int stall(uint32_t mib)
         return 1;
     }
     b->ready = b->stop = b->syncing = 0;
+    b->kernel_max = 0;
+    b->kernel_calls = b->kernel_cores = 0;
     uint64_t per_ms = counts_per_ms();
 
     /* the small file, in memory and on the disk before anyone waits */
@@ -347,17 +357,35 @@ static int stall(uint32_t mib)
     sys_close(fd);
     sys_sync();
 
-    int64_t p1 = sys_fork();
-    if (p1 == 0)
-        prober(b);
-    int64_t p2 = sys_fork();
-    if (p2 == 0)
-        reader(b);
-    if (p1 < 0 || p2 < 0) {
+    /* A lone spinner stays on the core it is on, and a single prober
+       could sit on the very core the parent comes back to from the sync
+       - a task woken from a sleep is taken by the core whose tick woke
+       it, the boot core's as a rule - so that the two cores the parent
+       was seen on covered all it saw, which says nothing about a call
+       on another core. Two probers, the reader and the parent are one
+       task for each core: as the sync starts the probers are on two
+       cores that are not the parent's, and it comes back to one core,
+       so one of them was elsewhere. (A spinner more would take turns
+       with the parent each time the disk woke it, and stretch the sync
+       out several times over.) */
+    int kids = 0;
+    for (int k = 0; k <= STALL_PROBERS; k++) {
+        int64_t p = sys_fork();
+        if (p == 0) {
+            if (k < STALL_PROBERS)
+                prober(b);
+            reader(b);
+        }
+        if (p < 0)
+            break;
+        kids++;
+    }
+    if (kids <= STALL_PROBERS) {
         say("FAIL: no fork\n", 0);
+        b->stop = 1;
         return 1;
     }
-    while (b->ready < 2)
+    while (b->ready < (uint32_t)kids)
         sys_sleep(1);
     sys_sleep(50);
 
@@ -387,8 +415,8 @@ static int stall(uint32_t mib)
     sys_sleep(50);
     b->stop = 1;
     int code;
-    sys_wait(&code);
-    sys_wait(&code);
+    for (int k = 0; k < kids; k++)
+        sys_wait(&code);
 
     say("written in ", 0);
     num((s0 - w0) / per_ms);

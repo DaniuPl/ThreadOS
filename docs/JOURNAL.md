@@ -13919,3 +13919,27 @@ works and is checked by `make test`.
       and 240 frames more are in use instead of 160); with it all pass.
       gfx.c is built for ARM64 too, which builds without warnings and
       passes its graphics groups.
+- [x] **tfs4cores asks the kernel from two cores beside the sync**
+      (user/fspar.c, scripts/tests/t_tfs4cores.py)
+      The check that a kernel call ran on a core the sync did not
+      failed now and then under the load of the whole suite. One
+      prober spun on whatever core it got; a lone spinner stays on its
+      core, and a task woken from a sleep - the syncing parent, each
+      time the disk answers - is taken by the core whose tick woke it,
+      the boot core's as a rule. When the prober sat on the core the
+      parent kept coming back to, the cores it was seen on were all
+      cores the parent was seen on too, which says nothing about a call
+      on another core. Two probers, the reader and the parent are one
+      task for each of the group's four cores: as the sync starts the
+      probers are on two cores that are not the parent's, it comes back
+      to one core, so one prober was elsewhere. Their findings are
+      taken together with atomic operations (the longest wait, the sum
+      of calls, the OR of cores). Three or four probers were tried and
+      left: a spinner more than there are cores takes turns with the
+      parent each time the disk wakes it, and the 1-2 s sync took 2 to
+      13 s. With the old program 2 of 20 stalls in one boot under the
+      suite's load failed, one of them this check; with the new one 30
+      stalls in a boot failed none, their syncs as long as the old
+      program's beside them (about 3 s each, the host busy). The other failure of those 20 - the first stall
+      of the boot, a read in memory waiting 442 ms against a 1578 ms
+      sync - was seen once and is not explained yet.

@@ -17,11 +17,12 @@ checked here, on a four-core machine with a SATA disk, from the outside
   file back whole, the disk cut off after their sync is whole by
   e2fsck, and debugfs finds both files byte for byte and exactly the
   names that were to be left
-  while one process writes 24 MiB and syncs it, a second one on
-  another core asks the kernel something that is not about files, and
-  a third opens and reads a small file already in memory; neither
-  waits for anything like the whole sync - the first not at all for
-  it, the second a batch of the sync's writes at most
+  while one process writes 24 MiB and syncs it, two more ask the
+  kernel something that is not about files - one of them, at least,
+  on a core the syncing one was not on - and another opens and reads a
+  small file already in memory; none waits for anything like the
+  whole sync - the first two not at all for it, the reader a batch of
+  the sync's writes at most
 
 And one thing the work brought to light: with a call able to sleep
 for the file system's lock, the boot core is left with nothing to run
