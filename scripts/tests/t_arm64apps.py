@@ -110,8 +110,17 @@ class App:
     def __init__(self, q):
         self.q = q
 
-    def said(self, text, timeout=20):
-        return self.q.wait_serial(text, timeout=timeout)
+    def said(self, text, timeout=20, since=None):
+        """'text' on the port since the last finger went down (or since
+        offset 'since'): the shell says the same words each time a
+        screen or page opens again, so a copy from before is no answer
+        to this finger"""
+        since = self.q.finger_at if since is None else since
+        out = self.q.wait_after(since, text, timeout)
+        if text not in out:
+            raise RuntimeError(f"timeout: '{text}' did not appear on the "
+                               f"serial port after offset {since}")
+        return out
 
     def screen(self):
         time.sleep(0.6)
@@ -130,8 +139,12 @@ class App:
     def home(self):
         seen = len(self.q.serial())
         self.q.touch([(180, 632), (180, 560), (180, 470)])
-        # Since this swipe: every home before it said the same
-        self.q.wait_after(seen, "[mobile] home", 20)
+        # Since this swipe: every home before it said the same. On home
+        # already, the swipe does nothing and says nothing: a call there
+        # is a mistake, not a wait
+        if "[mobile] home" not in self.q.wait_after(seen, "[mobile] home",
+                                                    20):
+            raise RuntimeError("the swipe up did not go home")
         return seen
 
     def bars(self, scr=None):
@@ -313,9 +326,15 @@ def back(app, to="Settings"):
     app.said("[settings] " + to)
 
 
+# The pages' titles, as the shell says each opened (mobapps.c's pages[])
+TITLES = {"network": "Network", "display": "Display", "look": "Appearance",
+          "sound": "Sound", "battery": "Battery", "navigation": "Navigation",
+          "time": "Language & time"}
+
+
 def page(app, name):
     app.q.tap(180, row_y(MAIN[name]))
-    time.sleep(0.4)
+    app.said("[settings] " + TITLES[name])
 
 
 def wallpaper_px(index, y_panel, h_panel):
@@ -341,7 +360,6 @@ def settings(app):
 
     # Appearance: the look, the accent, the wallpaper, the icons
     page(app, "look")
-    app.said("[settings] Appearance")
     q.tap(SWITCH_X, row_y(LOOK["dark"]))
     app.said("[settings] Dark mode off")
     light = app.at(5, 600)
@@ -364,7 +382,6 @@ def settings(app):
     app.said("[settings] Round icons on")
     back(app)
     page(app, "display")
-    app.said("[settings] Display")
     # Brightness: half; every pixel of the screen halved
     sx, sw = a("SET_SLIDER_X"), a("SET_SLIDER_W")
     q.tap(sx + sw // 2, row_y(DISPLAY["brightness"]))
@@ -1078,7 +1095,7 @@ def glass(app):
     parts colours, and lighter for the bevel; and the rim catches the
     light where it turns round to face it, not along an edge"""
     q = app.q
-    app.home()
+    # pin_lock left the phone at home
     q.tap(*[c + m("MOB_DOCK_TILE") // 2 for c in dock_xy(2, 4)])
     app.said("[mobile] Settings (dock)")
     page(app, "look")
@@ -1214,7 +1231,7 @@ def display_size(app):
     """Small, 150%: the logical screen 480 x 853, drawn at 1.5 panel
     pixels to one, touched at the new size's places"""
     q = app.q
-    app.home()
+    # glass left the phone at home
     q.tap(*[c + m("MOB_DOCK_TILE") // 2 for c in dock_xy(2, 4)])
     app.said("[mobile] Settings (dock)")
     page(app, "display")

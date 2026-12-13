@@ -37,7 +37,9 @@ that weft copies into its window. t_webkit.py's page, from the host:
 and a second page, for the finger, with the phone in Liquid Glass -
 the toolbar the page under it, frosted, lifted and tinted: it is 360
 CSS pixels wide at a
-devicePixelRatio of 2; a tap on its box is a click there, and a drag
+devicePixelRatio of 2; a tap on its box is a click there, and
+anywhere else a click where it fell, which a tap that brings the
+hidden toolbar back is not; a drag
 up scrolls it - by as much as its script reads in scrollY, and the
 screen shows the band far down the page exactly that much higher,
 twice as many of the panel's pixels; the toolbar's menu opens a second
@@ -290,8 +292,9 @@ def card_box(i, width):
 
 
 def fingers():
-    """A tap is a click where the finger went down; a drag scrolls the
-    page with the finger, and the screen shows the page where its
+    """A tap is a click where the finger went down - on the box, and
+    beside it, where the page says in CSS pixels where; a drag scrolls
+    the page with the finger, and the screen shows the page where its
     script says it is"""
     print("--- Weft and the finger ---")
     agents = []
@@ -366,6 +369,15 @@ def fingers():
               f"({ticked}), the toolbar is the glass over the page as "
               f"before: {got} ({want} worked out)",
               ticked is not None and got == want)
+        # a tap anywhere else is a click the page says it had, and where:
+        # what toolbar_hides counts on to see a tap that reached the page
+        seen = len(q.serial())
+        q.tap(180, 300)
+        clicked = wait_line(q, seen, "[weft] title page clicked at ", 60)
+        check(f"a tap beside the box is a click where it fell, in CSS "
+              f"pixels ({clicked})",
+              clicked == f"[weft] title page clicked at "
+                         f"{180 - ox // K},{300 - oy // K}")
         look_changes(q, spot, lift, tint_a)
 
         # a drag of 450 logical pixels up, on the page - above the
@@ -560,6 +572,7 @@ def toolbar_hides(q, seen, spot, oy, moved, lift, tint_a):
           (under is None or got == under))
     seen = len(q.serial())
     q.tap(spot[0] / K, spot[1] / K)
+    tapped_at = time.time()
     shown = wait_line(q, seen, "[weft] toolbar shown", 30)
     want = None if under is None else tuple(
         ((v + ((255 - v) * lift >> 8)) * (256 - tint_a) + s * tint_a) >> 8
@@ -570,11 +583,16 @@ def toolbar_hides(q, seen, spot, oy, moved, lift, tint_a):
         time.sleep(0.5)
         sw, sh, at = q.screen_raw()
         got = at(*spot)
-    time.sleep(1)
+    # a tap that reached the page would be a click there, which the page
+    # says, and where (t_webkit.py's TALL) - through the web process, a
+    # moment after the toolbar is back, so it is waited for
+    clicked = wait_line(q, seen, ("[weft] title page clicked",
+                                  "[weft] title tapped"),
+                        max(1, tapped_at + 15 - time.time()))
     check(f"a tap where it was brings it back ({shown}), glass over the "
-          f"page again ({got}, {want} worked out), and clicked nothing",
-          shown is not None and (want is None or got == want) and
-          "[weft] title tapped" not in q.serial()[seen:])
+          f"page again ({got}, {want} worked out), and clicked nothing "
+          f"({clicked})", shown is not None and
+          (want is None or got == want) and clicked is None)
 
 
 FOOT_GREEN = (0x20, 0xC0, 0x60)

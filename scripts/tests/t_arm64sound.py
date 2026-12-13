@@ -239,17 +239,19 @@ def chime(app, outfile):
 
 
 def settings_silent(app):
+    """Silent mode on, from Settings - opened from home, where the
+    unlock left the phone; the log's length before the switch"""
     q = app.q
-    app.home()
     q.tap(*[c + m("MOB_DOCK_TILE") // 2 for c in dock_xy(2, 3)])
     app.said("[mobile] Settings (dock)")
     page(app, "sound")
-    app.said("[settings] Sound")
     speaker = app.read(LW // 2, LW, row_y(0) + 6, a("SET_PX"), fg=MUTED)
     check(f"Settings name the speaker ({speaker!r})",
           speaker == "virtio-sound")
+    seen = len(q.serial())
     q.tap(SWITCH_X, row_y(1))
     app.said("[settings] Silent mode on")
+    return seen
 
 
 def recorder(app, raw, outfile):
@@ -337,14 +339,17 @@ def phone(work):
         q.wait_serial("[mobile] lock screen", timeout=60)
         q.touch([(180, 560), (180, 420), (180, 300)])
         app.said("[mobile] home")
-        settings_silent(app)
-        seen = len(q.serial())
-        q.wait_serial("[notify] sndtest: Quiet", timeout=60)
+        seen = settings_silent(app)
+        out = q.wait_after(seen, "[notify] sndtest: Quiet", 60)
         quiet_from = size(outfile)
         time.sleep(1.5)
         after = open(outfile, "rb").read()[quiet_from:]
+        # The notification must come after silent mode is on: one before
+        # it would chime, and the silence read here would be after it
         check("silent, the next notification makes no sound (%.2f s heard, "
               "all silence)" % (len(after) / 4 / RATE),
+              0 <= out.find("[settings] Silent mode on") <
+              out.find("[notify] sndtest: Quiet") and
               len(after) >= RATE * 4 and after.count(0) == len(after) and
               "[sound] chime played" not in q.serial()[seen:])
         recorder(app, raw, outfile)

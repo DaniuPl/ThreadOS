@@ -14022,3 +14022,51 @@ works and is checked by `make test`.
       runs on the old kernel 294, 1269 and 1024 of the pages handed out
       while the mapping was made lay in the file's range; in three with
       the fix 464, 705 and 523 came and none did.
+- [x] **The ARM64 tests check what they say: the scheduler's turns, the
+      finger's answer, a click that would show**
+      (kernelarm64/kmain.c, scripts/ptest.py,
+      scripts/tests/t_arm64threads.py, t_arm64apps.py, t_arm64mobile.py,
+      t_arm64sound.py, t_arm64weft.py, t_webkit.py)
+      Three tests passed or failed for reasons that were not the ones
+      they named. arm64threads ran four spinners on the four-core
+      machine: nobody waited, so each kept the core it started on and
+      its count measured how much of the host QEMU's thread for that
+      core got - under a full parallel run one came to 9%, under the
+      10% bound. The self-test now runs one more spinner than there
+      are cores (never a multiple of them, which can pin in groups),
+      gives each counter a cache line of its own (the first one's lead
+      of 26-30% was the shared line), and says on how many cores each
+      ran before the stop; the test checks that each ran on every core
+      - what the guest decided, whatever the host gave - and holds the
+      shares to two fifths of a fair one, at least 10%. A kernel with
+      as many spinners as cores fails it (cores visited 2 1 1 1); this
+      one passed four runs in four, 18-21% each on four cores.
+      The phone's tests waited for the shell's lines anywhere in the
+      log, and the shell says "[mobile] Settings (dock)" or "[settings]
+      Appearance" again every time a screen or page opens: 26 waits in
+      arm64apps and one in arm64mobile returned on an earlier copy
+      without waiting for their own tap, harmless only while the host
+      answered within a tap's settle time. A Phone now notes where the
+      log stood when its finger last went down, and a whole-log wait
+      that finds its text from before that fails, on every run: the
+      unchanged arm64apps failed at "[settings] Appearance" and
+      arm64mobile at the swipe up from the edge. App.said waits from
+      that point and raises when nothing comes; page() waits for the
+      page's title instead of 0.4 s before a screenshot; home() raises
+      when the swipe went nowhere, which showed three calls made on
+      the home screen, 20 s each for nothing - in arm64sound those 20 s
+      came out of the 30 s before the notification that must be
+      silent. That check now requires silent mode to come before the
+      notification in the log: with a 3 s wait instead of 30 the old
+      check read silence after the chime had played and passed; the
+      new one fails. Draw's stroke and Clear are polled for, not slept
+      on. arm64weft's "and clicked nothing", after the tap that brings
+      the hidden toolbar back, looked for the title only the box at the
+      top of the page sets, far from where that tap lands, so it could
+      not fail. The tall page now titles any other click with where it
+      landed; a tap beside the box must read "page clicked at 180,272",
+      the same CSS pixels the finger touched, and after the toolbar tap
+      no click title may come within 15 s. arm64apps, arm64mobile,
+      arm64sound, arm64win, arm64tablet, arm64weft, arm64media,
+      arm64nowplay, arm64threads, arm64user and webkit pass, 362
+      checks.

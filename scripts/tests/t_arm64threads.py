@@ -17,11 +17,19 @@ cores started in EL2, so PSCI's call is smc - and on each:
   and nothing left in use when all are freed
   the cores: every one the device tree lists comes up through PSCI,
   by the conduit the tree names
-  the threads: four that never yield, so only the timer can take the
-  core from them; each must get a real share of the time (at least a
-  tenth), together they must have run on every core there is, the main
-  thread's half-second sleep must end on time though nobody yields to
-  it, and once joined they must give back every byte of the heap
+  the threads: one more than there are cores, that never yield, so
+  only the timer can take a core from them and one always waits; each
+  must get a real share of the time (two fifths of a fair one, never
+  under a tenth), each must have run on every core while they all
+  wanted one - the timer handing the cores round, which a scheduler
+  that let a core keep its thread would not do - together they must
+  have run on every core there is, the main thread's half-second sleep
+  must end on time though nobody yields to it, and once joined they
+  must give back every byte of the heap
+
+With only as many spinners as cores nobody waited: each kept the core
+it started on, and its count measured how much of the host QEMU's
+thread for that core got - under a loaded host, a tenth of a share.
 
 Needs qemu-system-aarch64 and the image from `make kernelarm64`.
 """
@@ -110,12 +118,21 @@ def main():
               % (what, said_line(said, "Cores online")),
               want in said.splitlines())
 
+        n = cores + 1
         m = re.search(r"^Threads: shares((?: \d+%)+)$", said, re.M)
         shares = [int(s) for s in m.group(1).replace("%", "").split()] \
             if m else []
-        check("[%s] four threads that never yield all get a share (%s)"
-              % (what, shares),
-              len(shares) == 4 and min(shares) >= 10)
+        least = max(10, -(-40 // n))
+        check("[%s] %d threads that never yield all get a share, at "
+              "least %d%% each (%s)" % (what, n, least, shares),
+              len(shares) == n and min(shares) >= least)
+        m = re.search(r"^Threads: cores each ran on:((?: \d+)+)$", said, re.M)
+        each = [int(s) for s in m.group(1).split()] if m else []
+        # The turn-taking itself: what the guest decided, whatever the
+        # host gave each core
+        check("[%s] the timer hands every core round: each ran on all "
+              "%d (%s)" % (what, cores, each),
+              len(each) == n and all(c == cores for c in each))
         want = "Threads ran on cores: " + " ".join(str(c)
                                                    for c in range(cores))
         check("[%s] and between them ran on every core ('%s')"
@@ -124,13 +141,13 @@ def main():
         m = re.search(r"woke after (\d+) ms by the counter", said)
         slept = int(m.group(1)) if m else None
         # Woken by the first tick after the deadline, then waiting at
-        # most a turn behind each of the four
+        # most a turn behind each spinner
         check("[%s] the main thread's 500 ms sleep ends on time (%s ms)"
               % (what, slept), slept is not None and 500 <= slept <= 650)
-        check("[%s] all four joined and the heap given back ('%s')"
-              % (what, said_line(said, "Threads: all")),
-              "Threads: all 4 joined, 0 bytes of the heap not given back"
-              in said.splitlines())
+        check("[%s] all %d joined and the heap given back ('%s')"
+              % (what, n, said_line(said, "Threads: all")),
+              "Threads: all %d joined, 0 bytes of the heap not given back"
+              % n in said.splitlines())
         check("[%s] the kernel gets to the end" % what, ARM64_READY in said)
 
     diff = (pages[1024] - pages[256]) if None not in pages.values() else None

@@ -257,28 +257,44 @@ def main():
         out = q.wait_after(seen, "[mobile] Draw", 20, line=True)
         check("a tap on the third tile opens Draw", "[mobile] Draw" in out)
         q.touch([(60, 200), (120, 260), (180, 320), (240, 260), (300, 200)])
-        time.sleep(0.5)
-        w, h, at = q.screen_raw()
         accent = colour("ACCENT")
         mids = [(90, 230), (150, 290), (210, 290), (270, 230)]
-        drawn = [at(x * K, y * K) for x, y in mids]
+        drawn = []
+        end = time.time() + 10
+        while time.time() < end:
+            w, h, at = q.screen_raw()
+            drawn = [at(x * K, y * K) for x, y in mids]
+            if all(p == accent for p in drawn):
+                break
+            time.sleep(0.3)
         beside = at(180 * K, 200 * K)
         check("Draw draws under the finger: the stroke's middles in the "
               "accent %s (%s), a point beside it white (%s)"
               % (accent, drawn, beside),
               all(p == accent for p in drawn) and beside == WHITE)
+        seen = len(q.serial())
         q.tap(lw - 40, define("MOB_TITLE_Y") - 6)
-        time.sleep(0.5)
-        w, h, at = q.screen_raw()
+        out = q.wait_after(seen, "[mobile] Draw cleared", 20)
+        wiped = False
+        end = time.time() + 10
+        while not wiped and time.time() < end:
+            w, h, at = q.screen_raw()
+            wiped = all(at(x * K, y * K) == WHITE for x, y in mids)
+            if not wiped:
+                time.sleep(0.3)
         check("and Clear wipes the page",
-              all(at(x * K, y * K) == WHITE for x, y in mids))
+              "[mobile] Draw cleared" in out and wiped)
 
         # --- Clock, to the second
+        # Since this swipe: home from the edge was said once already
+        seen = len(q.serial())
         q.touch([(180, 630), (180, 560), (180, 470)])
-        q.wait_serial("swipe up from the edge", timeout=20)
+        out = q.wait_after(seen, "[mobile] home (swipe up from the edge)", 20)
+        check("up from the edge goes home from Draw",
+              "[mobile] home (swipe up from the edge)" in out)
         seen = len(q.serial())
         q.tap(gx + step + tile // 2, gy + tile // 2)
-        q.wait_serial("[mobile] Clock", timeout=20)
+        q.wait_after(seen, "[mobile] Clock", 20)
         time.sleep(1.5)
         w, h, at = q.screen_raw()
         shot = time.time()

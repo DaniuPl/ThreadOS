@@ -105,7 +105,9 @@ THREE = (b'<!doctype html><html><head><meta charset="utf-8"><title>three'
 # A page to scroll: a blue box to tap at the top, a green bar a little
 # way down and a red band far below the first screen; the title says
 # what was done to it - once the page has stood still for half a
-# second, how far it scrolled
+# second, how far it scrolled; and a click anywhere but on the box,
+# where on the page it landed, so a tap meant for the browser that
+# reached the page shows wherever it fell
 TALL = (b'<!doctype html><html><head><meta charset="utf-8"><title>tall'
         b'</title><style>html,body{margin:0;background:#405070}'
         b'body{height:6000px}#tap{position:absolute;left:20px;top:20px;'
@@ -127,6 +129,9 @@ TALL = (b'<!doctype html><html><head><meta charset="utf-8"><title>tall'
         b"    t.style.background = n < 10 ? (n % 2 ? '#415171' : '#405070')"
         b"                                : '#8030c0';"
         b"    if (n == 10) clearInterval(i); }, 100); };"
+        b"addEventListener('click', e => { if (e.target.id != 'tap')"
+        b"  document.title = 'page clicked at ' + Math.round(e.pageX) +"
+        b"                   ',' + Math.round(e.pageY); });"
         b"addEventListener('load', () => {"
         b"  document.title = 'tall ' + innerWidth + ' ' + devicePixelRatio; });"
         # the system's light or dark, as the page is told it changed

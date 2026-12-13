@@ -582,26 +582,43 @@ static void heap_selftest(void)
 
 /* Threads that never give the processor up of their own accord: only
    the timer can take it from them. Each counts as fast as it can; how
-   far each got is its share of the time. */
-#define SPINNERS 4
-static volatile uint64_t spins[SPINNERS];
+   far each got is its share of the time. One more of them than there
+   are cores, so that one always waits and the timer has to hand every
+   core round: with as many as cores nobody waits, each keeps the core
+   it started on, and its count says only how much of the host QEMU's
+   thread for that core got. Each counter has a cache line of its own,
+   or the first one's writes win the line more often than the rest. */
+#define SPINNERS_MAX (MAX_CORES + 1)
+static volatile uint64_t spins[SPINNERS_MAX][8] __attribute__((aligned(64)));
 static volatile int stop;
 
 static void spinner(void *arg)
 {
     unsigned i = (unsigned)(uintptr_t)arg;
     while (!stop)
-        spins[i]++;
+        spins[i][0]++;
+}
+
+static unsigned bits(uint32_t m)
+{
+    unsigned n = 0;
+    for (; m; m &= m - 1)
+        n++;
+    return n;
 }
 
 static void threads_selftest(void)
 {
     uint32_t heap_before = heap_used_bytes();
-    struct thread *t[SPINNERS];
-    for (unsigned i = 0; i < SPINNERS; i++)
+    unsigned n = (unsigned)smp_online() + 1;
+    if (n > SPINNERS_MAX)
+        n = SPINNERS_MAX;
+    struct thread *t[SPINNERS_MAX];
+    uint32_t where[SPINNERS_MAX];
+    for (unsigned i = 0; i < n; i++)
         t[i] = thread_create("spinner", spinner, (void *)(uintptr_t)i);
-    printk("Threads: %d that never yield, preempted %d times a second\n",
-           SPINNERS, HZ);
+    printk("Threads: %u that never yield, preempted %d times a second\n",
+           n, HZ);
 
     uint64_t start = counter_now();
     thread_sleep_ms(500);
@@ -609,25 +626,33 @@ static void threads_selftest(void)
     printk("Threads: main slept 500 ms and woke after %lu ms by the "
            "counter\n", slept);
 
+    /* Where each ran while all of them wanted a core, before the stop
+       lets them go wherever on the way out */
+    for (unsigned i = 0; i < n; i++)
+        where[i] = t[i]->cores;
     stop = 1;
     uint32_t cores = 0;
     uint64_t total = 0;
-    for (unsigned i = 0; i < SPINNERS; i++) {
+    for (unsigned i = 0; i < n; i++) {
         cores |= t[i]->cores;
         thread_join(t[i]);
-        total += spins[i];
+        total += spins[i][0];
     }
     printk("Threads: shares");
-    for (unsigned i = 0; i < SPINNERS; i++)
-        printk(" %lu%%", total ? spins[i] * 100 / total : 0);
+    for (unsigned i = 0; i < n; i++)
+        printk(" %lu%%", total ? spins[i][0] * 100 / total : 0);
+    printk("\n");
+    printk("Threads: cores each ran on:");
+    for (unsigned i = 0; i < n; i++)
+        printk(" %u", bits(where[i]));
     printk("\n");
     printk("Threads ran on cores:");
     for (unsigned c = 0; c < MAX_CORES; c++)
         if (cores & (1u << c))
             printk(" %u", c);
     printk("\n");
-    printk("Threads: all %d joined, %u bytes of the heap not given back\n",
-           SPINNERS, heap_used_bytes() - heap_before);
+    printk("Threads: all %u joined, %u bytes of the heap not given back\n",
+           n, heap_used_bytes() - heap_before);
 }
 
 void kmain(uint64_t x0)

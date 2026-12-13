@@ -3647,9 +3647,25 @@ class Qemu:
         while time.time() < deadline:
             out = self.serial()
             if text in out:
+                self.not_stale(text, out.find(text))
                 return self.sure(out, out.find(text) + len(text))
             time.sleep(0.3)
         raise RuntimeError(f"timeout: '{text}' did not appear on the serial port")
+
+    def not_stale(self, text, at):
+        """A wait over the whole log that finds its text from before the
+        last finger went down (a Phone's touch or hold) was answered by
+        an earlier screen or page, not by that finger: the phone's shell
+        says the same words each time one opens again. Such a wait
+        passes at once whether the finger did anything or not, so it
+        fails here, on every run, instead of only when the host is slow;
+        wait_after from an offset taken before the finger is the wait
+        it meant."""
+        if at < getattr(self, "finger_at", 0):
+            raise RuntimeError(
+                f"stale wait: '{text}' was on the serial port (at {at}) "
+                f"before the last finger went down (at {self.finger_at}); "
+                "wait with wait_after from an offset taken before it")
 
     @staticmethod
     def sure(out, upto):
@@ -3687,6 +3703,7 @@ class Qemu:
             out = self.serial()
             upto = self.line_end(out, text)
             if upto >= 0:
+                self.not_stale(text, out.find(text))
                 return self.sure(out, upto)
             time.sleep(0.3)
         raise RuntimeError(f"timeout: the line with '{text}' did not end "
@@ -4322,6 +4339,7 @@ class Phone(Qemu):
         self._own_serial = self.serial_path
         self.text_on_serial = False
         self.started = time.time()
+        self.finger_at = 0        # the log's length when a finger last went down
         self._start(["qemu-system-aarch64", "-machine", "virt", "-cpu", cpu,
                      "-m", str(mib), "-smp", str(cores), "-display", "none",
                      "-no-reboot", "-monitor", "none",
@@ -4345,6 +4363,7 @@ class Phone(Qemu):
         """A finger down at the first point, through the others and up at
         the last - logical pixels of the phone's screen - held still there
         'hold' seconds before it lifts"""
+        self.finger_at = len(self.serial())
         self.cmd({"execute": "input-send-event", "arguments": {"events":
                   self._abs(*points[0]) + [{"type": "btn", "data": {
                       "down": True, "button": "left"}}]}})
@@ -4363,6 +4382,7 @@ class Phone(Qemu):
 
     def hold(self, x, y, seconds=1.2):
         """A finger down at a point, held still that long, and up"""
+        self.finger_at = len(self.serial())
         self.cmd({"execute": "input-send-event", "arguments": {"events":
                   self._abs(x, y) + [{"type": "btn", "data": {
                       "down": True, "button": "left"}}]}})
