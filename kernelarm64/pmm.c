@@ -31,8 +31,14 @@
 
 #define MAX_FRAMES (3u << 18)            /* 3 GiB of 4 KiB pages */
 
-static uint16_t refs[MAX_FRAMES];
-#define HOLE 0xFFFF                      /* refs of a page that is not RAM */
+/* 32 bits, which no count can fill: an owner is an entry in a page
+   table, and 2^32 of them would take 32 GiB of tables. 16 bits stopped
+   one short of the hole mark, and a program that mapped one shared page
+   that many times took owners that were never counted - as it ended it
+   gave them all back, and the frame went free with its memfd still
+   naming it. */
+static uint32_t refs[MAX_FRAMES];
+#define HOLE 0xFFFFFFFFu                 /* refs of a page that is not RAM */
 static uint64_t base;                    /* the first page's address */
 static uint32_t frames, used, hint;
 static uint32_t holes;                   /* pages that are not RAM */
@@ -179,7 +185,7 @@ void pmm_frame_ref(uint32_t addr)
     if (i == ~0u)
         return;
     irqflags_t f = spin_lock_irq(&lock);
-    if (taken(i) && refs[i] < HOLE - 1)
+    if (taken(i) && refs[i] != HOLE)
         refs[i]++;
     spin_unlock_irq(&lock, f);
 }

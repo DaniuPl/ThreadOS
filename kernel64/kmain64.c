@@ -586,6 +586,9 @@ void kmain64(uint32_t magic, uint32_t info_addr)
            thread of its own, so that no firmware holds the start up */
         if (!boot_word(mbi, "noacpica"))
             power_start();
+        else
+            printk("[ -- ] ACPI: the firmware's AML is left alone "
+                   "('noacpica')\n");
     } else
         printk("[ !! ] ACPI: no tables - we cannot switch the machine off\n");
 

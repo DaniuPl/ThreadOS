@@ -13632,3 +13632,63 @@ works and is checked by `make test`.
       Split off: a frame's count of owners stops at 0xFFFF while a
       program can map one region that many times, after which its end
       gives the region's frame back to the pool.
+
+- [x] **A frame's count of owners cannot run out** (kernel/pmm.c,
+      kernelarm64/pmm.c, kernel/mb2.c, kernel/acpi.c, kernel64/kmain64.c,
+      user64/shmread64.c, libc/tests/ownmap.c, scripts/tests/t_shm64.py,
+      scripts/tests/t_arm64libc.py, scripts/tests/t_bootline.py, Makefile)
+      Every entry that maps a frame owns it once, and so does the
+      region or memfd that holds it. The count was 16 bits and stopped
+      at 0xFFFF (0xFFFE on ARM64) without a word, while a program can
+      map one shared page as often as it likes: sys_shm on the PC, the
+      kernel's IPC_MAP for a memfd on both. A program that mapped one
+      more often than the count held took owners that were never
+      counted, gave every one back as it ended, and the region's or
+      memfd's own owner went with them. The frame was free while still
+      named: the next program to need memory got it and wrote over
+      what the region held. The count is 32 bits on both kernels now,
+      which no program can fill: an owner is an entry in a page table,
+      and 2^32 of them would take 32 GiB of tables.
+      On the PC the counts are no longer an array in the image sized
+      for 4 GiB of frames. A 32-bit one made the image 2 MiB longer,
+      and that reached memory QEMU's UEFI firmware keeps for itself:
+      threadboot could not take the place the kernel asks for and
+      stopped (t_threadboot). pmm_init makes them now, for the frames
+      the machine has, in the first free run of the low gigabyte once
+      the kernel, the modules and the first megabyte are reserved -
+      128 KiB on a machine of 128 MiB - and the image is 2 MiB shorter
+      than before. On ARM64 the array stays in .bss, 1.5 MiB more of
+      it: the Image header gives the size with .bss, and its loaders
+      place it by that.
+      Found by the review of the sys_shm change above.
+      'shmread64 owners' maps one page of key 99 65536 times and ends;
+      shm64 then checks that one frame more than before is in use -
+      the region's - and, after a program has taken every free frame,
+      that the region still holds its mark. ownmap, on ARM64, has a
+      child map a memfd of 4 pages 65536 times with the kernel's call
+      (musl's mmap keeps a table of 256 shared mappings, a program
+      calling the kernel itself keeps none) and end; arm64libc checks
+      that no page came free with it and that the memfd still holds
+      what was written. Before this change shm64 fails 2 checks - no
+      frame left in use, and the mark gone - and arm64libc 1: 4 pages
+      came free while the memfd still named them. With it all pass,
+      and so do threadboot, uefi, iso and the memory groups.
+      The counts lie over memory GRUB's Multiboot 2 information can
+      share, which nothing reserves, and two things were still read
+      from there after them: the boot line ('noacpica', 'installed'
+      and 'live' are looked for late in the start) and GRUB's copy of
+      the RSDP, which under UEFI is the only way to the ACPI tables.
+      The review measured machines of 2.4 to 2.8 GiB under GRUB EFI
+      that found no tables - one core, no poweroff. The hazard is
+      older (the first allocations wrote there before); the counts'
+      early memset only made it likelier. kernel/mb2.c copies both now,
+      as it copies the modules' names, and the start says when
+      'noacpica' leaves the firmware's AML alone and when the loader's
+      pointer leads to no RSDP. bootline boots GRUB with a filler
+      module that ends 64 bytes short of a page and a boot line over
+      4 KiB, which no gap below fits: the block then begins just
+      before the first free page, and the word, 200 bytes in, and the
+      RSDP near the end lie in that page. Without the copies both of
+      its checks fail - the AML ran in spite of the word, and the
+      tables were found by searching the BIOS areas; with them both
+      pass, and so do the 18 boot and memory groups around them.

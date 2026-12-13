@@ -10,6 +10,12 @@
  * whose bytes do not fit 32 bits. Each call must be refused - a mapping
  * longer than its region goes on into frames that are someone else's -
  * and a region asked for properly afterwards must be whole.
+ *
+ * 'shmread64 owners' maps a one-page region more times than a frame's
+ * count of owners once held, writes a mark into it and ends; every
+ * mapping gives its owner back as the program ends, and the region's
+ * own must stay. 'shmread64 owners check', after other programs have
+ * taken every free frame, looks for the mark.
  */
 
 #include "usys64.h"
@@ -120,10 +126,36 @@ static int sizes(void)
     return bad;
 }
 
+#define OWNERS_KEY 99
+#define OWNER_MAPS 65536
+#define OWNERS_MARK 0x0DD0A11CEULL
+
+static int owners(int check)
+{
+    volatile uint64_t *p = sys_shm(OWNERS_KEY, PAGE);
+    if (!p) {
+        print("[shmread64] WRONG: key 99 cannot be mapped\n");
+        return 1;
+    }
+    if (check) {
+        report("[shmread64] key 99 still holds the mark: ",
+               p[1] == OWNERS_MARK);
+        return p[1] != OWNERS_MARK;
+    }
+    p[1] = OWNERS_MARK;
+    uint64_t maps = 1;
+    while (maps < OWNER_MAPS && sys_shm(OWNERS_KEY, PAGE))
+        maps++;
+    report("[shmread64] key 99 mapped this many times: ", maps);
+    return maps != OWNER_MAPS;
+}
+
 void _start(int argc, char **argv)
 {
     if (argc > 1 && same(argv[1], "sizes"))
         sys_exit(sizes());
+    if (argc > 1 && same(argv[1], "owners"))
+        sys_exit(owners(argc > 2 && same(argv[2], "check")));
 
     volatile uint32_t *p = sys_shm(KEY, 4096);
     if (!p) {

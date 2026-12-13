@@ -151,6 +151,10 @@ static const struct rsdp *find_rsdp(void)
         const struct rsdp *r = (const struct rsdp *)(uintptr_t)given_rsdp;
         if (!memcmp(r->signature, "RSD PTR ", 8) && checksum_ok(r, 20))
             return r;
+        /* Under UEFI nothing below can find it: this is then the reason
+           the machine has no tables */
+        printk("[ !! ] ACPI: no RSDP where the loader pointed - "
+               "searching the BIOS areas\n");
     }
 
     /* The address of the BIOS data area lies at the fixed address

@@ -80,6 +80,16 @@ static struct multiboot_mod mods[MODS_MAX];
    loader's information was reused by the time it asked */
 #define MOD_NAME_MAX 32
 static char mod_names[MODS_MAX][MOD_NAME_MAX];
+/* The boot line and the ACPI pointer, copied for the same reason: they
+   are read after the frames' owner counts and the first allocations
+   have been laid over memory the loader's block may share - the words
+   'noacpica' or 'installed' are looked for late in the start, and the
+   ACPI tables are read later still, where under UEFI the loader's copy
+   of the RSDP is the only way to them. A boot line longer than this is
+   cut; nothing a loader is given comes near it. */
+#define CMDLINE_MAX 8192
+static char cmdline[CMDLINE_MAX];
+static uint8_t rsdp[64] __attribute__((aligned(16)));
 static uint32_t rsdp_addr;
 static struct mb2_framebuffer framebuffer;
 static const char *kind = "?";
@@ -173,10 +183,16 @@ const struct multiboot_info *mb2_info(uint32_t magic, uint32_t addr)
             break;
 
         switch (t->type) {
-        case TAG_CMDLINE:
-            info.cmdline = pos + sizeof(struct tag);
+        case TAG_CMDLINE: {
+            const char *c = (const char *)(uintptr_t)(pos + sizeof(struct tag));
+            uint32_t room = t->size - (uint32_t)sizeof(struct tag), k = 0;
+            for (; k < room && k < CMDLINE_MAX - 1 && c[k]; k++)
+                cmdline[k] = c[k];
+            cmdline[k] = '\0';
+            info.cmdline = (uint32_t)(uintptr_t)cmdline;
             info.flags |= MULTIBOOT_FLAG_CMDLINE;
             break;
+        }
 
         case TAG_MODULE: {
             const struct tag_module *m = (const struct tag_module *)t;
@@ -257,8 +273,12 @@ const struct multiboot_info *mb2_info(uint32_t magic, uint32_t addr)
 
         case TAG_RSDP_OLD:
         case TAG_RSDP_NEW:
-            if (!rsdp_addr)
-                rsdp_addr = pos + sizeof(struct tag);
+            if (!rsdp_addr) {
+                uint32_t bytes = t->size - (uint32_t)sizeof(struct tag);
+                memcpy(rsdp, (const void *)(uintptr_t)(pos + sizeof(struct tag)),
+                       bytes < sizeof(rsdp) ? bytes : sizeof(rsdp));
+                rsdp_addr = (uint32_t)(uintptr_t)rsdp;
+            }
             break;
 
         default:

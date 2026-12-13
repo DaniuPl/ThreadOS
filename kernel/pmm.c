@@ -16,9 +16,9 @@
  * where a web engine's hundreds of megabytes go.
  *
  * Frames are 32-bit addresses, so MANAGED_LIMIT is 4 GiB; memory above
- * it is counted but not used. The bitmap and the owner counters are
- * static for that bound; how many frames really exist is stated only
- * by the memory map from the bootloader.
+ * it is counted but not used. The bitmap is static for that bound; how
+ * many frames really exist is stated only by the memory map from the
+ * bootloader, and the owner counts are made for those (pmm_init).
  */
 
 #include "include/pmm.h"
@@ -38,8 +38,23 @@ extern char _kernel_start[], _kernel_end[];
 static uint32_t bitmap[MAX_FRAMES / 32];
 /* A frame's owner count. An ordinary frame has 1; with copy-on-write
    (fork) the same physical frame ends up in several address spaces at
-   once and is freed only when the last one gives it back. */
-static uint16_t refs[MAX_FRAMES];
+   once and is freed only when the last one gives it back.
+
+   32 bits, which no count can fill: an owner is an entry in a page
+   table (or one the kernel keeps for itself), and 2^32 entries would
+   take 32 GiB of tables. 16 bits stopped at 0xFFFF, and a program that
+   mapped one shared page that many times took owners that were never
+   counted - as it ended it gave them all back, and the frame went to
+   the pool with its region still naming it.
+
+   Made at boot for the frames the machine has, not kept in the image
+   for every frame it could have: 32 bits for 4 GiB would be 4 MiB of
+   .bss, and an image 2 MiB longer than with 16-bit counts reached
+   memory QEMU's UEFI firmware keeps for itself - the loader could not
+   take the place the image asks for (boot/efi/efiboot.c). A machine of
+   128 MiB needs 128 KiB. */
+static uint32_t *refs;
+static uint32_t ref_frames;     /* the frames 'refs' counts: up to managed_top */
 static uint32_t total_frames;   /* frames available to the PMM */
 static uint32_t used_frames;
 static uint32_t low_total, low_used;   /* the same, of the low gigabyte */
@@ -50,6 +65,9 @@ static void frame_set(uint32_t frame)   { bitmap[frame / 32] |=  (1u << (frame %
 static void frame_clear(uint32_t frame) { bitmap[frame / 32] &= ~(1u << (frame % 32)); }
 static int  frame_test(uint32_t frame)  { return bitmap[frame / 32] & (1u << (frame % 32)); }
 
+/* Taken for good. Each of these gets its owner when the counts exist
+   (pmm_init): they are made only once everything is reserved, so that
+   they cannot land on any of it. */
 static void reserve_range(uint32_t start, uint32_t end)
 {
     for (uint32_t f = start / PAGE_SIZE; f < (end + PAGE_SIZE - 1) / PAGE_SIZE; f++) {
@@ -57,10 +75,61 @@ static void reserve_range(uint32_t start, uint32_t end)
             break;
         if (!frame_test(f)) {
             frame_set(f);
-            refs[f] = 1;
             used_frames++;
             low_used += f < LOW_FRAMES;
         }
+    }
+}
+
+/* The whole frames of one entry of the memory map that the PMM
+   manages; 0 when it has none */
+static int area_frames(const struct multiboot_mmap_entry *e,
+                       uint32_t *f_start, uint32_t *f_end)
+{
+    if (e->type != MULTIBOOT_MEMORY_AVAILABLE || e->addr >= MANAGED_LIMIT)
+        return 0;
+    uint64_t end = e->addr + e->len;
+    if (end > MANAGED_LIMIT)
+        end = MANAGED_LIMIT;
+    *f_start = (uint32_t)((e->addr + PAGE_SIZE - 1) / PAGE_SIZE);
+    *f_end = (uint32_t)(end / PAGE_SIZE);
+    return *f_start < *f_end;
+}
+
+/* The owner counts, in the first run of the low gigabyte long enough
+   for them - the kernel reaches them at their own address, as it does
+   its page tables. A frame the memory map gives and something already
+   holds was reserved, and has its one owner; a frame the map does not
+   give has none, as before the counts were made here. */
+static void make_counts(const struct multiboot_info *mbi)
+{
+    ref_frames = (uint32_t)(managed_top / PAGE_SIZE);
+    uint32_t need = (uint32_t)(((uint64_t)ref_frames * sizeof(*refs) +
+                                PAGE_SIZE - 1) / PAGE_SIZE);
+    uint32_t top = ref_frames < LOW_FRAMES ? ref_frames : LOW_FRAMES;
+    uint32_t run = 0, f = 0;
+    for (; f < top && run < need; f++)
+        run = frame_test(f) ? 0 : run + 1;
+    if (!need || run < need) {
+        printk("PMM: no room for the frames' owner counts!\n");
+        for (;;)
+            __asm__ volatile("cli; hlt");
+    }
+    uint32_t first = f - need;
+    reserve_range(first * PAGE_SIZE, f * PAGE_SIZE);
+    refs = (uint32_t *)(uintptr_t)((uint64_t)first * PAGE_SIZE);
+    memset(refs, 0, (size_t)need * PAGE_SIZE);
+
+    uint32_t at = mbi->mmap_addr, end = mbi->mmap_addr + mbi->mmap_length;
+    while (at < end) {
+        const struct multiboot_mmap_entry *e =
+            (const struct multiboot_mmap_entry *)(uintptr_t)at;
+        uint32_t f_start, f_end;
+        if (area_frames(e, &f_start, &f_end))
+            for (uint32_t g = f_start; g < f_end; g++)
+                if (frame_test(g))
+                    refs[g] = 1;
+        at += e->size + 4;
     }
 }
 
@@ -82,25 +151,18 @@ void pmm_init(const struct multiboot_info *mbi)
         const struct multiboot_mmap_entry *e =
             (const struct multiboot_mmap_entry *)(uintptr_t)entry_addr;
 
-        if (e->type == MULTIBOOT_MEMORY_AVAILABLE) {
+        if (e->type == MULTIBOOT_MEMORY_AVAILABLE)
             ram_kib += (uint32_t)(e->len / 1024);
-
-            uint64_t start = e->addr;
-            uint64_t end = e->addr + e->len;
-            if (start < MANAGED_LIMIT) {
-                if (end > MANAGED_LIMIT)
-                    end = MANAGED_LIMIT;
-                /* whole frames within the area only */
-                uint32_t f_start = (uint32_t)((start + PAGE_SIZE - 1) / PAGE_SIZE);
-                uint32_t f_end = (uint32_t)(end / PAGE_SIZE);
-                for (uint32_t f = f_start; f < f_end; f++) {
-                    frame_clear(f);
-                    total_frames++;
-                    low_total += f < LOW_FRAMES;
-                }
-                if ((uint64_t)f_end * PAGE_SIZE > managed_top)
-                    managed_top = (uint64_t)f_end * PAGE_SIZE;
+        /* whole frames within the area only */
+        uint32_t f_start, f_end;
+        if (area_frames(e, &f_start, &f_end)) {
+            for (uint32_t f = f_start; f < f_end; f++) {
+                frame_clear(f);
+                total_frames++;
+                low_total += f < LOW_FRAMES;
             }
+            if ((uint64_t)f_end * PAGE_SIZE > managed_top)
+                managed_top = (uint64_t)f_end * PAGE_SIZE;
         }
         entry_addr += e->size + 4;
     }
@@ -123,6 +185,8 @@ void pmm_init(const struct multiboot_info *mbi)
         for (uint32_t i = 0; i < mbi->mods_count; i++)
             reserve_range(mods[i].start, mods[i].end);
     }
+
+    make_counts(mbi);
 }
 
 uint32_t pmm_alloc_frame(void)
@@ -297,7 +361,8 @@ void pmm_free_frame(uint32_t addr)
                addr);
         return;
     }
-    if (frame < MAX_FRAMES && frame_test(frame)) {
+    /* Past the counts lies no frame the pool ever gave */
+    if (frame < ref_frames && frame_test(frame)) {
         if (refs[frame] > 1) {
             refs[frame]--;              /* the frame still has owners */
         } else {
@@ -315,7 +380,7 @@ void pmm_frame_ref(uint32_t addr)
 {
     irqflags_t flags = spin_lock_irq(&lock);
     uint32_t frame = addr / PAGE_SIZE;
-    if (frame < MAX_FRAMES && frame_test(frame) && refs[frame] < 0xFFFF)
+    if (frame < ref_frames && frame_test(frame))
         refs[frame]++;
     spin_unlock_irq(&lock, flags);
 }
@@ -324,7 +389,7 @@ void pmm_frame_ref(uint32_t addr)
 uint32_t pmm_frame_refs(uint32_t addr)
 {
     uint32_t frame = addr / PAGE_SIZE;
-    return frame < MAX_FRAMES ? refs[frame] : 0;
+    return frame < ref_frames ? refs[frame] : 0;
 }
 
 uint32_t pmm_total_frames(void) { return total_frames; }

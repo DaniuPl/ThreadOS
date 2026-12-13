@@ -32,6 +32,13 @@ program's. So is a size whose bytes do not fit 32 bits: four gigabytes
 and a page were once one page to the region and a million to the
 mapping. A region asked for properly after those refusals must have
 every page, the same at a second address.
+
+A frame counts its owners, one for each entry that maps it, and the
+region's frames one more that is never given back. The count once
+stopped at 0xFFFF: a program mapping one region that many times took
+owners that were not counted, gave them all back as it ended, and the
+region's own went with them - the frame went back to the pool while the
+region still named it, and the next program to come wrote over it.
 """
 
 import os
@@ -52,6 +59,8 @@ MMAP_SIZE = 64 << 30
 
 # The region 'shmread64 sizes' makes, and keeps after it ends
 SIZED_PAGES = _kernel_define("user64/shmread64.c", "SIZED_PAGES")
+# How many times 'shmread64 owners' maps one page
+OWNER_MAPS = _kernel_define("user64/shmread64.c", "OWNER_MAPS")
 
 
 def main():
@@ -161,6 +170,30 @@ def main():
                   int(frames.group(2)) - int(frames.group(1)) == SIZED_PAGES)
             check("the program ends well",
                   "done, exit code 0" in sz and "WRONG" not in sz)
+
+            own = q.command("run shmread64 owners", "done, exit code",
+                            timeout=120, line=True)
+            print(own)
+            maps = re.search(r"key 99 mapped this many times: (\d+)", own)
+            check("one program maps key 99's page %d times" % OWNER_MAPS,
+                  maps is not None and int(maps.group(1)) == OWNER_MAPS)
+            frames = re.search(r"\[shmread64\] done, exit code (\d+) "
+                               r"\(frames (\d+) -> (\d+)", own)
+            check("when it has ended the region's frame is still in use: "
+                  "one frame more than before",
+                  frames is not None and frames.group(1) == "0" and
+                  int(frames.group(3)) - int(frames.group(2)) == 1)
+            hog = q.command("run swaptest64 200", "done, exit code",
+                            timeout=120)
+            check("a program took every free frame there was again",
+                  "[swaptest64] writing 200 MiB" in hog
+                  and "pages came back whole" not in hog)
+            again = q.command("run shmread64 owners check",
+                              "done, exit code", timeout=40, line=True)
+            print(again)
+            check("and key 99 still holds the mark written before",
+                  "[shmread64] key 99 still holds the mark: 1" in again
+                  and "done, exit code 0" in again)
         finally:
             q.close()
     finally:

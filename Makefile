@@ -2759,7 +2759,7 @@ libcarm64: $(LIBCARM)
 # kernel's program address. The test programs of libc/tests are the
 # PC's, unchanged - the point of them is that they print the same.
 MUSLARM_PROGS := libctest pthreadtest forkrace ipctest nettest wintest randtest \
-                 sigtest notetest sndtest pulook pudemo
+                 sigtest notetest sndtest pulook pudemo ownmap
 MUSLARM_ELFS  := $(patsubst %,$(BUILD)/arm64/libc/%.elf,$(MUSLARM_PROGS))
 LIBCARM_CFLAGS := -std=gnu11 -O2 -march=armv8-a -mno-outline-atomics \
                   -fno-stack-protector -fno-pic \
@@ -2776,7 +2776,7 @@ $(BUILD)/arm64/libc:
 
 # ThreadOS's own calls, the PC's library of them (its AArch64 branch)
 USYSARM_ELFS := $(patsubst %,$(BUILD)/arm64/libc/%.elf,wintest notetest sndtest \
-                  pulook pudemo)
+                  pulook pudemo ownmap)
 $(USYSARM_ELFS): LIBCARM_CFLAGS += -Iuser64
 $(USYSARM_ELFS): user64/usys64.h
 $(BUILD)/arm64/libc/pudemo.elf: LIBCARM_CFLAGS += -Iuser -DTHREADOS_LIBC

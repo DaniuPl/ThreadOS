@@ -66,9 +66,12 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, ARM64_INITRD, ARM64_READY
+from ptest import check, summary, ARM64_INITRD, ARM64_READY, _kernel_define
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# How many times ownmap's child maps its memfd
+OWN_MAPS = _kernel_define("libc/tests/ownmap.c", "MAPS")
 
 THREAD_TESTS = ["mutex", "join", "tls", "queue", "sem", "sync", "lifetime",
                 "timed", "exit", "spread"]
@@ -238,6 +241,25 @@ def main():
                 check(f"{cores} core(s): and ends with 0, every page free "
                       f"again ({pages})",
                       code == want_code == 0 and back and ready)
+
+        # A frame's count of owners stopped at 0xFFFE: a child mapping a
+        # memfd more often than that gave back, as it ended, the memfd's
+        # own owners with the ones it had taken (libc/tests/ownmap.c)
+        got, code, pages, back, ready = arm_run("ownmap", [], 1)
+        print("\n".join(got))
+        more = next((re.search(r"(-?\d+)$", l) for l in got if l.startswith(
+            "ownmap: pages free afterwards that were not before: ")), None)
+        check(f"a child maps a memfd of 4 pages {OWN_MAPS} times and ends "
+              f"well",
+              f"ownmap: the child mapped the memfd {OWN_MAPS} times" in got
+              and "ownmap: and ended well: yes" in got)
+        check(f"and none of the memfd's pages came free with it "
+              f"({more.group(1) if more else 'not said'})",
+              more is not None and int(more.group(1)) <= 0)
+        check(f"and the memfd still holds what was written into it; the "
+              f"program ends with 0, every page free again ({pages})",
+              "ownmap: the memfd still holds what was written: yes" in got
+              and code == 0 and back and ready)
 
         # --- signals
         sigtest = host_build(work, "sigtest", "-pthread")
