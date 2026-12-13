@@ -57,6 +57,13 @@ the way a person drives it and read off the screen:
   measures itself at the screen's size; Escape gives the window back,
   the box where it was and the band with the page's address
 
+  a view transition, started from a frame callback as YouTube's watch
+  page starts one: the page is drawn without accelerated compositing,
+  which a transition's layers need, so it is skipped - and the web
+  process lives on, the update runs, and the update and the transition
+  end as they do in Chromium; the window shows the box the update made
+  green
+
 Run on its own or through scripts/run_tests.py.
 """
 
@@ -540,6 +547,83 @@ FULL = (b'<!doctype html><html><head><meta charset="utf-8"><title>loading'
         b"</script></body></html>")
 
 
+# A view transition started from a frame callback, as YouTube's watch
+# page starts one: the box red until its update makes it green; the
+# title says how the update and the transition ended, and the box's
+# colour after them
+VT = (b'<!doctype html><html><head><meta charset="utf-8"><title>loading'
+      b'</title><style>html,body{margin:0;height:100%;background:#405070}'
+      b'#box{position:absolute;left:20px;top:20px;width:320px;'
+      b'height:240px;background:#c03030}'
+      b'</style></head><body><div id="box"></div><script>'
+      b"const b = document.getElementById('box');"
+      b"requestAnimationFrame(() => {"
+      b"  const t = document.startViewTransition(() => {"
+      b"    b.style.background = '#22aa44'; });"
+      b"  Promise.allSettled([t.updateCallbackDone, t.finished]).then(r =>"
+      b"    document.title = 'vt ' + r.map(x => x.status).join(' ') + ' ' +"
+      b"      getComputedStyle(b).backgroundColor); });"
+      b"</script></body></html>")
+
+
+def chromium_vt():
+    """What Chromium's title for the view transition page is: None
+    without Playwright"""
+    js = (
+        "const { chromium } = require('playwright');"
+        "(async () => {"
+        " const b = await chromium.launch();"
+        " const p = await b.newPage();"
+        " await p.setContent(process.argv[1]);"
+        " await p.waitForFunction(() => document.title.startsWith('vt '),"
+        "                         null, { timeout: 30000 });"
+        " console.log(JSON.stringify(await p.title()));"
+        " await b.close();"
+        "})().catch(e => { console.error(e); process.exit(1); });")
+    try:
+        p = subprocess.run(["node", "-e", js, VT.decode("utf-8")],
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode:
+        return None
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def view_transition(q, port):
+    """document.startViewTransition() on a page drawn without accelerated
+    compositing: the web process lives, the update runs and the page
+    shows it"""
+    want = chromium_vt() or "vt fulfilled fulfilled rgb(34, 170, 68)"
+    q.click_desktop()
+    time.sleep(1)
+    seen = len(q.serial())
+    q.type_line(f"run weft http://10.0.2.2:{port}/vt.html")
+    title = wait_line(q, seen, "[weft] title vt ", 180)
+    got = title[len("[weft] title "):] if title else None
+    check(f"a view transition's update runs and both it and the "
+          f"transition end as they do in Chromium: ThreadOS {got!r}, "
+          f"Chromium {want!r}", got == want)
+    if got != want:
+        tell(q, seen)
+    box = None
+    end = time.time() + 60
+    while box is None and time.time() < end:
+        sw, sh, at = q.screen_raw()
+        box = find_box(at, sw, sh, GREEN)
+        if box is None:
+            time.sleep(1)
+    check(f"and the window shows the box as the update left it, green, "
+          f"320 x 240 ({box})", box is not None and
+          box[2] - box[0] == 320 and box[3] - box[1] == 240)
+    out = q.serial()[seen:]
+    gone = re.search(r"process 'wpewebproc' has ended[^\n]*", out)
+    check(f"and the web process did not end under it "
+          f"({gone.group(0) if gone else 'it lives'})", gone is None)
+    q.sendkey("ctrl-w")
+    wait_line(q, seen, "[weft] done, exit code", 60)
+
+
 def full_screen(q, port):
     """A page's box put full screen by a click, and Escape out of it"""
     q.click_desktop()
@@ -689,7 +773,7 @@ def main():
     agents = []
     for path, body in (("/page.html", PAGE), ("/two.html", TWO),
                        ("/three.html", THREE), ("/tall.html", TALL),
-                       ("/full.html", FULL)):
+                       ("/full.html", FULL), ("/vt.html", VT)):
         ROUTES[path] = (lambda b: lambda h, body: (
             agents.append(h.headers.get("User-Agent") or ""),
             (200, [("Content-Type", "text/html; charset=utf-8")], b))[1])(body)
@@ -789,6 +873,7 @@ def main():
             browse(q, port, ox, oy)
             from_dock(q, port)
             full_screen(q, port)
+            view_transition(q, port)
             via_proxy(q)
         finally:
             q.close()

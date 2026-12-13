@@ -14287,3 +14287,35 @@ works and is checked by `make test`.
       check fails for abort() with and without a handler on both
       machines (decoy's addresses in the line, 4 of 99 checks); with
       the change libc, signals and arm64libc pass (120 checks).
+- [x] **YouTube's watch page opens: view transitions are skipped on a
+      page drawn without accelerated compositing**
+      (apps/webkit/patches/view-transition-without-compositing.patch,
+      scripts/tests/t_webkit.py, docs/WEFT_TODO.md)
+      Opening a video on youtube.com ended Weft's web process with code
+      134. The crash line, read with addr2line against the unstripped
+      wpewebproc, went from a requestAnimationFrame callback through
+      document.startViewTransition() and
+      Document::setActiveViewTransition() to
+      RenderLayerCompositor::enableCompositingMode(), which asks for a
+      graphics layer factory; with no EGL every page is drawn by
+      NonCompositedFrameRenderer, whose graphicsLayerFactory() is
+      RELEASE_ASSERT_NOT_REACHED(). A view transition draws the old and
+      the new page in layers of its own and turns compositing on
+      whatever the settings say, and WPE 2.54 has no preference that
+      turns the API off. The patch skips the transition where
+      accelerated compositing is off, as WebKit skips one in a hidden
+      document: startViewTransition() still runs the update callback,
+      'ready' is rejected and 'finished' follows the update, and a
+      cross-document transition is not set up. The page changes as it
+      would have, without the animation. t_webkit loads a page that
+      starts a transition from a frame callback, turning a red box
+      green in its update, and checks that the update and the
+      transition end as they do in Chromium (Playwright on the host:
+      "vt fulfilled fulfilled rgb(34, 170, 68)"), that the window shows
+      the green box at 320 x 240, and that the web process did not end.
+      On the WebKit without the patch all three fail (no title; the
+      process ends with 134); with it webkit passes, 50 checks. By hand
+      the watch page now opens and its player starts, but no frame came
+      in two minutes; the next try got Google's CAPTCHA page, so why is
+      still open (docs/WEFT_TODO.md section 3). The aarch64 WebKit takes
+      the same patch.

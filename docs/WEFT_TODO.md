@@ -38,15 +38,27 @@ model) and that the card goes away after the hold.
 ## 3. YouTube and YouTube Music
 
 By hand (`make run`, the network through QEMU): youtube.com's home page
-and its search work; a watch page ended the web process with code 134 -
-an abort(), which is what WebKit's RELEASE_ASSERT and CRASH() come to
-in a build for users - and after a
-few tries Google asked for a CAPTCHA, which is where it stopped. A
-program that aborts now leaves a `[crash]` line on the console with the
-return addresses on its stack (libc/overlay/src/threados/crash.c), to
-be read with `addr2line -f -C -e build/webkit/wpe/bin/wpewebproc`, the
-unstripped program; that is the next step, at a normal pace and without
-going round the CAPTCHA.
+and its search work. A watch page ended the web process with code 134,
+an abort(). The `[crash]` line (libc/overlay/src/threados/crash.c),
+read with `addr2line -f -C -e build/webkit/wpe/bin/wpewebproc`, showed
+why: the page calls `document.startViewTransition()` from a frame
+callback, the transition turns compositing on, and a page drawn without
+accelerated compositing (no EGL) has no layers to give it -
+`FrameRenderer::graphicsLayerFactory()` is `RELEASE_ASSERT_NOT_REACHED()`.
+`view-transition-without-compositing.patch` skips such a transition
+(its update still runs), and `t_webkit` holds a page that starts one
+to Chromium's result.
+
+With the patch the watch page opens and its player starts: the
+controls, 0:00 of the video's length, a spinner - and after two minutes
+still no frame and no sound. Why is not known yet: the next try, a
+direct load of the watch page with a probe of the video element's state,
+got Google's "unusual traffic" CAPTCHA page instead, where it stopped.
+To find out next, at a normal pace and without going round the CAPTCHA:
+whether the video element gets a MediaSource and buffers anything
+(`--eval` with a probe in the title; the kernel shell's line is 255
+characters), and what the player says (its console; Weft does not print
+it yet).
 
 Done: `t_webmse` plays a local page through MSE the way YouTube does -
 each quality its own DASH stream, appended segment by segment from the

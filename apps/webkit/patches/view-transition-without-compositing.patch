@@ -1,0 +1,46 @@
+View transitions skipped where a page has no accelerated compositing
+(WPE port, ThreadOS)
+
+A view transition draws the old and the new state of the page in
+layers of its own: Document::setActiveViewTransition turns compositing
+on for them, whatever the settings say. A page painted without
+accelerated compositing - every page on ThreadOS, which has no EGL
+(web-process-without-egl.patch) - is drawn by NonCompositedFrameRenderer,
+which has no layers to give, and graphicsLayerFactory() there is
+RELEASE_ASSERT_NOT_REACHED(): the web process aborts. YouTube's watch
+page calls document.startViewTransition() from a requestAnimationFrame
+callback as it opens, so the page never showed.
+
+Without layers the transition is skipped, as one in a hidden document
+is: startViewTransition() still runs the update callback and returns a
+transition whose 'ready' is rejected, and a cross-document transition
+is not set up (resolveViewTransitionRule(), which both its ends ask).
+The page changes as it would have, without the animation.
+
+--- a/Source/WebCore/dom/Document.cpp
++++ b/Source/WebCore/dom/Document.cpp
+@@ -9004,7 +9004,7 @@
+ // https://www.w3.org/TR/css-view-transitions-2/#vt-rule-algo
+ Variant<Document::SkipTransition, Vector<AtomString>> Document::resolveViewTransitionRule()
+ {
+-    if (hidden())
++    if (hidden() || !settings().acceleratedCompositingEnabled())
+         return SkipTransition { };
+ 
+     RefPtr rule = protect(styleScope().resolver())->viewTransitionRule();
+@@ -12268,6 +12268,15 @@
+         return viewTransition;
+     }
+ 
++    // A transition is drawn in layers of its own, and turns compositing
++    // on for them; a page painted without accelerated compositing has
++    // no layers to give it (NonCompositedFrameRenderer asserts), so the
++    // transition is skipped - its update still runs - as a hidden one is.
++    if (!settings().acceleratedCompositingEnabled()) {
++        viewTransition->skipViewTransition(Exception { ExceptionCode::InvalidStateError, "View transition was skipped because the page is drawn without accelerated compositing."_s });
++        return viewTransition;
++    }
++
+     if (RefPtr activeViewTransition = m_activeViewTransition)
+         activeViewTransition->skipViewTransition(Exception { ExceptionCode::AbortError, "Old view transition aborted by new view transition."_s });
+ 
