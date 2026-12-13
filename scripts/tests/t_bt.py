@@ -133,6 +133,87 @@ def with_adapter(eir):
 
 
 WATCH, KEYBOARD = "c0:ff:ee:00:11:22", "d0:0d:fe:ed:00:33"
+LAPTOP, SPEAKER = "a4:c3:f0:10:20:30", "00:02:5b:44:55:66"
+NAMED = {PHONE: "Pixel 8", WATCH: "ThreadOS Watch",
+         KEYBOARD: "ThreadOS Keyboard", LAPTOP: "Work laptop",
+         SPEAKER: "Kitchen speaker"}
+
+
+def listing(out):
+    """'bt scan's list, in its order: (address, what follows it)"""
+    return re.findall(r"^\s+([0-9a-f:]{17})\s+(.*?)\s*$", out, re.M)
+
+
+def crowded():
+    """Searching in a crowd, as on the laptop it was reported from: each
+    search named something else, and what an earlier one had named was
+    gone. Twenty nameless LE advertisers answer before anybody else; a
+    laptop and a loudspeaker answer the inquiry in one event, one after
+    the other; the loudspeaker answers its name once and is out of reach
+    of a page after that, and the laptop is heard by the first search
+    only. Every named device has to be listed by its own name, above the
+    nameless ones; a name learned stays; and a device not heard for
+    three searches goes."""
+    print("--- a crowd: twenty strangers, and five devices with names ---")
+    bt = BtAdapter(eir=False, crowd=True)
+    r = Redir(bt)
+    work = tempfile.mkdtemp()
+    try:
+        q = Qemu(KERNEL, INITRD, append=TEXT_MODE,
+                 serial=os.path.join(work, "s.log"),
+                 devices=["-device", "qemu-xhci,id=xhci", *r.qemu_args(0)])
+        try:
+            q.wait_serial("thread64>", timeout=90)
+            q.wait_serial_line("[ OK ] Bluetooth:", timeout=60)
+            outs = []
+            for k in range(4):
+                outs.append(q.command("bt scan 4", "bt: devices heard",
+                                      timeout=90, line=True))
+            first = listing(outs[0])
+            found = dict(first)
+            for addr, name in NAMED.items():
+                check("search 1: %s by its own name (%s)"
+                      % (name, found.get(addr)),
+                      found.get(addr, "").startswith(name + "  "))
+            check("every device in the room, each once (%d)" % len(first),
+                  len(first) == 25 and len(found) == 25 and
+                  "devices heard: 25" in outs[0])
+            named = [a for a, _ in first[:5]]
+            check("the five with names at the top of the list (%s)"
+                  % [n for _, n in first[:6]],
+                  sorted(named) == sorted(NAMED))
+            check("and the strongest of the nameless next (%s)"
+                  % ((first[5] if len(first) > 5 else "-"),),
+                  len(first) > 5 and first[5][0] == "c1:5e:00:00:00:00")
+            check("the laptop's name asked for its own address, and the "
+                  "loudspeaker's for its own",
+                  bt.laptop.asked == 1 and bt.speaker.asked == 1)
+
+            second = dict(listing(outs[1]))
+            check("search 2: the loudspeaker keeps the name the first "
+                  "learned (%s)" % second.get(SPEAKER),
+                  second.get(SPEAKER, "").startswith("Kitchen speaker  "))
+            check("and is not asked again (%d)" % bt.speaker.asked,
+                  bt.speaker.asked == 1)
+            check("the laptop, unheard this time, is still listed (%s)"
+                  % second.get(LAPTOP),
+                  second.get(LAPTOP, "").startswith("Work laptop  "))
+            third, fourth = dict(listing(outs[2])), dict(listing(outs[3]))
+            check("after a third search without it, too; after a fourth "
+                  "it is gone (%s, %s)" % (third.get(LAPTOP),
+                                           fourth.get(LAPTOP)),
+                  LAPTOP in third and LAPTOP not in fourth and
+                  "devices heard: 24" in outs[3])
+            check("everything else heard in every search keeps its name",
+                  all(fourth.get(a, "").startswith(n + "  ")
+                      for a, n in NAMED.items() if a != LAPTOP))
+        finally:
+            q.close()
+    finally:
+        r.close()
+        for f in os.listdir(work):
+            os.unlink(os.path.join(work, f))
+        os.rmdir(work)
 
 
 def said(q, mark, text, timeout):
@@ -378,13 +459,22 @@ def main():
                   "version: Bluetooth 5.0" in out and "000f" in out)
             check("ACL headers preserve handle, flags and L2CAP payload",
                   "ACL framing: OK" in out)
-            check("two devices out of two different kinds of event",
-                  "devices heard: 2" in out)
+            check("four devices out of three different kinds of event",
+                  "devices heard: 4" in out)
             check("an LE device with a name from its advertising and a signal strength",
                   "cb:a9:87:65:43:21" in out and "Headphones" in out
                   and "-59 dBm" in out)
             check("a classic device from an inquiry result",
                   "66:55:44:33:22:11" in out)
+            check("two from one inquiry result with RSSI, each with its "
+                  "own address and signal - the devices one after another, "
+                  "as controllers send them",
+                  re.search(r"aa:00:00:00:00:01\s+-70 dBm", out) and
+                  re.search(r"bb:00:00:00:00:02\s+-40 dBm", out))
+            check("the named one listed first, then by strength",
+                  re.search(r"cb:a9:87:65:43:21.*\n.*bb:00:00:00:00:02.*\n"
+                            r".*aa:00:00:00:00:01.*\n.*66:55:44:33:22:11",
+                            out) is not None)
             check("LE pairing's c1 and s1 give the Core specification's "
                   "example values (vol 3 part H 2.2.3, 2.2.4)",
                   "SMP c1 (the Core specification's example): OK" in out and
@@ -424,6 +514,7 @@ def main():
 
     with_adapter(eir=True)
     with_adapter(eir=False)
+    crowded()
     pairing()
     return summary()
 

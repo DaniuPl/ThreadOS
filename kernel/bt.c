@@ -55,7 +55,15 @@
 #include "../user/uaes.h"
 #undef THREADOS_UAPI_H
 
-#define DEVICES_MAX 12          /* how many neighbours we remember */
+/* How many neighbours we remember. A flat in a town has dozens of LE
+   advertisers - televisions, other people's phones, beacons, most with
+   no name - and they answer first; with a dozen places the phone being
+   looked for did not get one. */
+#define DEVICES_MAX 64
+/* A neighbour stays in the list until this many searches in a row have
+   not heard it: one inquiry misses a device now and then, and a list
+   that loses it every other search looks as if it had never been there */
+#define SCANS_KEPT  3
 #define NAME_MAX    32
 #define ACL_DATA_MAX 1024
 
@@ -97,6 +105,7 @@ struct neighbour {
     uint16_t clock;
     uint8_t addr_type;          /* LE: 0 public, 1 random */
     uint32_t cod;               /* the class of device: phone, headset... */
+    uint32_t heard;             /* the search it was last heard in */
 };
 
 static int dev = -1;            /* the handle from the USB layer */
@@ -115,6 +124,12 @@ static int have_addr, have_name, have_version;
 
 static struct neighbour seen[DEVICES_MAX];
 static int nseen;
+static uint32_t scan_no;        /* searches so far: what 'heard' counts */
+/* The list as shown, in seen[]'s numbers: those with a name first, then
+   by how strong they are. Made when a search ends, so that the numbers
+   'bt pair 2' and the bar's card go by do not move under them. */
+static int shown[DEVICES_MAX];
+static int nshown;
 static volatile int inquiry_done;
 static int name_asked;          /* the name request waiting for its answer */
 static uint8_t name_addr[6];
@@ -231,20 +246,85 @@ static char found_str[18];
  * packets on a machine with no Bluetooth in it.
  */
 
+/* Known by its address: a device heard again keeps its name, so a
+   search whose name request goes unanswered does not take back what an
+   earlier one learned. With every place taken, the one to give up is
+   one not heard in this search - a nameless one before a named, the
+   longest unheard first - and failing that a nameless one of this
+   search, the weakest. */
 static struct neighbour *remember(const uint8_t *addr, int classic)
 {
     for (int i = 0; i < nseen; i++)
-        if (!memcmp(seen[i].addr, addr, 6))
+        if (!memcmp(seen[i].addr, addr, 6)) {
+            seen[i].heard = scan_no;
             return &seen[i];
-    if (nseen >= DEVICES_MAX)
-        return (struct neighbour *)0;
+        }
 
-    struct neighbour *n = &seen[nseen++];
+    struct neighbour *n = (struct neighbour *)0;
+    if (nseen < DEVICES_MAX) {
+        n = &seen[nseen++];
+    } else {
+        int best = -1;
+        for (int i = 0; i < nseen; i++) {
+            const struct neighbour *d = &seen[i], *b = best < 0
+                ? (const struct neighbour *)0 : &seen[best];
+            int old = d->heard != scan_no;
+            if (!old && d->name[0])
+                continue;              /* named, and here now: kept */
+            if (!b) {
+                best = i;
+                continue;
+            }
+            int bold = b->heard != scan_no;
+            if (old != bold) {
+                if (old)
+                    best = i;
+            } else if (!d->name[0] != !b->name[0]) {
+                if (!d->name[0])
+                    best = i;
+            } else if (old ? d->heard < b->heard : d->rssi < b->rssi) {
+                best = i;
+            }
+        }
+        if (best < 0)
+            return (struct neighbour *)0;
+        n = &seen[best];
+    }
+    memset(n, 0, sizeof(*n));
     memcpy(n->addr, addr, 6);
-    n->name[0] = 0;
-    n->rssi = 0;
     n->classic = classic;
+    n->heard = scan_no;
     return n;
+}
+
+/* The order the list is shown in, into out[]: named before nameless,
+   heard in this search before only in an earlier one, then the
+   strongest first. Returns how many. */
+static int list_order(int *out)
+{
+    int n = nseen;
+    for (int i = 0; i < n; i++)
+        out[i] = i;
+    for (int i = 1; i < n; i++) {
+        for (int j = i; j > 0; j--) {
+            const struct neighbour *a = &seen[out[j - 1]], *b = &seen[out[j]];
+            int ka = !!a->name[0] * 2 + (a->heard == scan_no);
+            int kb = !!b->name[0] * 2 + (b->heard == scan_no);
+            /* no signal given (a plain inquiry result) is the weakest */
+            int ra = a->rssi ? a->rssi : -128, rb = b->rssi ? b->rssi : -128;
+            if (kb < ka || (kb == ka && rb <= ra))
+                break;
+            int t = out[j];
+            out[j] = out[j - 1];
+            out[j - 1] = t;
+        }
+    }
+    return n;
+}
+
+static void list_make(void)
+{
+    nshown = list_order(shown);
 }
 
 /* What a device says about itself while advertising: a chain of
@@ -259,7 +339,9 @@ static void ad_data(struct neighbour *n, const uint8_t *p, int len)
             break;
         uint8_t type = p[i + 1];
 
-        if ((type == 0x09 || type == 0x08) && !n->name[0]) {
+        /* the complete name always (the device's own word, renamed
+           or not); a shortened one only where there is nothing better */
+        if (type == 0x09 || (type == 0x08 && !n->name[0])) {
             int k = 0;
             for (int j = 2; j <= flen && k < NAME_MAX - 1; j++) {
                 char c = (char)p[i + j];
@@ -304,9 +386,15 @@ static void le_meta(const uint8_t *p, int len)
 /* The answers to an inquiry come in three forms, by the inquiry mode
    and the adapter's age: the plain one (no name, no signal), one with
    the signal strength, and the extended one with the name inside - the
-   same pieces as LE advertising data. In the first two the devices of
-   one event are laid out field by field: every address first, then
-   every scan mode, and so on. */
+   same pieces as LE advertising data. One event can carry several
+   devices, and they come one after another, fourteen bytes each: the
+   address, the page scan mode, a reserved byte or two, the class, the
+   clock offset and, but in the plain form, the signal. That is how
+   BlueZ and Android read them and so how controllers send them; the
+   specification's tables, which list each field as an array, read as
+   every address first - and read that way, a second device's address
+   is made of the first one's class and clock, and a name asked for it
+   goes to nobody. */
 static void inquiry_result(const uint8_t *p, int len, int kind)
 {
     if (len < 1)
@@ -316,24 +404,21 @@ static void inquiry_result(const uint8_t *p, int len, int kind)
         n = 1;
     if (n < 1 || 1 + 14 * n > len)
         return;
-    const uint8_t *addr = p + 1, *mode = addr + 6 * n;
-    const uint8_t *cod = mode + (kind == EV_INQUIRY_RESULT ? 3 : 2) * n;
-    const uint8_t *clk = cod + 3 * n, *rssi = clk + 2 * n;
+    int plain = kind == EV_INQUIRY_RESULT;
 
     for (int r = 0; r < n; r++) {
-        struct neighbour *d = remember(addr + 6 * r, 1);
+        const uint8_t *e = p + 1 + 14 * r;
+        const uint8_t *cod = e + (plain ? 9 : 8), *clk = cod + 3;
+        struct neighbour *d = remember(e, 1);
         if (!d)
-            break;
-        d->scan_mode = mode[r];
-        d->cod = (uint32_t)(cod[3 * r] | (cod[3 * r + 1] << 8) |
-                            (cod[3 * r + 2] << 16));
-        d->clock = (uint16_t)(clk[2 * r] | (clk[2 * r + 1] << 8));
-        if (kind != EV_INQUIRY_RESULT)
-            d->rssi = (int)(int8_t)rssi[r];
-    }
-    if (kind == EV_INQUIRY_EXT && len > 15) {
-        struct neighbour *d = remember(addr, 1);
-        if (d)
+            continue;
+        d->classic = 1;
+        d->scan_mode = e[6];
+        d->cod = (uint32_t)(cod[0] | (cod[1] << 8) | (cod[2] << 16));
+        d->clock = (uint16_t)(clk[0] | (clk[1] << 8));
+        if (!plain)
+            d->rssi = (int)(int8_t)clk[2];
+        if (kind == EV_INQUIRY_EXT && len > 15)
             ad_data(d, p + 15, len - 15);
     }
 }
@@ -872,7 +957,7 @@ static void on_unplug(int port)
     acl_ready = 0;
     dev = -1;
     have_addr = have_name = have_version = 0;
-    nseen = 0;
+    nseen = nshown = 0;
     /* Its connections went with it; the links wait for the next one */
     initiating = cancelling = stray_cancel = 0;
     accepting = 0;
@@ -1017,12 +1102,20 @@ void bt_info_fill(struct bt_info *o)
     put_text(o->address, sizeof(o->address), bt_address());
     put_text(o->name, sizeof(o->name), have_name ? local_name : "");
     put_text(o->version, sizeof(o->version), bt_version());
-    int n = nseen < BT_INFO_DEVICES ? nseen : BT_INFO_DEVICES;
+    /* in the order of the list, made afresh: Settings shows a search
+       as it goes, and its rows are fewer than the neighbours */
+    int order[DEVICES_MAX];
+    int n = list_order(order);
+    if (n > BT_INFO_DEVICES)
+        n = BT_INFO_DEVICES;
     o->found = n;
     for (int i = 0; i < n; i++) {
-        put_text(o->dev_addr[i], sizeof(o->dev_addr[i]), bt_found_addr(i));
-        put_text(o->dev_name[i], sizeof(o->dev_name[i]), seen[i].name);
-        o->dev_rssi[i] = seen[i].rssi;
+        const struct neighbour *d = &seen[order[i]];
+        char a[18];
+        addr_text(d->addr, a);
+        put_text(o->dev_addr[i], sizeof(o->dev_addr[i]), a);
+        put_text(o->dev_name[i], sizeof(o->dev_name[i]), d->name);
+        o->dev_rssi[i] = d->rssi;
         o->dev_paired[i] = bt_connected(o->dev_addr[i]) ? 2
                            : bt_paired(o->dev_addr[i]);
     }
@@ -1033,13 +1126,17 @@ void bt_info_fill(struct bt_info *o)
 }
 
 /* A classic device found without its name is asked for it: a short
-   connection of its own, a second or two, so a few at most */
+   connection of its own, a second or two, so a few at most - the
+   strongest first, those nearest being the ones most likely meant, and
+   only those heard in this search. A name once learned is kept, so the
+   next search asks the next few. */
 static void ask_names(void)
 {
-    int asked = 0;
-    for (int i = 0; i < nseen && asked < 4; i++) {
-        struct neighbour *d = &seen[i];
-        if (!d->classic || d->name[0])
+    int order[DEVICES_MAX];
+    int n = list_order(order), asked = 0;
+    for (int k = 0; k < n && asked < 4; k++) {
+        struct neighbour *d = &seen[order[k]];
+        if (!d->classic || d->name[0] || d->heard != scan_no)
             continue;
         uint8_t q[10];
         memcpy(q, d->addr, 6);
@@ -1061,9 +1158,23 @@ static void ask_names(void)
     }
 }
 
+/* Those not heard in SCANS_KEPT searches in a row go */
+static void forget_unheard(void)
+{
+    int k = 0;
+    for (int i = 0; i < nseen; i++) {
+        if (scan_no - seen[i].heard >= SCANS_KEPT)
+            continue;
+        if (k != i)
+            seen[k] = seen[i];
+        k++;
+    }
+    nseen = k;
+}
+
 static int scan(uint32_t seconds)
 {
-    nseen = 0;
+    scan_no++;
 
     /* LE: active scanning - the scanner asks every advertiser for its
        scan response, which is where most keep their name. An interval
@@ -1101,32 +1212,34 @@ static int scan(uint32_t seconds)
         command(OP_INQUIRY_CANCEL, (const uint8_t *)0, 0, 1000);
     if (classic)
         ask_names();
-    return nseen;
+    forget_unheard();
+    list_make();
+    return nshown;
 }
 
 int bt_found(void)
 {
-    return nseen;
+    return nshown;
 }
 
 const char *bt_found_addr(int i)
 {
-    if (i < 0 || i >= nseen)
+    if (i < 0 || i >= nshown)
         return "none";
-    addr_text(seen[i].addr, found_str);
+    addr_text(seen[shown[i]].addr, found_str);
     return found_str;
 }
 
 const char *bt_found_name(int i)
 {
-    if (i < 0 || i >= nseen || !seen[i].name[0])
+    if (i < 0 || i >= nshown || !seen[shown[i]].name[0])
         return "";
-    return seen[i].name;
+    return seen[shown[i]].name;
 }
 
 int bt_found_rssi(int i)
 {
-    return (i < 0 || i >= nseen) ? 0 : seen[i].rssi;
+    return (i < 0 || i >= nshown) ? 0 : seen[shown[i]].rssi;
 }
 
 /* --- what can be checked without an adapter -------------------------
@@ -1171,6 +1284,17 @@ void bt_selftest(void)
         0x02, 0x0F, 0x01,
         0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
         0x01, 0x00, 0x00, 0x0C, 0x02, 0x5A, 0x00, 0x00 };
+
+    /* Two answers in one inquiry result with RSSI, one after the other:
+       aa:00:00:00:00:01, a laptop at -70 dBm, and bb:00:00:00:00:02, a
+       loudspeaker at -40. Read field by field, the second one's address
+       would be the first one's mode, class and clock. */
+    static const uint8_t ev_inq2[] = {
+        0x22, 0x1D, 0x02,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0xAA, 0x01, 0x00,
+        0x0C, 0x01, 0x1C, 0x34, 0x12, 0xBA,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0xBB, 0x01, 0x00,
+        0x04, 0x04, 0x24, 0x78, 0x56, 0xD8 };
     static const uint8_t l2cap[] = { 0x01, 0x00, 0x04, 0x00 };
     uint8_t acl[16];
     uint16_t handle = 0, payload_len = 0;
@@ -1193,15 +1317,17 @@ void bt_selftest(void)
     bt_event(ev_ver, (int)sizeof(ev_ver));
     bt_event(ev_adv, (int)sizeof(ev_adv));
     bt_event(ev_inq, (int)sizeof(ev_inq));
+    bt_event(ev_inq2, (int)sizeof(ev_inq2));
+    list_make();
 
     printk("bt: checking how packets are read (with no adapter - "
            "QEMU has none)\n");
     printk("  adapter address: %s\n", bt_address());
     printk("  adapter name: %s\n", bt_name());
     printk("  version: %s\n", bt_version());
-    printk("  devices heard: %u\n", (uint32_t)nseen);
+    printk("  devices heard: %u\n", (uint32_t)nshown);
     printk("  ACL framing: %s\n", acl_ok ? "OK" : "failed");
-    for (int i = 0; i < nseen; i++)
+    for (int i = 0; i < nshown; i++)
         printk("    %s  %s%s%d dBm\n", bt_found_addr(i), bt_found_name(i),
                bt_found_name(i)[0] ? "  " : "", bt_found_rssi(i));
 
@@ -1276,7 +1402,7 @@ void bt_selftest(void)
            "with an adapter\n");
 
     have_addr = have_name = have_version = 0;
-    nseen = 0;
+    nseen = nshown = 0;
 }
 
 /* --- pairing ---------------------------------------------------------
@@ -1630,9 +1756,9 @@ int bt_pair_start(const char *addr_or_index)
     const struct neighbour *n = (const struct neighbour *)0;
     if (addr_or_index[0] >= '1' && addr_or_index[0] <= '9' &&
         !addr_or_index[1]) {
-        int i = addr_or_index[0] - '1';
-        if (i < nseen)
-            n = &seen[i];
+        int i = addr_or_index[0] - '1';     /* as 'bt scan' numbered them */
+        if (i < nshown)
+            n = &seen[shown[i]];
     } else {
         /* aa:bb:cc:dd:ee:ff, written highest byte first */
         for (int i = 0, k = 0; i < 6; i++) {

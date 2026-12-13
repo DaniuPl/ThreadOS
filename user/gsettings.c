@@ -1715,7 +1715,10 @@ static void draw_devices(void)
 }
 
 static struct bt_info bti;
-static int bt_pick = -1;           /* the device picked */
+/* The device picked, by its address: the list is ordered by names and
+   signal, and a search moves its rows while it goes - a row's number
+   would point at somebody else */
+static int bt_pick = -1;           /* its row in this drawing, or -1 */
 static char bt_pick_addr[18];
 
 static void draw_bluetooth(void)
@@ -1748,8 +1751,10 @@ static void draw_bluetooth(void)
         note(y, "No devices found yet.");
         return;
     }
-    if (bt_pick >= bti.found)
-        bt_pick = -1;
+    bt_pick = -1;
+    for (int i = 0; bt_pick_addr[0] && i < bti.found; i++)
+        if (same(bti.dev_addr[i], bt_pick_addr))
+            bt_pick = i;
     int end = ch - NOTE_DY - 14 - BT_ASK_H;
     for (int i = 0; i < bti.found && y + BT_ROW_H < end; i++) {
         char rssi[12];

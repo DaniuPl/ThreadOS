@@ -14404,3 +14404,38 @@ works and is checked by `make test`.
       the C loop, prints the same lines at a ratio of 1, and that check
       fails. webmedia, webmse and weftstate pass on the PC with the JIT
       on. The phone's Weft takes the same options (make weft-arm64).
+- [x] **Bluetooth: every name stays with its device, and stays**
+      (kernel/bt.c, user/gsettings.c, scripts/btadapter.py,
+      scripts/tests/t_bt.py)
+      Searching on the laptop, each search named a different device and
+      the names of the one before were gone. Four causes, all in the
+      list: it was emptied at the start of every search, so a name the
+      last search learned had to be learned again and a name request
+      that went unanswered this time left the device nameless; it had
+      twelve places, which the nameless LE advertisers of a flat -
+      televisions, other people's phones, beacons - took before the
+      phone answered; names were asked for the first four in the order
+      heard, so each search asked the same strangers; and an inquiry
+      result with two devices in it was read field by field - every
+      address first - while controllers, and BlueZ and Android reading
+      them, put the devices one after another, so the second device's
+      address was made of the first one's class and clock and its name
+      was asked of nobody. The list now lasts across searches (64
+      places; a device goes after three searches that did not hear it,
+      and a full list gives up the nameless and the long unheard
+      first), names are asked strongest first and only of devices heard
+      in this search, the records are read one after another, a
+      complete name replaces a shortened one, and the list is shown
+      named first, then by signal - the order 'bt pair N' and Settings
+      go by. Settings keeps the device picked by its address, since
+      its row can move. btadapter.py has a crowd: twenty nameless LE
+      advertisers that answer first, and a laptop and a loudspeaker in
+      one inquiry result with RSSI, the loudspeaker answering its name
+      once only and the laptop heard by the first search only.
+      t_bt's crowded() searches four times: every named device by its
+      own name in the first, twenty-five devices, the named ones on top
+      and the strongest stranger next, each name asked once and kept,
+      the laptop listed for three searches and gone in the fourth; and
+      the self-test reads two devices out of one inquiry result, each
+      with its own address and signal. The kernel from before fails
+      ten of those checks (twelve devices, none of the named ones).

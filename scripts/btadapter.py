@@ -94,6 +94,15 @@ class Phone:
     rssi = -48
 
 
+class Neighbour:
+    """A classic device that is only ever found: a name to be asked
+    for, and nothing else"""
+    def __init__(self, addr, name, cod, rssi, names=None):
+        self.addr, self.name, self.cod, self.rssi = addr, name, cod, rssi
+        self.names = names           # how many name requests it answers
+        self.asked = 0
+
+
 class Headphones:
     """Classic Bluetooth headphones: no input, no output (Just Works),
     and an A2DP sink behind them"""
@@ -365,11 +374,24 @@ class BtAdapter:
     address = "00:1b:dc:0f:4e:21"
     local_name = "ThreadOS test adapter"
 
-    def __init__(self, eir=True, headphones=None, acl=(310, 6)):
+    def __init__(self, eir=True, headphones=None, acl=(310, 6), crowd=False):
         # eir=False: an adapter from before extended inquiry results
         # (Bluetooth 2.0), which refuses inquiry mode 2 - the phone's
         # name then has to be asked for
         self.eir = eir
+        # crowd=True: a flat in a town. Twenty LE advertisers with no
+        # name, heard before anything else, three to an event; and two
+        # more classic devices, answering an inquiry in one event, one
+        # after the other: a laptop heard in the first search only, and
+        # a loudspeaker that answers one name request and then is too
+        # far for a page
+        self.crowd = crowd
+        self.searches = 0
+        self.laptop = Neighbour("a4:c3:f0:10:20:30", "Work laptop",
+                                0x1C010C, -70)
+        self.speaker = Neighbour("00:02:5b:44:55:66", "Kitchen speaker",
+                                 0x240414, -66, names=1)
+        self.strangers = ["c1:5e:00:00:00:%02x" % k for k in range(20)]
         self.hp = headphones
         self.acl_len, self.acl_num = acl
         self.acl_lock = threading.Lock()
@@ -543,9 +565,17 @@ class BtAdapter:
             self.complete(op)
         elif op == REMOTE_NAME and len(p) == 10:
             self.status(op)
-            for d in (self.phone, self.hp):
+            others = (self.laptop, self.speaker) if self.crowd else ()
+            for d in (self.phone, self.hp) + others:
                 if d and p[:6] == addr_bytes(d.addr) and self.allowed(7):
                     name = d.name.encode()
+                    d.asked = getattr(d, "asked", 0) + 1
+                    if getattr(d, "names", None) is not None and \
+                            d.asked > d.names:
+                        # out of reach now: the page times out (0x04)
+                        self.event(0x07, b"\x04" + p[:6] + bytes(248),
+                                   later=0.6)
+                        continue
                     self.event(0x07, b"\0" + p[:6] + name +
                                bytes(248 - len(name)), later=0.4)
         elif op == WRITE_SSP_MODE and len(p) == 1:
@@ -584,6 +614,18 @@ class BtAdapter:
             heard.append(self.hp)
         for k, ph in enumerate(heard):
             self.answer_inquiry(ph, 0.5 + 0.15 * k)
+        self.searches += 1
+        if self.crowd and self.inquiry_mode == 1 and self.allowed(33):
+            # Two answers in one event, each device's fields together -
+            # as BlueZ and Android read them (struct inquiry_info_rssi)
+            two = [d for d in (self.laptop, self.speaker)
+                   if d is self.speaker or self.searches == 1]
+            body = b""
+            for d in two:
+                body += (addr_bytes(d.addr) + b"\x01\x00" +
+                         struct.pack("<I", d.cod)[:3] +
+                         struct.pack("<H", 0x2222) + struct.pack("<b", d.rssi))
+            self.event(0x22, bytes([len(two)]) + body, later=0.8)
         if self.allowed(0):
             # (a test's inquiry need not take the whole of its length)
             self.event(0x01, b"\0", later=min(seconds, 2.0))
@@ -609,6 +651,19 @@ class BtAdapter:
         Nothing reaches the host without the LE meta event in its mask."""
         if not (self.allowed(61) and self.le_mask >> 1 & 1):
             return
+        if self.crowd:
+            # first, the strangers: no name, three reports to an event
+            for k in range(0, len(self.strangers), 3):
+                reports = b""
+                group = self.strangers[k:k + 3]
+                for j, a in enumerate(group):
+                    data = ad(0x01, b"\x06") + ad(0xFF, bytes([0x06, 0x00,
+                                                               k + j]))
+                    reports += (bytes([0x00, 1]) + addr_bytes(a) +
+                                bytes([len(data)]) + data +
+                                struct.pack("<b", -75 - (k + j)))
+                self.event(0x3E, bytes([0x02, len(group)]) + reports,
+                           later=0.05 + 0.02 * k)
         for k, w in enumerate((self.watch, self.keyboard)):
             a = addr_bytes(w.addr)
             adv = ad(0x01, b"\x06") + ad(0xFF, b"\x4c\x00\x10\x05")
