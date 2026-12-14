@@ -41,7 +41,9 @@ struct wifi_info {
     struct wifi_net net[WIFI_INFO_NETS];   /* the loudest first */
     int32_t link;               /* 0 not joined, 1 joining, 2 keys, 3 joined */
     char joined[33];            /* the network joined or being joined */
-    char join_error[96];        /* why the last join did not happen */
+    char join_error[160];       /* why the last join did not happen */
+    char crash[160];            /* the firmware's last crash, after which
+                                   the card was started again */
 };
 
 #endif

@@ -14760,3 +14760,36 @@ works and is checked by `make test`.
       change the rows stay where they were. t_intelusb, which builds
       bt.c on the host, had not built since the names came: it takes
       btkind.c now, with the system's words in English.
+- [x] **Wi-Fi: a firmware crash is told where it came, and the card
+      restarts**
+      (kernel/iwlwifi.c, kernel/include/iwlwifi.h, wifi_info.h,
+      user/uwifi.h, user/gsettings.c, kernel64/shell64.c,
+      tests/hw/iwl/, tests/hw/iwl_model.c, scripts/tests/t_iwlwifi.py)
+      On the laptop Settings said 'running: the firmware crashed;
+      firmware error 0x34 NMI_INTERRUPT_WDG, pc 0x2f0...' and Wi-Fi was
+      gone until the next boot. 'running' is only where the driver's
+      thread was when it noticed: a crash in a scan or a join is seen
+      after they return, at the next poll. The driver now keeps the step
+      the firmware crashed at and the command it had last given it, and
+      says both with the error and the log's last host command, in the
+      join's error ('Not joined: PHY_CONTEXT_CMD (to the network's
+      channel): the firmware crashed (0x34 NMI_INTERRUPT_WDG, last
+      command 0x...)') and in the failure line. A scan is its own step,
+      and between steps the card is 'connected' or 'running'. Then it
+      starts the card again from the INIT image, as iwlmvm restarts it,
+      the network it was on gone with the firmware; a firmware that
+      falls over every time is left off after three restarts in a row
+      (a card up for five minutes counts afresh). The last crash stays
+      after the restart: Settings says 'Card restarted - ...' under the
+      list and 'wifi' prints it. What crashed the laptop's firmware is
+      not known yet; this is what tells it. The card model's join-crash
+      scenario crashes the firmware with 0x34 as a join moves the PHY
+      context, writing the real last command into its error log: the
+      driver must name the step, its own last command and the log's,
+      bring the card up again by itself (a second calibration and
+      ALIVE), tell Settings, join on the restarted card with the access
+      point's keys, and after three more crashes stay off and say so.
+      Against the old driver seven of its eleven checks fail. The model
+      also learned that a fresh runtime image holds no MAC, station or
+      queue, and that a queue the firmware let go may be placed anew at
+      its SSN (a network joined again after leaving).

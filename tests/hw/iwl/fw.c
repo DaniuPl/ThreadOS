@@ -349,6 +349,13 @@ static void answer_status(const struct cmd *c, uint32_t status)
 
 /* --- crashing ----------------------------------------------------------------- */
 
+/* The header of the command the firmware was last given (cmd, group,
+   sequence, as it came): what its error log keeps as the last host
+   command */
+static uint32_t last_hdr;
+/* join-crash: PHY context moves still to crash at (-1: every one) */
+int crash_at_move;
+
 static void crash(uint32_t id)
 {
     if (st != FW_RUNNING)
@@ -356,7 +363,7 @@ static void crash(uint32_t id)
     st = FW_CRASHED;
     gen++;
     cq_n = 0;
-    fs.crashed = 1;
+    fs.crashed++;                             /* how many times */
     fs.crash_id = id;
     /* LOG_ERROR_TABLE_API_S_VER_2, 38 dwords (SPEC_I 8.2) */
     uint8_t *t = sram_ptr(ERRLOG_PTR, 152);
@@ -364,12 +371,14 @@ static void crash(uint32_t id)
         1, 0, 0x00012F4A, 0x0001A2B0, 0x0000C3D4, 0x00011111, 0x00022222,
         0xDA7A0001, 0xDA7A0002, 0xDA7A0003, 0x0BC0, 0x7570, 0,
         0x1, 0x2, 0x3, 17, 0xBFB58538, CARD_HW_REV, 0x00000003, 0x0000C001,
-        0x00805000, 0x00806000, 0x00000918, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x00805000, 0x00806000, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0x12345678, 0,
     };
     for (int i = 0; i < 38; i++)
         wr32(t + 4 * i, vals[i]);
     wr32(t + 4, id);
+    wr32(t + 4 * 23, last_hdr);
+    fs.crash_hcmd = last_hdr;
     batch_begin();
     card_raise(0x02000000u, 0);               /* SW_ERR */
     card_firmware_stopped();
@@ -504,6 +513,9 @@ void fw_cpu_start(void)
         }
         memset(rt_seen, 0, sizeof(rt_seen));
         phydb_next = phydb_bad = phyctx_n = rt_cmds = 0;
+        /* A fresh runtime image holds no MAC, binding, station, queue or
+           key: what a crashed one had went with it */
+        memset(&fj, 0, sizeof(fj));
     } else {
         init_bt = init_txant = init_phycfg = 0;
     }
@@ -1236,6 +1248,7 @@ static void scd_data_queue(const struct cmd *c)
         card_queue_reset(q, rd16(p + 8));
     } else {
         fj.q_on[q] = 0;
+        card_queue_released(q);
     }
     uint8_t r[4] = { p[0], p[1], p[2], p[3] };
     answer(c, r, 4);
@@ -1336,6 +1349,14 @@ static void mac_context_cmd(const struct cmd *c)
 
 static void phy_context_modify(const struct cmd *c)
 {
+    if (crash_at_move) {
+        /* join-crash: the firmware's watchdog fires as it moves to the
+           network's channel, as the laptop's did while joining */
+        if (crash_at_move > 0)
+            crash_at_move--;
+        crash(0x34);
+        return;
+    }
     const uint8_t *p = c->data;
     uint8_t band = home_channel > 14 ? 0 : 1;   /* PHY_BAND_5 is 0 */
     if (rd32(p) != 0 || p[16] != band || p[17] != home_channel ||
@@ -1790,6 +1811,7 @@ static void fw_process(uint32_t g)
     struct cmd *c = &cq[cq_head];
     cq_head = (cq_head + 1) % 16;
     cq_n--;
+    last_hdr = c->id | (uint32_t)c->seq << 16;
     batch_begin();
     if (image == IMG_INIT)
         init_command(c);

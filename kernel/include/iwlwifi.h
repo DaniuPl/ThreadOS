@@ -80,7 +80,12 @@ struct iwlwifi_state {
     int calib_results;          /* PHY DB sections from calibration */
     int rfkill;                 /* the hardware switch is off */
     uint32_t fw_error_id;       /* from the firmware's error log, 0 = none */
-    char last_error[192];
+    char last_error[256];
+    /* The card started again after its firmware crashed: how many times,
+       and the last crash - kept past the restart, which clears
+       last_error */
+    uint32_t restarts;
+    char last_crash[160];
 };
 
 const struct iwlwifi_state *iwlwifi_state(void);
@@ -211,8 +216,11 @@ const uint8_t *iwlwifi_mac(void);
 /* Joins the network of this name (from the last scan), with this
    password (NULL or "" for an open network): from any thread, waits
    for the driver's. IWL_OK, or IWL_ERR_* with the reason in
-   iwlwifi_state()->last_error */
+   iwlwifi_join_error() */
 int iwlwifi_join(const char *ssid, const char *password);
+/* Why the last join did not happen ("" when it did, or none was
+   asked): kept, where last_error is cleared when the card restarts */
+const char *iwlwifi_join_error(void);
 /* The same, not waited for: 0 started, -1 no card ready to (the reason
    then in last_error); the link state says how it goes */
 int iwlwifi_join_start(const char *ssid, const char *password);

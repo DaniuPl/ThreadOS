@@ -43,8 +43,10 @@
 #define EVLOG_PTR  0x00812800u
 
 enum scenario { SC_OK, SC_NOFW_ACK, SC_ASSERT, SC_RFKILL, SC_SCAN,
-                SC_NOFILE, SC_JOIN, SC_BADPASS, SC_JOIN5 };
+                SC_NOFILE, SC_JOIN, SC_BADPASS, SC_JOIN5, SC_JOINCRASH };
 extern int scenario;
+/* join-crash: how many PHY context moves crash the firmware (-1: all) */
+extern int crash_at_move;
 /* The channel ThreadOS-Home is on: 6, or 36 for join-5ghz, where its
    beacon is a 5 GHz one as hostapd sends it - no DS parameter set, no
    CCK rates, the channel in the HT operation element */
@@ -143,6 +145,7 @@ void fw_flood(int n);                     /* notifications after bring-up */
 void fw_tx(int queue, uint32_t idx, const uint8_t *buf, uint32_t len);
 int fw_queue_enabled(int queue);
 void card_queue_reset(int queue, uint32_t ssn);
+void card_queue_released(int queue);
 struct fw_stats {
     int init_starts, rt_starts;
     int init_alive, rt_alive;
@@ -156,6 +159,7 @@ struct fw_stats {
     int rt_configured;
     int crashed;
     uint32_t crash_id;
+    uint32_t crash_hcmd;                  /* the log's last host command */
     int flood_sent;
     int nvm_reads;
     int rt_before_calib;

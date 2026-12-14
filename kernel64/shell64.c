@@ -661,6 +661,9 @@ static void cmd_wifi(void)
         printk("  calibration: %d results\n", s->calib_results);
     if (s->last_error[0])
         printk("  last error: %s\n", s->last_error);
+    if (s->restarts)
+        printk("  restarted %u time(s) after the firmware crashed; the last "
+               "crash: %s\n", s->restarts, s->last_crash);
     static const char *const link[] = { "not joined", "joining",
                                          "associated, exchanging keys",
                                          "joined" };
@@ -701,10 +704,12 @@ static void cmd_wifi_join(const char *arg)
     }
     printk("wifi: joining %s...\n", ssid);
     int r = iwlwifi_join(ssid, password);
+    const char *why = iwlwifi_join_error();
     if (r == IWL_OK)
         printk("wifi: joined %s\n", ssid);
     else
-        printk("wifi: not joined: %s\n", iwlwifi_state()->last_error);
+        printk("wifi: not joined: %s\n",
+               why[0] ? why : iwlwifi_state()->last_error);
 }
 
 /* 'wifi scan': every channel the card may use, and what was heard */

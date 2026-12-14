@@ -43,6 +43,7 @@
 #include <unistd.h>
 
 #include "kernel/include/iwlwifi.h"
+#include "kernel/include/wifi_info.h"
 #include "kernel/include/pci.h"
 #include "kernel/include/device_info.h"
 #include "iwl/card.h"
@@ -743,6 +744,93 @@ static void scenario_badpass(int rc)
           !fj.sta && !fj.mac_added && !fj.bound && dhcp_asked == 0);
 }
 
+/* The firmware's watchdog fires as the driver joins - the laptop's
+   0x34 NMI_INTERRUPT_WDG. The driver is to say at which of its steps
+   and after which command, start the card again by itself (the INIT
+   image calibrating anew, the runtime image brought up), and join on
+   the restarted card; a firmware that falls over every time is left
+   off after three restarts instead of being started for ever. */
+static void scenario_joincrash(int rc)
+{
+    const struct iwlwifi_state *s = iwlwifi_state();
+    check("join-crash: the card came up first", rc == IWL_OK);
+    if (rc != IWL_OK)
+        return;
+    crash_at_move = 1;
+    int r = join_run(ap_password);
+    char hcmd[16];
+    snprintf(hcmd, sizeof(hcmd), "0x%08x", fs.crash_hcmd);
+    printf("  iwlwifi_join_now returned %d; the driver: %s\n", r,
+           s->last_error);
+    check("join-crash: the firmware crashed (0x34) at the PHY context's "
+          "move, and the join failed", r != IWL_OK && fs.crashed == 1 &&
+          fs.crash_id == 0x34 && (fs.crash_hcmd & 0xFF) == 0x08);
+    check("join-crash: the join's error names the step the firmware "
+          "crashed at, the error and the last host command its log kept",
+          strstr(s->last_error, "PHY_CONTEXT_CMD (to the network's "
+                 "channel): the firmware crashed") &&
+          strstr(s->last_error, "0x34 NMI_INTERRUPT_WDG") &&
+          strstr(s->last_error, hcmd));
+    int init_before = fs.init_starts, rt_before = fs.rt_alive;
+    serve(3000);
+    long said = log_find("^\\[ !! \\] Wi-Fi: PHY_CONTEXT_CMD \\(to the "
+                         "network's channel\\): the firmware crashed; "
+                         "firmware error 0x34 NMI_INTERRUPT_WDG");
+    printf("  the driver said: %s\n", log_line(said));
+    check("join-crash: the failure line names the step, not where the "
+          "driver's thread was when it noticed", said >= 0 &&
+          log_find("^\\[ !! \\] Wi-Fi: running:") < 0);
+    check("join-crash: the failure line has the driver's own last command "
+          "(PHY_CONTEXT_CMD) and the log's",
+          said >= 0 && strstr(log_line(said), "PHY_CONTEXT_CMD 0x08") &&
+          strstr(log_line(said), hcmd));
+    check("join-crash: the driver started the card again by itself - "
+          "the INIT image calibrated anew, the runtime image alive - and "
+          "the card is ready", fs.init_starts == init_before + 1 &&
+          fs.rt_alive == rt_before + 1 && fw_running() &&
+          s->stage == IWL_STAGE_READY &&
+          log_find("^\\[wifi\\] restarting the card after the firmware "
+                   "crash \\(1 of 3\\)$") >= 0);
+    struct wifi_info wi;
+    iwlwifi_info_fill(&wi);
+    printf("  Settings is told: ready %d, crash '%s', join error '%s'\n",
+           wi.ready, wi.crash, wi.join_error);
+    check("join-crash: Settings is told the card is ready again and what "
+          "crashed it (the restart clears the driver's last error)",
+          wi.ready && !s->last_error[0] && s->restarts == 1 &&
+          strstr(wi.crash, "PHY_CONTEXT_CMD (to the network's channel): "
+                 "the firmware crashed (0x34 NMI_INTERRUPT_WDG") &&
+          strstr(wi.crash, hcmd) && !strcmp(wi.crash, s->last_crash));
+    r = join_run(ap_password);
+    printf("  the second join returned %d; the driver: %s\n", r,
+           s->last_error);
+    check("join-crash: on the restarted card the join goes through - the "
+          "link up, the access point's keys in the card",
+          r == IWL_OK && iwlwifi_link_state() == IWLWIFI_LINK_UP &&
+          fj.tk_set && !memcmp(fj.tk, aps.tk, 16) && aps.msg4_ok);
+
+    /* Now every move crashes: two more restarts, then the card stays off */
+    crash_at_move = -1;
+    iwlwifi_leave();
+    serve(100);
+    int restarts = 1;
+    for (int i = 0; i < 4 && s->stage == IWL_STAGE_READY; i++) {
+        join_run(ap_password);
+        serve(3000);
+        if (s->stage == IWL_STAGE_READY)
+            restarts++;
+    }
+    printf("  restarts: %d; the driver: %s\n", restarts, s->last_error);
+    check("join-crash: a firmware that crashes every time is restarted "
+          "three times in all, then left off, and the driver says so",
+          restarts == 3 && fs.crashed == 4 &&
+          s->stage == IWL_STAGE_FAILED &&
+          strstr(s->last_error, "left off after 3 restarts") &&
+          log_find("^\\[wifi\\] restarting the card after the firmware "
+                   "crash \\(3 of 3\\)$") >= 0 &&
+          log_find("restarting the card after the firmware crash \\(4") < 0);
+}
+
 /* The milestone lines of the contract, in order */
 static const char *milestones[] = {
     "^\\[wifi\\] Intel Wireless 3160 at 0*2:0*0\\.0, hw rev 0x0*165$",
@@ -1009,7 +1097,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, (char *)0, _IONBF, 0);
     if (argc < 3) {
         fprintf(stderr, "usage: %s ok|nofw-ack|assert|rfkill|scan|nofile|join|join-badpass|"
-                "join-5ghz <ucode>\n",
+                "join-5ghz|join-crash <ucode>\n",
                 argv[0]);
         return 2;
     }
@@ -1029,6 +1117,8 @@ int main(int argc, char **argv)
         scenario = SC_JOIN;
     else if (!strcmp(argv[1], "join-badpass"))
         scenario = SC_BADPASS;
+    else if (!strcmp(argv[1], "join-crash"))
+        scenario = SC_JOINCRASH;
     else if (!strcmp(argv[1], "join-5ghz")) {
         scenario = SC_JOIN5;
         home_channel = 36;
@@ -1114,6 +1204,9 @@ int main(int argc, char **argv)
         break;
     case SC_NOFILE:
         scenario_nofile(rc);
+        break;
+    case SC_JOINCRASH:
+        scenario_joincrash(rc);
         break;
     case SC_JOIN:
     case SC_JOIN5:

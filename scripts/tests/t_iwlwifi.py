@@ -7,7 +7,7 @@ driver was written from - the PCIe transport and the firmware's init
 sequence - and not from the driver. The model reads the real firmware
 file itself to know what must be loaded where. The driver's own source,
 compiled as it is with the address and undefined-behaviour sanitizers,
-is run against it four times:
+is run against it in these scenarios, among others:
 
   ok        the whole bring-up: the card prepared, the INIT image loaded
             and calibrated, the NVM read (a known MAC, a known channel
@@ -19,7 +19,11 @@ is run against it four times:
   assert    the runtime firmware crashes at its first command: the driver
             reads the error log and prints the error id, its name, pc and
             blink;
-  rfkill    the radio switch is off: the driver says so and stops.
+  rfkill    the radio switch is off: the driver says so and stops;
+  join-crash the firmware's watchdog fires as a join moves to the
+            network's channel: the driver names that step and the last
+            command, starts the card again, joins on it - and leaves a
+            firmware that crashes every time off after three restarts.
 
 Every rule of the specifications the driver breaks on the way (an access
 without NIC access, a chunk at the wrong address, a command of the wrong
@@ -58,6 +62,8 @@ SCENARIOS = (
     ("join-badpass", "joining with a wrong password", 6),
     ("join-5ghz", "joining a WPA2 network on 5 GHz, as hostapd beacons "
      "there", 17),
+    ("join-crash", "the firmware crashing while joining: told at its step, "
+     "the card restarted, three times at most", 11),
 )
 
 

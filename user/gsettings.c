@@ -1513,6 +1513,10 @@ static int draw_wifi_driver(void)
         cat3(said, sizeof(said), "Joined ", wfi.joined, ".");
     else if (wfi.link != WIFI_LINK_DOWN)
         cat3(said, sizeof(said), "Joining ", wfi.joined, "...");
+    else if (wfi.crash[0] && wifi_pick < 0)
+        /* the card came back by itself; what brought it down is still
+           worth seeing */
+        cat3(said, sizeof(said), "Card restarted - ", wfi.crash, "");
     else
         copy(said, wifi_pick >= 0 ? "Type its password, then Join."
                                   : "Pick a network to join it.", sizeof(said));

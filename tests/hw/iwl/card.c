@@ -935,6 +935,17 @@ void card_queue_reset(int q, uint32_t ssn)
         dq_read[q] = ssn & 0xFF;
 }
 
+/* The firmware let a queue go (SCD_QUEUE_CFG disable): the driver may
+   place its write pointer anew, once, at the SSN it enables it with
+   next - a network joined again after leaving starts its queues over */
+static int dq_released[32];
+
+void card_queue_released(int q)
+{
+    if (q >= 0 && q < 32)
+        dq_released[q] = 1;
+}
+
 static void wrptr_write(uint32_t v)
 {
     uint32_t q = (v >> 8) & 0x1F, idx = v & 0xFF;
@@ -951,9 +962,11 @@ static void wrptr_write(uint32_t v)
         cmdq_wptr(idx);
     else if (q == 15 && idx == 0 && !fw_queue_enabled(15))
         q15_wptr_set = 1;
-    else if (!fw_queue_enabled((int)q) && idx == dq_read[q])
+    else if (!fw_queue_enabled((int)q) &&
+             (idx == dq_read[q] || dq_released[q])) {
         dq_read[q] = idx;               /* the SSN, before SCD_QUEUE_CFG */
-    else
+        dq_released[q] = 0;
+    } else
         dataq_wptr((int)q, idx);
 }
 

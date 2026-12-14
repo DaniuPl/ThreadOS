@@ -410,6 +410,21 @@ static struct {
     uint32_t data1, data2, data3, hcmd, major, minor;
 } crash;
 
+/* Where the driver was when the firmware crashed, and the command it
+   had last given it. By the time the driver's thread reports a crash
+   the step has moved on - a scan or a join returns first, and the next
+   poll is "running" - which is all the laptop's report said. */
+static const char *crash_step = "";
+static uint32_t last_cmd_id, crash_cmd_id;
+static int crash_hw;            /* the DMA engine's error, not the firmware's */
+
+/* After a crash the card is started again, as iwlmvm restarts it; a
+   firmware that keeps falling over is left off after a few tries in a
+   row rather than started for ever */
+#define RESTARTS_MAX     3
+#define RESTART_CALM_MS  (5 * 60 * 1000)   /* up this long: a fresh count */
+static uint32_t restarts, restart_tick;
+
 /* DMA memory: from the frame allocator, identity-mapped, below 4 GiB */
 static uint8_t *kw_buf;               /* keep-warm page */
 static uint8_t *bc_tables;            /* 31 x 640 bytes, 1 KiB aligned */
@@ -609,7 +624,7 @@ static void fmt(char *out, uint32_t cap, const char *f, ...)
 
 static void say(const char *f, ...)
 {
-    char line[256];
+    char line[320];
     va_list ap;
     va_start(ap, f);
     vfmt(line, sizeof(line), f, ap);
@@ -1426,6 +1441,7 @@ static int enqueue_hcmd(struct iwl_hcmd *c)
     if (t->read == t->write)
         t->stamp = pit_ticks();
     t->write = (w + 1) & 0xFF;
+    last_cmd_id = c->id;
     dma_barrier();
     csr_wr(HBUS_TARG_WRPTR, t->write | (CMD_QUEUE << 8));
     return (int)w;
@@ -1715,6 +1731,9 @@ static int start_fw(const char *name, const struct fw_image *img,
     memset(&alive, 0, sizeof(alive));
     memset(&crash, 0, sizeof(crash));
     fw_err = 0;
+    crash_step = "";
+    crash_cmd_id = 0;
+    crash_hw = 0;
     return load_image(name, img);
 }
 
@@ -1750,6 +1769,30 @@ static const char *error_name(uint32_t id)
     return "ADVANCED_SYSASSERT";
 }
 
+/* The commands this driver gives, by name, for a crash report */
+static const char *cmd_name(uint32_t id)
+{
+    static const struct {
+        uint8_t id;
+        const char *name;
+    } names[] = {
+        { 0x08, "PHY_CONTEXT_CMD" }, { 0x17, "ADD_STA_KEY_CMD" },
+        { 0x18, "ADD_STA" }, { 0x19, "REMOVE_STA" },
+        { 0x1D, "SCD_QUEUE_CFG" }, { 0x28, "MAC_CONTEXT_CMD" },
+        { 0x29, "TIME_EVENT_CMD" }, { 0x2B, "BINDING_CONTEXT_CMD" },
+        { 0x2C, "TIME_QUOTA_CMD" }, { 0x4E, "LQ_CMD" },
+        { 0x51, "SCAN_OFFLOAD_REQUEST_CMD" }, { 0x6A, "PHY_CONFIGURATION_CMD" },
+        { 0x6C, "PHY_DB_CMD" }, { 0x77, "POWER_TABLE_CMD" },
+        { 0x88, "NVM_ACCESS_CMD" }, { 0x98, "TX_ANT_CONFIGURATION_CMD" },
+        { 0x9B, "BT_CONFIG" }, { 0xA9, "MAC_PM_POWER_TABLE" },
+        { 0xD0, "MCAST_FILTER_CMD" }, { 0xD1, "REPLY_SF_CFG_CMD" },
+    };
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (names[i].id == id)
+            return names[i].name;
+    return "command";
+}
+
 /* The firmware crashed (SW_ERR) or the DMA engine did (HW_ERR): read
    the error log while the card still holds it */
 static void firmware_crashed(int hw_error)
@@ -1757,6 +1800,9 @@ static void firmware_crashed(int hw_error)
     if (fw_err)
         return;
     fw_err = 1;
+    crash_step = step;
+    crash_cmd_id = last_cmd_id;
+    crash_hw = hw_error;
     why(hw_error ? "hardware (DMA) error reported by the card"
                  : "the firmware crashed");
     if (alive.errlog < ERRLOG_MIN_ADDR) {
@@ -1791,6 +1837,9 @@ static void firmware_crashed(int hw_error)
     say("[wifi] error log: data1 0x%08x, data2 0x%08x, data3 0x%08x, "
         "last command 0x%08x, firmware %u.%u\n", crash.data1, crash.data2,
         crash.data3, crash.hcmd, crash.major, crash.minor);
+    say("[wifi] it crashed at: %s; the driver's last command %s 0x%02x\n",
+        crash_step[0] ? crash_step : "(no step)", cmd_name(crash_cmd_id),
+        crash_cmd_id);
     if (alive.umac_errlog >= ERRLOG_MIN_ADDR) {
         uint32_t u[UMAC_ERRLOG_DWORDS];
         if (sram_rd(alive.umac_errlog, u, UMAC_ERRLOG_DWORDS) == 0 && u[0])
@@ -2828,11 +2877,28 @@ static int bringup(void)
     return run_runtime();
 }
 
-/* "[ !! ] Wi-Fi: <step>: <reason>[; firmware error ...]" - once */
+/* A crash in a line short enough for Settings: the step it came at,
+   the error and the last command the firmware's log kept */
+static void crash_text(char *out, uint32_t cap)
+{
+    const char *where = crash_step[0] ? crash_step : step;
+    const char *what = crash_hw ? "the card reported a hardware (DMA) error"
+                                : "the firmware crashed";
+    if (crash.read)
+        fmt(out, cap, "%s: %s (0x%x %s, last command 0x%08x)", where, what,
+            crash.id, error_name(crash.id), crash.hcmd);
+    else
+        fmt(out, cap, "%s: %s", where, what);
+}
+
+/* "[ !! ] Wi-Fi: <step>: <reason>[; firmware error ...]" - once. A
+   crash is told at the step it came at, which is not always where the
+   driver's thread was when it noticed. */
 static void report_failure(int err)
 {
     char *e = st.last_error;
     uint32_t cap = sizeof(st.last_error);
+    const char *where = fw_err && crash_step[0] ? crash_step : step;
     const char *what = reason[0] ? reason :
                        err == IWL_ERR_TIMEOUT ? "timed out" :
                        err == IWL_ERR_FW ? "the firmware crashed" :
@@ -2840,15 +2906,16 @@ static void report_failure(int err)
                        err == IWL_ERR_RFKILL ?
                            "the radio is switched off (hardware RF-kill switch)" :
                        "failed";
-    if (step[0])
-        fmt(e, cap, "%s: %s", step, what);
+    if (where[0])
+        fmt(e, cap, "%s: %s", where, what);
     else
         fmt(e, cap, "%s", what);
     if (crash.read) {
         uint32_t n = strlen(e);
-        fmt(e + n, cap - n, "; firmware error 0x%x %s, pc 0x%x, blink1 0x%x, "
-            "blink2 0x%x", crash.id, error_name(crash.id), crash.pc,
-            crash.blink1, crash.blink2);
+        fmt(e + n, cap - n, "; firmware error 0x%x %s after %s 0x%02x (the "
+            "log's last command 0x%08x), pc 0x%x, blink1 0x%x, blink2 0x%x",
+            crash.id, error_name(crash.id), cmd_name(crash_cmd_id),
+            crash_cmd_id, crash.hcmd, crash.pc, crash.blink1, crash.blink2);
     }
     st.stage = err == IWL_ERR_RFKILL ? IWL_STAGE_RFKILL : IWL_STAGE_FAILED;
     say("[ !! ] Wi-Fi: %s\n", e);
@@ -2901,13 +2968,15 @@ int iwlwifi_run(void)
 /* The running card: notifications taken in, the switch and the
    firmware watched */
 static void link_service(void);
+static const char *idle_step(void);
+static void restart_after_crash(void);
 
 void iwlwifi_poll(void)
 {
     if (st.stage != IWL_STAGE_READY)
         return;
     reason[0] = '\0';
-    step = "running";
+    step = idle_step();
     service();
     int err = 0;
     if (hw_gone) {
@@ -2931,6 +3000,8 @@ void iwlwifi_poll(void)
     if (err) {
         report_failure(err);
         stop_device();
+        if (err == IWL_ERR_FW || err == IWL_ERR_TIMEOUT)
+            restart_after_crash();
         return;
     }
     link_service();
@@ -3174,6 +3245,7 @@ int iwlwifi_scan_now(void)
     iwl_notif_register(REPLY_RX_PHY_CMD, rx_phy);
     iwl_notif_register(REPLY_RX_MPDU_CMD, rx_mpdu);
     iwl_notif_register(SCAN_OFFLOAD_COMPLETE, scan_complete);
+    step = "scanning";
     n_bss = 0;
     rx_signal = -128;
     struct iwl_hcmd c;
@@ -3262,6 +3334,7 @@ void iwlwifi_info_fill(struct wifi_info *o)
     if (st.mac_valid)
         hex_addr(o->mac, st.mac);
     copy_text(o->error, sizeof(o->error), st.last_error);
+    copy_text(o->crash, sizeof(o->crash), st.last_crash);
     link_info(o);
     /* The loudest first: that is the order a person picks from */
     int used[IWLWIFI_MAX_BSS] = { 0 };
@@ -4221,7 +4294,12 @@ int iwlwifi_join_now(const uint8_t bssid[6], const char *password)
         memcpy(keep, reason, sizeof(keep));
         undo_join();
         memcpy(reason, keep, sizeof(reason));
-        fmt(st.last_error, sizeof(st.last_error), "%s", reason);
+        /* "the firmware crashed" alone does not say at which step, and
+           the step is what tells one crash from another */
+        if (fw_err)
+            crash_text(st.last_error, sizeof(st.last_error));
+        else
+            fmt(st.last_error, sizeof(st.last_error), "%s", reason);
         return r;
     }
     link_say("joined ", name);
@@ -4309,7 +4387,7 @@ static volatile int join_wanted, leave_wanted, join_result;
 static volatile uint32_t join_gen;
 static char join_ssid[33], join_password[64];
 
-static char join_said[96];              /* the last join's outcome, kept */
+static char join_said[160];             /* the last join's outcome, kept */
 
 int iwlwifi_join_start(const char *ssid, const char *password)
 {
@@ -4340,6 +4418,11 @@ int iwlwifi_join(const char *ssid, const char *password)
 void iwlwifi_leave(void)
 {
     leave_wanted = 1;
+}
+
+const char *iwlwifi_join_error(void)
+{
+    return join_said;
 }
 
 static void link_info(struct wifi_info *o)
@@ -4396,6 +4479,47 @@ static void link_service(void)
         link_say("the link is down", 0);
         undo_join();
     }
+}
+
+/* What the driver's thread is at between steps: a crash then is told
+   as one that came while connected, or while nothing was asked */
+static const char *idle_step(void)
+{
+    return link.state == IWLWIFI_LINK_UP ? "connected" : "running";
+}
+
+/* The firmware crashed (or stopped answering and was made to): the
+   card is started again from the INIT image, as iwlmvm restarts it. The
+   network it was joined to went with the firmware - nothing of it is
+   left in the card to take down, only the driver's side. */
+static void restart_after_crash(void)
+{
+    if (fw_err)
+        crash_text(st.last_crash, sizeof(st.last_crash));
+    else
+        fmt(st.last_crash, sizeof(st.last_crash), "%s", st.last_error);
+    if (restarts && (pit_ticks() - restart_tick) * 10 > RESTART_CALM_MS)
+        restarts = 0;
+    if (restarts >= RESTARTS_MAX) {
+        uint32_t n = strlen(st.last_error);
+        fmt(st.last_error + n, sizeof(st.last_error) - n,
+            " (left off after %u restarts)", (uint32_t)RESTARTS_MAX);
+        say("[wifi] the firmware keeps crashing: the card is left off "
+            "after %u restarts\n", (uint32_t)RESTARTS_MAX);
+        return;
+    }
+    restarts++;
+    st.restarts++;
+    restart_tick = pit_ticks();
+    wpa_end(&link.wpa);
+    memset(&link, 0, sizeof(link));
+    eapol_early_len = 0;
+    spin_lock(&txq_soft_lock);
+    txq_soft_tail = txq_soft_head;
+    spin_unlock(&txq_soft_lock);
+    say("[wifi] restarting the card after the firmware crash (%u of %u)\n",
+        restarts, (uint32_t)RESTARTS_MAX);
+    iwlwifi_run();
 }
 
 static void iwl_thread(void *arg)
