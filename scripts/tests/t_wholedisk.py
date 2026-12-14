@@ -249,6 +249,11 @@ def main():
             # and the shell behind the desktop works in its home
             check("and it starts at its desktop, past the first-run wizard",
                   q2.wait_desktop())
+            # wait_desktop goes past a Welcome only if one is there, so
+            # the account it made is the proof that the installed
+            # system started with one
+            check("the installed system began with the Welcome, which "
+                  "made the profile", "[welcome] made admin" in q2.serial())
             out = q2.command("write kept.txt on-our-partition", "write:",
                              timeout=20, line=True)
             check("and a file can be kept on it", "written" in out)
