@@ -58,12 +58,22 @@
 #define INFO_H 24             /* a line of figures: a name and a value */
 #define INFO_X 120            /* the value, right of the name */
 #define NOTE_DY 14            /* the last line's baseline, from the bottom */
-#define WIFI_LIST_Y 166       /* Wi-Fi: the first network's row (PANE_Y0,
-                                 three lines, the button and a gap) */
-#define WIFI_ROW_H 20         /* ...and each one's height */
-#define WIFI_PICK_W 296       /* a row as a click and a pick see it */
-#define WIFI_JOIN_H 40        /* the password and Join under the list */
-#define WIFI_JOIN_W 70
+#define WIFI_HEAD_Y 130       /* Wi-Fi: Networks and Search, under the three
+                                 lines of figures (PANE_Y0 + 3 * INFO_H + 6) */
+#define WIFI_LIST_Y 164       /* ...the first network's row, on its card */
+#define WIFI_ROW_H 24         /* ...and each one's height */
+#define WV_WIFI_HEAD_Y 246    /* the same under Weave: below the figures'
+                                 card (WV_PANE_Y0 + 3 * WV_INFO_H + 26) */
+#define WV_WIFI_LIST_Y 286
+#define WV_WIFI_ROW_H 40
+#define WIFI_SHEET_W 340      /* joining one: the sheet in the window's middle */
+#define WIFI_SHEET_H 240
+#define WIFI_SHEET_FIELD_Y 98 /* ...its password field, from its top */
+#define WIFI_SHEET_FIELD_H 32
+#define WIFI_SHEET_SAY_Y 152  /* ...the line on how it goes */
+#define WIFI_SHEET_BTN_W 96   /* ...and Cancel and Join at its foot */
+#define WIFI_SHEET_BTN_H 30
+#define WIFI_SHOW_W 52        /* Show, at the field's right end */
 #define BT_ROW_H 18           /* Bluetooth: a device's row */
 #define BT_PAIRED_X 280       /* ...where it says Paired */
 #define BT_PICK_W 336         /* ...and its width, picked */
@@ -314,18 +324,6 @@ static void copy(char *d, const char *s, int max)
         i++;
     }
     d[i] = 0;
-}
-
-/* Three strings one after another, cut to the room */
-static void cat3(char *d, int max, const char *a, const char *b,
-                 const char *c)
-{
-    const char *part[3] = { a, b, c };
-    int n = 0;
-    for (int k = 0; k < 3; k++)
-        for (int i = 0; part[k][i] && n < max - 1; i++)
-            d[n++] = part[k][i];
-    d[n] = 0;
 }
 
 static int len(const char *s)
@@ -689,6 +687,8 @@ static void fields_from_settings(void)
 #define A_BT_FORGET 24
 #define A_WIFI_JOIN 18            /* ...joined, with the password typed */
 #define A_WIFI_LEAVE 19
+#define A_WIFI_CANCEL 26          /* ...the sheet put away */
+#define A_WIFI_SHOW 27            /* ...its password in letters, or dots */
 #define A_DEVICE 16               /* a device opened, or -1: the list */
 #define A_UNLOCK_PICK 13          /* the way the lock opens, chosen */
 #define A_UNLOCK_SAVE 14          /* ...and saved, with the password */
@@ -861,6 +861,13 @@ static void chips(int y, int n, const char *const *texts,
     for (int i = 0; i < n; i++)
         chip(x + i * (CHIP_W + CHIP_GAP), y, texts[i],
              same(now, values[i]), name, values[i]);
+}
+
+/* ...and one beside the main thing to do, quieter than it */
+static void button2(int x, int y, int w, const char *text, int act, int arg)
+{
+    pu_draw_button(win, &l, x, y, w, CHIP_H, text, PU_SECONDARY, PU_TR);
+    hot(x, y, w, CHIP_H, act, arg, (const char *)0, (const char *)0);
 }
 
 static void button(int x, int y, int w, const char *text, int act, int arg)
@@ -1401,127 +1408,510 @@ static void put_hex4(char *out, int at, uint32_t v)
 }
 
 static struct wifi_info wfi;
-static int wifi_pick = -1;          /* the network picked to join */
-static void secret_field(int x, int y, int w, int f, const char *empty);
+/* The network being joined, as the sheet over the page asks for it: by
+   its name rather than its place in the list, which the next scan may
+   reorder under the sheet */
+static int wifi_sheet;              /* the sheet is up */
+static char wifi_ssid[33];
+static int wifi_sec, wifi_rssi, wifi_hidden;
+static int wifi_sent;               /* Join pressed, the driver not done */
+static int wifi_short;              /* Join pressed with too short a password */
+static int wifi_show;               /* the password shown in letters */
+static char wifi_said[160];         /* why the last Join did not join */
+static int wifi_top;                /* the first network shown: the wheel */
 
-/* Joins the picked network with the password typed; the driver does it
-   in its own time, and the page says how it goes (wfi.link) */
+static void wifi_forget_password(void)
+{
+    for (int i = 0; i < FIELD_MAX; i++)
+        fields[F_WIFIPW][i] = 0;
+}
+
+static int wifi_secured(void)
+{
+    return !wifi_hidden && wifi_sec != WIFI_SEC_OPEN;
+}
+
+/* Network i of the list, asked about: the sheet comes up over the page */
+static void wifi_open(int i)
+{
+    if (i < 0 || i >= WIFI_INFO_NETS)
+        return;
+    const struct wifi_net *w = &wfi.net[i];
+    copy(wifi_ssid, w->ssid, sizeof(wifi_ssid));
+    wifi_hidden = !w->ssid[0];
+    wifi_sec = w->security & 3;
+    wifi_rssi = w->rssi;
+    wifi_sheet = 1;
+    wifi_sent = wifi_short = wifi_show = 0;
+    wifi_said[0] = 0;
+    wifi_forget_password();
+    focus = wifi_secured() ? F_WIFIPW : -1;
+    print("[settings] wifi sheet ");
+    print(wifi_hidden ? "(hidden)" : wifi_ssid);
+    print("\n");
+}
+
+static void wifi_close(void)
+{
+    wifi_sheet = 0;
+    wifi_sent = 0;
+    wifi_forget_password();
+    focus = -1;
+}
+
+/* Join, with the password typed; the driver does it in its own time,
+   and the sheet stays up to say how it went */
 static void wifi_join(void)
 {
-    if (wifi_pick < 0 || wifi_pick >= WIFI_INFO_NETS)
+    if (!wifi_sheet || wifi_hidden || wifi_sent)
         return;
+    int n = len(fields[F_WIFIPW]);
+    /* WPA's passphrase is 8 to 63 characters (802.11i, H.4): anything
+       else cannot be right, and the driver need not be asked */
+    if (wifi_sec >= WIFI_SEC_WPA && (n < 8 || n > 63)) {
+        wifi_short = 1;
+        wifi_said[0] = 0;
+        return;
+    }
     struct wifi_join j;
-    copy(j.ssid, wfi.net[wifi_pick].ssid, sizeof(j.ssid));
-    copy(j.password, fields[F_WIFIPW], sizeof(j.password));
+    copy(j.ssid, wifi_ssid, sizeof(j.ssid));
+    copy(j.password, wifi_secured() ? fields[F_WIFIPW] : "",
+         sizeof(j.password));
     sys_wifi_join(&j);
     for (int i = 0; i < (int)sizeof(j.password); i++)
         j.password[i] = 0;
-    for (int i = 0; i < FIELD_MAX; i++)
-        fields[F_WIFIPW][i] = 0;
-    wifi_pick = -1;
+    wifi_forget_password();
+    wifi_sent = 1;
+    wifi_short = 0;
+    wifi_said[0] = 0;
+    focus = -1;
+}
+
+/* While the sheet is up the keys are its own: the password, Enter to
+   join, Escape - always the safe answer - to give up */
+static void wifi_key(char c)
+{
+    char *f = fields[F_WIFIPW];
+    int n = len(f);
+    if (c == 27) {
+        wifi_close();
+    } else if (c == '\n' || c == '\r') {
+        wifi_join();
+    } else if (!wifi_secured() || wifi_sent) {
+        return;
+    } else if (c == '\b') {
+        if (n > 0)
+            f[n - 1] = 0;
+        wifi_short = 0;
+    } else if (c >= 0x20 && c < 0x7F && n < FIELD_MAX - 1) {
+        f[n] = c;
+        f[n + 1] = 0;
+        wifi_short = 0;
+        focus = F_WIFIPW;
+    }
 }
 
 /* How strong, in four bars: the steps phones use, near enough */
-static void wifi_bars(int x, int y, int rssi)
+static int wifi_lit(int rssi)
 {
-    int lit = rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1;
+    return rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1;
+}
+
+static void wifi_bars_in(int x, int y, int rssi, uint32_t on, uint32_t off)
+{
+    int lit = wifi_lit(rssi);
     for (int i = 0; i < 4; i++) {
         int h = 4 + 3 * i;
-        ud_round(win, x + 5 * i, y + 15 - h, 3, h, 1,
-                 i < lit ? l.text : l.line);
+        ud_round(win, x + 5 * i, y + 15 - h, 3, h, 1, i < lit ? on : off);
     }
+}
+
+static void wifi_bars(int x, int y, int rssi)
+{
+    wifi_bars_in(x, y, rssi, l.text, l.line);
+}
+
+static const char *wifi_signal(int rssi)
+{
+    static const char *const words[4] = { "weak signal", "fair signal",
+                                          "good signal", "strong signal" };
+    return words[wifi_lit(rssi) - 1];
+}
+
+/* s cut to w pixels, with an ellipsis where it was cut */
+static void wifi_fit(char *out, int max, const char *s, int font, int px,
+                     int w)
+{
+    copy(out, s, max);
+    int n = len(out);
+    if (ud_width(out, font, px) <= w)
+        return;
+    while (n > 0) {
+        n--;
+        while (n > 0 && (out[n] & 0xC0) == 0x80)
+            n--;                    /* not inside a UTF-8 letter */
+        if (n + 4 > max)
+            continue;
+        out[n] = '.';
+        out[n + 1] = '.';
+        out[n + 2] = '.';
+        out[n + 3] = 0;
+        if (ud_width(out, font, px) <= w)
+            return;
+    }
+}
+
+/* The card a list stands on: Weave's, or the classic look's well */
+static void wifi_card(int x, int y, int w, int h)
+{
+    if (weave()) {
+        uint32_t card = l.dark ? 0x1F2229 : PU_L_CARD;
+        uint32_t line = l.dark ? 0x2E323D : PU_L_CARD_LINE;
+        ud_round(win, x, y, w, h, 12, line);
+        ud_round(win, x + 1, y + 1, w - 2, h - 2, 11, card);
+        return;
+    }
+    ud_round(win, x, y, w, h, 8, l.field);
+    ud_ring(win, x, y, w, h, 8, l.line);
+}
+
+/* The Status line: whom the card is joined to, with Leave at the right
+   end - its own row, so nothing else is written over it */
+static void wifi_status(int i)
+{
+    int y = pane_y0 + i * info_h, wv = weave();
+    int px = wv ? WV_LABEL_PX : UD_PX;
+    int base = ud_baseline(y, info_h, px);
+    if (wv)
+        wv_row(y, info_h, "Status");
+    ud_text_l(win, pane_x, base, "Status", wv ? l.text : l.dim, UD_SANS, px);
+    int right = wv ? cw - WV_RIGHT - WV_CARD_PAD : cw - 12;
+    const char *word, *name = (const char *)0;
+    uint32_t knot = 0;
+    if (wfi.link == WIFI_LINK_UP) {
+        word = "Connected to";
+        name = wfi.joined;
+        knot = l.good;
+    } else if (wfi.link != WIFI_LINK_DOWN) {
+        word = "Joining";
+        name = wfi.joined;
+        knot = DEV_AMBER;
+    } else if (!wfi.present) {
+        word = "recorded networks ('wifi test')";
+    } else if (wfi.ready) {
+        word = "Not connected";
+    } else {
+        word = wfi.state;           /* the driver's own word for it */
+    }
+    if (wfi.link == WIFI_LINK_UP) {
+        int bw = wv ? 80 : 60;
+        right -= bw;
+        button2(right, y + (info_h - CHIP_H) / 2, bw, "Leave", A_WIFI_LEAVE,
+                0);
+        right -= 12;
+    }
+    /* the words, then the name cut to what room is left */
+    int x = wv ? 0 : pane_x + INFO_X;
+    int ww = ud_width_l(word, UD_SANS, px);
+    char fit[40];
+    fit[0] = 0;
+    if (name) {
+        int room = right - (wv ? pane_x + 120 : x) - ww - 6 - (knot ? 14 : 0);
+        wifi_fit(fit, sizeof(fit), name, UD_BOLD, px, room > 30 ? room : 30);
+    }
+    int total = (knot ? 14 : 0) + ww + (name ? 5 + ud_width(fit, UD_BOLD, px)
+                                            : 0);
+    if (wv)
+        x = right - total;
+    if (knot) {
+        ud_disc(win, x, base - 8, 8, knot);
+        x += 14;
+    }
+    /* the value as info() has it: dimmed on Weave's card, in the text's
+       colour after the dimmed name of the classic look */
+    uint32_t ink = wv ? l.dim : l.text;
+    x = wfi.ready || !wfi.present || name
+        ? ud_text_l(win, x, base, word, ink, UD_SANS, px)
+        : ud_text(win, x, base, word, ink, UD_SANS, px);
+    if (name)
+        ud_text(win, x + 5, base, fit, l.text, UD_BOLD, px);
+}
+
+/* What is wrong, if anything: a line in bold and the machine's own
+   words under it, wrapped - never more than the room kept for it */
+static int wifi_problem(const char **title, const char **detail,
+                        uint32_t *colour)
+{
+    *detail = "";
+    if (wfi.present && !wfi.ready && wfi.error[0]) {
+        *title = "The card is not ready.";
+        *detail = wfi.error;
+        *colour = l.danger;
+    } else if (wfi.join_error[0] && wfi.link == WIFI_LINK_DOWN &&
+               !wifi_sheet) {
+        *title = "Not joined";
+        *detail = wfi.join_error;
+        *colour = l.danger;
+    } else if (wfi.crash[0] && wfi.link == WIFI_LINK_DOWN) {
+        /* the card came back by itself; what brought it down is still
+           worth seeing */
+        *title = "The card restarted after its firmware crashed";
+        *detail = wfi.crash;
+        *colour = DEV_AMBER;
+    } else {
+        return 0;
+    }
+    return 1;
 }
 
 /* The card the driver has (the Intel Wireless 3160), what it is doing,
    and what the last scan heard - or what 'wifi test' read from its
    recorded frames on a machine with no card. 0 = not this page's
-   business: no driver has a card. */
+   business: no driver has a card.
+
+   Three parts that never overlap: the figures on their card, a line
+   with Networks and Search, and the networks on a card of their own -
+   a row each, the strongest first. Choosing one brings up the sheet
+   that asks for its password (draw_wifi_sheet). */
 static int draw_wifi_driver(void)
 {
     if (sys_wifi(WIFI_INFO, &wfi) != 0 || (!wfi.present && !wfi.recorded))
         return 0;
-    static const char *const kind[4] = { "open", "WEP", "WPA", "WPA2" };
-    char status[64];
-    if (wfi.link == WIFI_LINK_UP)
-        cat3(status, sizeof(status), "Joined ", wfi.joined, "");
-    else if (wfi.link != WIFI_LINK_DOWN)
-        cat3(status, sizeof(status), "Joining ", wfi.joined, "...");
-    else
-        copy(status, wfi.ready ? "on" : wfi.state, sizeof(status));
-    if (wfi.present) {
+    int wv = weave();
+    if (wfi.present)
         info(0, "Card", wfi.card);
-        info(1, "Status", status);
-        info(2, "Address", wfi.mac[0] ? wfi.mac : "-");
-    } else {
-        info(0, "Card", "none in this machine");
-        info(1, "Networks", "recorded ('wifi test')");
-        info(2, "Address", "-");
-    }
-    int y = pane_y0 + 3 * info_h + 8;
-    if (wfi.scanning)
-        ud_text_l(win, pane_x, ud_baseline(y, CHIP_H, UD_PX),
-                  "Searching for networks...", l.dim, UD_SANS, UD_PX);
-    else if (wfi.ready)
-        button(pane_x, y, 150, "Search for networks", A_WIFI_SEARCH, 0);
-    else if (wfi.present)
-        note(y + 4, wfi.error[0] ? wfi.error : "The card is not ready.");
-    y = (WIFI_LIST_Y + pane_dy);
-    if (wfi.found < 0 && !wfi.scanning) {
-        note(y, "Search to see the networks around.");
-    } else if (wfi.found == 0 && !wfi.scanning) {
-        note(y, "No networks found.");
-    } else {
-        int n = wfi.found < WIFI_INFO_NETS ? wfi.found : WIFI_INFO_NETS;
-        int end = ch - NOTE_DY - 14 - (wifi_pick >= 0 ? WIFI_JOIN_H : 0);
-        if (wifi_pick >= n)
-            wifi_pick = -1;
-        for (int i = 0; i < n && y + WIFI_ROW_H < end; i++) {
-            const struct wifi_net *w = &wfi.net[i];
-            int base = ud_baseline(y, WIFI_ROW_H, UD_PX);
-            if (i == wifi_pick)
-                ud_ring(win, pane_x - 6, y, WIFI_PICK_W, WIFI_ROW_H, 4,
-                        l.accent);
-            hot(pane_x - 6, y, WIFI_PICK_W, WIFI_ROW_H, A_WIFI_PICK, i,
-                (const char *)0, (const char *)0);
-            if (w->ssid[0])
-                ud_text(win, pane_x, base, w->ssid, l.text, UD_SANS, UD_PX);
-            else
-                ud_text_l(win, pane_x, base, "Hidden network", l.dim,
-                          UD_SANS, UD_PX);
-            ud_text_l(win, pane_x + 200, base, kind[w->security & 3], l.dim,
-                      UD_SANS, UD_PX);
-            wifi_bars(pane_x + 250, y + 2, w->rssi);
-            y += WIFI_ROW_H;
-        }
-    }
-    /* The picked network: its password and Join; a joined one: Leave */
-    int jy = ch - NOTE_DY - 14 - WIFI_JOIN_H + 6;
-    if (wifi_pick >= 0) {
-        int x = pane_x;
-        if (wfi.net[wifi_pick].security != WIFI_SEC_OPEN) {
-            secret_field(x, jy, FIELD_W, F_WIFIPW, "Password");
-            x += FIELD_W + 10;
-        }
-        button(x, jy, WIFI_JOIN_W, "Join", A_WIFI_JOIN, 0);
-    } else if (wfi.link == WIFI_LINK_UP) {
-        button(pane_x, jy, WIFI_JOIN_W, "Leave", A_WIFI_LEAVE, 0);
-    }
-    char said[160];
-    if (wfi.join_error[0])
-        cat3(said, sizeof(said), "Not joined: ", wfi.join_error, "");
-    else if (wfi.link == WIFI_LINK_UP)
-        cat3(said, sizeof(said), "Joined ", wfi.joined, ".");
-    else if (wfi.link != WIFI_LINK_DOWN)
-        cat3(said, sizeof(said), "Joining ", wfi.joined, "...");
-    else if (wfi.crash[0] && wifi_pick < 0)
-        /* the card came back by itself; what brought it down is still
-           worth seeing */
-        cat3(said, sizeof(said), "Card restarted - ", wfi.crash, "");
     else
-        copy(said, wifi_pick >= 0 ? "Type its password, then Join."
-                                  : "Pick a network to join it.", sizeof(said));
-    note(ch - NOTE_DY - 14, said);
+        info_l(0, "Card", "none in this machine");
+    wifi_status(1);
+    info(2, "Address", wfi.mac[0] ? wfi.mac : "-");
+    /* Weave's first pass learns where the figures' card goes: the
+       networks have a card of their own, drawn below */
+    if (wv_dry)
+        return 1;
+
+    int px = wv ? WV_LABEL_PX : UD_PX;
+    int x0 = wv ? WV_CARD_X : pane_x - 6;
+    int x1 = wv ? cw - WV_RIGHT : cw - 10;
+    int rx0 = pane_x, rx1 = wv ? x1 - WV_CARD_PAD : x1 - 8;
+    int hy = wv ? WV_WIFI_HEAD_Y : WIFI_HEAD_Y;
+    ud_text_l(win, wv ? WV_CARD_X : pane_x, ud_baseline(hy, CHIP_H, px),
+              "Networks", wv ? l.dim : l.text, UD_BOLD, px);
+    if (wfi.scanning) {
+        ud_text_right_l(win, rx1, ud_baseline(hy, CHIP_H, px),
+                        "Searching for networks...", l.dim, UD_SANS, px);
+    } else if (wfi.ready) {
+        int bw = wv ? 170 : 150;
+        button2(rx1 - bw, hy, bw, "Search for networks", A_WIFI_SEARCH, 0);
+    }
+
+    /* Room for what is wrong under the list is kept first */
+    const char *title, *detail;
+    uint32_t colour = l.dim;
+    int problem = wifi_problem(&title, &detail, &colour);
+    int ly = wv ? WV_WIFI_LIST_Y : WIFI_LIST_Y;
+    int rh = wv ? WV_WIFI_ROW_H : WIFI_ROW_H;
+    int pad = wv ? 6 : 4;
+    int foot = ch - (wv ? 20 : NOTE_DY + 2) - (problem ? 3 * 16 + 10 : 0);
+    int fit_rows = (foot - pad - ly) / rh;
+    if (fit_rows < 1)
+        fit_rows = 1;
+    int n = wfi.found < WIFI_INFO_NETS ? wfi.found : WIFI_INFO_NETS;
+    if (wifi_top > n - fit_rows)
+        wifi_top = n - fit_rows;
+    if (wifi_top < 0)
+        wifi_top = 0;
+    int rows = n - wifi_top < fit_rows ? n - wifi_top : fit_rows;
+    if (rows < 1)
+        rows = 1;                   /* the empty list says why it is */
+    wifi_card(x0, ly - pad, x1 - x0, rows * rh + 2 * pad);
+    if (n <= 0) {
+        const char *empty = wfi.scanning ? "Searching for networks..." :
+                            wfi.found < 0 ? "Search to see the networks around."
+                                          : "No networks found.";
+        if (wfi.present && !wfi.ready)
+            empty = "The card is not ready.";
+        ud_text_l(win, rx0, ud_baseline(ly, rh, px), empty, l.dim, UD_SANS,
+                  px);
+    }
+    static const char *const kind[4] = { "open", "WEP", "WPA", "WPA2" };
+    uint32_t line = wv ? (l.dark ? 0x2E323D : PU_L_CARD_LINE) : l.line;
+    for (int k = 0; n > 0 && k < rows; k++) {
+        int i = wifi_top + k, y = ly + k * rh;
+        const struct wifi_net *w = &wfi.net[i];
+        int base = ud_baseline(y, rh, px);
+        if (k)
+            for (int d = 0; d < rx1 - rx0; d += 6)
+                ud_fill(win, rx0 + d, y, 3, 1, line);
+        int here = w->ssid[0] && wfi.link != WIFI_LINK_DOWN &&
+                   same(w->ssid, wfi.joined);
+        wifi_bars(rx0, y + (rh - 15) / 2, w->rssi);
+        /* the right end: the protection, and whether it is joined */
+        int sx = rx1 - ud_width_l(kind[w->security & 3], UD_SANS, px);
+        ud_text_l(win, sx, base, kind[w->security & 3], l.dim, UD_SANS, px);
+        if (here) {
+            const char *tag = wfi.link == WIFI_LINK_UP ? "Connected"
+                                                       : "Joining...";
+            sx -= 16 + ud_width_l(tag, UD_BOLD, px);
+            ud_text_l(win, sx, base, tag,
+                      wfi.link == WIFI_LINK_UP ? l.good : DEV_AMBER,
+                      UD_BOLD, px);
+        }
+        char name[40];
+        if (w->ssid[0]) {
+            wifi_fit(name, sizeof(name), w->ssid, here ? UD_BOLD : UD_SANS,
+                     px, sx - 16 - (rx0 + 28));
+            ud_text(win, rx0 + 28, base, name, l.text,
+                    here ? UD_BOLD : UD_SANS, px);
+        } else {
+            ud_text_l(win, rx0 + 28, base, "Hidden network", l.dim, UD_SANS,
+                      px);
+        }
+        hot(x0, y, x1 - x0, rh, A_WIFI_PICK, i, (const char *)0,
+            (const char *)0);
+    }
+    if (problem) {
+        int y = ly + rows * rh + pad + 22;
+        ud_disc(win, rx0, y - 9, 9, colour);
+        ud_text_l(win, rx0 + 16, y, title, l.text, UD_BOLD, 12);
+        pu_wrap(win, rx0 + 16, y + 16, rx1 - rx0 - 16, 16, 2, detail, l.dim,
+                UD_SANS, 12);
+    }
     return 1;
+}
+
+/* Joining one: a sheet in the middle of the window, over the page
+   dimmed - the network, its password, and Cancel and Join, the safe
+   answer on the left (docs/weave/canvas/Dialogs.dc.html). It is the one
+   thing to answer while it is up: what is behind it takes no clicks. */
+static void draw_wifi_sheet(void)
+{
+    /* what Join came to */
+    if (wifi_sent) {
+        if (wfi.link == WIFI_LINK_UP && same(wfi.joined, wifi_ssid)) {
+            print("[settings] wifi joined ");
+            print(wifi_ssid);
+            print("\n");
+            wifi_close();
+            return;
+        }
+        if (wfi.join_error[0]) {
+            copy(wifi_said, wfi.join_error, sizeof(wifi_said));
+            wifi_sent = 0;
+            focus = wifi_secured() ? F_WIFIPW : -1;
+            print("[settings] wifi not joined: ");
+            print(wifi_said);
+            print("\n");
+        }
+    }
+    int wv = weave();
+    nhot = 0;
+    ud_fill_a(win, 0, 0, cw, ch, 0x000000, l.dark ? 110 : 70);
+    int sx = (cw - WIFI_SHEET_W) / 2, sy = (ch - WIFI_SHEET_H) / 2;
+    uint32_t card = wv ? (l.dark ? PU_N_SHEET : PU_L_SHEET) : l.field;
+    uint32_t line = wv ? (l.dark ? PU_N_SHEET_LINE : PU_L_SHEET_LINE) : l.line;
+    ud_round(win, sx, sy, WIFI_SHEET_W, WIFI_SHEET_H, 14, card);
+    ud_ring(win, sx, sy, WIFI_SHEET_W, WIFI_SHEET_H, 14, line);
+    if (wv)
+        ud_fill(win, sx + 14, sy, WIFI_SHEET_W - 28, 3, l.accent);
+
+    /* the network: its strength on the accent, what is asked, its name */
+    ud_disc(win, sx + 20, sy + 22, 40, l.accent);
+    wifi_bars_in(sx + 31, sy + 34, wifi_rssi, l.on_accent,
+                 pu_mix(l.on_accent, l.accent, 90));
+    int tx = sx + 74, tw = WIFI_SHEET_W - 74 - 20;
+    ud_text_l(win, tx, sy + 32, "Join a network", l.dim, UD_SANS, 12);
+    if (wifi_hidden) {
+        ud_text_l(win, tx, sy + 52, "Hidden network", l.text, UD_BOLD, 15);
+    } else {
+        char name[40];
+        wifi_fit(name, sizeof(name), wifi_ssid, UD_BOLD, 15, tw);
+        ud_text(win, tx, sy + 52, name, l.text, UD_BOLD, 15);
+    }
+    static const char *const kind[4] = { "open", "WEP", "WPA", "WPA2" };
+    int x = ud_text_l(win, tx, sy + 70, kind[wifi_sec & 3], l.dim, UD_SANS,
+                      12);
+    x = ud_text(win, x, sy + 70, " \xC2\xB7 ", l.dim, UD_SANS, 12);
+    ud_text_l(win, x, sy + 70, wifi_signal(wifi_rssi), l.dim, UD_SANS, 12);
+
+    int fx = sx + 20, fw = WIFI_SHEET_W - 40, fy = sy + WIFI_SHEET_FIELD_Y;
+    int fh = WIFI_SHEET_FIELD_H, say = sy + WIFI_SHEET_SAY_Y;
+    if (wifi_secured()) {
+        ud_text_l(win, fx, fy - 7, "Password", l.dim, UD_SANS, 12);
+        int bad = wifi_short || wifi_said[0];
+        if (wv) {
+            pu_draw_field_ground(win, &l, fx, fy, fw, fh,
+                                 (focus == F_WIFIPW ? PU_FOCUS : 0) |
+                                 (bad ? PU_ERROR : 0));
+        } else {
+            ud_round(win, fx, fy, fw, fh, 6, l.bg);
+            ud_ring(win, fx, fy, fw, fh, 6, bad ? l.danger : focus == F_WIFIPW
+                                                  ? l.accent : l.line);
+        }
+        const char *pw = fields[F_WIFIPW];
+        int cx = fx + 12, end = fx + fw - WIFI_SHOW_W - 6;
+        if (wifi_show) {
+            cx = ud_text(win, cx, ud_baseline(fy, fh, UD_PX), pw, l.text,
+                         UD_SANS, UD_PX) + 2;
+        } else {
+            for (int i = 0; pw[i] && cx < end; i++, cx += 10)
+                ud_disc(win, cx, fy + fh / 2 - 3, 6, l.text);
+        }
+        if (focus == F_WIFIPW && !wifi_sent)
+            ud_fill(win, cx - 1, fy + 8, 1, fh - 16, l.text);
+        struct pu_ink p;
+        pu_ink_of(&l, &p);
+        ud_text_mid_l(win, fx + fw - WIFI_SHOW_W, fy, WIFI_SHOW_W, fh,
+                      wifi_show ? "Hide" : "Show", wv ? p.link : l.accent,
+                      UD_SANS, 12);
+        hot(fx, fy, fw - WIFI_SHOW_W, fh, A_FOCUS, F_WIFIPW,
+            (const char *)0, (const char *)0);
+        hot(fx + fw - WIFI_SHOW_W, fy, WIFI_SHOW_W, fh, A_WIFI_SHOW, 0,
+            (const char *)0, (const char *)0);
+    } else {
+        say = fy - 7;
+    }
+
+    /* what is going on, or what went wrong */
+    int sw = WIFI_SHEET_W - 40;
+    if (wifi_sent) {
+        ud_text_l(win, fx, say, "Joining...", l.accent, UD_BOLD, 12);
+    } else if (wifi_said[0]) {
+        ud_text_l(win, fx, say, "Not joined", l.danger, UD_BOLD, 12);
+        pu_wrap(win, fx, say + 15, sw, 15, 2, wifi_said, l.dim, UD_SANS, 12);
+    } else if (wifi_short) {
+        ud_text_l(win, fx, say, "A WPA password is 8 to 63 characters.",
+                  l.danger, UD_SANS, 12);
+    } else if (wifi_hidden) {
+        ud_text_l(win, fx, say, "This network does not say its name,",
+                  l.dim, UD_SANS, 12);
+        ud_text_l(win, fx, say + 16, "and joining one by a typed name is not",
+                  l.dim, UD_SANS, 12);
+        ud_text_l(win, fx, say + 32, "here yet.", l.dim, UD_SANS, 12);
+    } else if (wifi_sec == WIFI_SEC_OPEN) {
+        ud_text_l(win, fx, say, "An open network: anyone nearby can see",
+                  l.dim, UD_SANS, 12);
+        ud_text_l(win, fx, say + 16, "what is sent over it.", l.dim, UD_SANS,
+                  12);
+    } else {
+        ud_text_l(win, fx, say, "Enter joins, Escape cancels.", l.dim,
+                  UD_SANS, 12);
+    }
+
+    /* Cancel, the safe one, on the left; Join on the right */
+    int by = sy + WIFI_SHEET_H - 16 - WIFI_SHEET_BTN_H;
+    int jx = sx + WIFI_SHEET_W - 20 - WIFI_SHEET_BTN_W;
+    int cx = wifi_hidden ? jx : jx - 10 - WIFI_SHEET_BTN_W;
+    pu_draw_button(win, &l, cx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H,
+                   "Cancel", PU_SECONDARY, PU_TR);
+    hot(cx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H, A_WIFI_CANCEL, 0,
+        (const char *)0, (const char *)0);
+    if (!wifi_hidden) {
+        pu_draw_button(win, &l, jx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H,
+                       "Join", PU_PRIMARY, PU_TR | (wifi_sent ? PU_OFF : 0));
+        if (!wifi_sent)
+            hot(jx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H, A_WIFI_JOIN, 0,
+                (const char *)0, (const char *)0);
+    }
 }
 
 static void draw_wifi(void)
@@ -2364,6 +2754,9 @@ static void draw(void)
         ud_text_l(win, pane_x, nb, "NOT changed (not a value it takes)",
                   l.danger, UD_BOLD, UD_PX);
 
+    if (wifi_sheet && section == SEC_WIFI)
+        draw_wifi_sheet();
+
     if (asking) {
         /* The password: dots, not what was typed - the person needs to
            see that the keys arrive, and nothing more */
@@ -2458,13 +2851,17 @@ static void click(int x, int y)
             sys_wifi(WIFI_SEARCH, (struct wifi_info *)0);
             break;
         case A_WIFI_PICK:
-            wifi_pick = t->arg;
-            fields[F_WIFIPW][0] = 0;
-            if (wfi.net[t->arg].security != WIFI_SEC_OPEN)
-                focus = F_WIFIPW;       /* the password is what comes next */
+            wifi_open(t->arg);
             break;
         case A_WIFI_JOIN:
             wifi_join();
+            break;
+        case A_WIFI_CANCEL:
+            wifi_close();
+            break;
+        case A_WIFI_SHOW:
+            wifi_show = !wifi_show;
+            focus = F_WIFIPW;           /* the typing goes on */
             break;
         case A_WIFI_LEAVE:
             sys_wifi(WIFI_LEAVE, (struct wifi_info *)0);
@@ -2515,6 +2912,10 @@ static void click(int x, int y)
 
 static void key(char c)
 {
+    if (wifi_sheet && section == SEC_WIFI) {
+        wifi_key(c);
+        return;
+    }
     if (wv_finding) {
         /* Find a setting: the sections narrow as it is typed; Enter
            opens the first that is left, Escape lets it go */
@@ -2578,9 +2979,7 @@ static void key(char c)
         if (c == '\n' || c == '\r') {
             int was = focus;
             focus = -1;
-            if (was == F_WIFIPW)
-                wifi_join();           /* Enter is Join */
-            else if (!field_setting[was])
+            if (!field_setting[was])
                 unlock_save();         /* the lock's two: Enter is Save */
             else
                 apply(field_setting[was], fields[was]);
@@ -2679,6 +3078,9 @@ void _start(int argc, char **argv)
                 dev_top -= ev.val;      /* draw_devices() keeps it in range */
             } else if (ev.type == WEV_SCROLL && section == SEC_BT) {
                 bt_top -= ev.val;       /* and draw_bluetooth() this */
+            } else if (ev.type == WEV_SCROLL && section == SEC_WIFI &&
+                       !wifi_sheet) {
+                wifi_top -= ev.val;     /* and draw_wifi_driver() this */
             }
         }
         if (update_poll())

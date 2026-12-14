@@ -14793,3 +14793,33 @@ works and is checked by `make test`.
       also learned that a fresh runtime image holds no MAC, station or
       queue, and that a queue the firmware let go may be placed anew at
       its SSN (a network joined again after leaving).
+- [x] **Settings, Wi-Fi: the networks on a card of their own, and the
+      password in a sheet**
+      (user/gsettings.c, kernel/locale.c, scripts/tests/t_wifiui.py)
+      On the laptop the page was hard to read: under Weave the list of
+      networks was squeezed in under the card's address, the status,
+      the error and the rows ran into each other, and the password was
+      a field at the bottom of the page, far from the network it was
+      for. The page is now three parts that cannot overlap: the figures
+      (card, status, address), a line with Networks and Search, and the
+      networks on a card of their own - bars, the name, the protection
+      at the right, Connected or Joining on the row joined, scrolling
+      with the wheel when there are more than fit. Room is kept under
+      the card for what went wrong (the join's reason, or the
+      firmware's crash and restart, in amber), on lines of its own.
+      A click on a network brings up a sheet over the dimmed page, as
+      the design's dialogs are drawn: its name and protection, the
+      password with Show, Cancel and Join; Escape is Cancel. The sheet
+      is the one thing to answer while it is up. A WPA password of less
+      than eight letters is refused there without asking the driver;
+      a failed join says Not joined and why in the sheet, and the
+      password is wiped. An open network's sheet says what open means,
+      and a hidden one's says it cannot be joined by name yet and has
+      no Join. Status says 'Connected to' the network, with Leave. The
+      test reads it all off the screen from 'wifi test's recorded
+      networks, in the classic window and under Weave at 1440x900
+      (on a disk, so 'set layout weave' is kept): the rows, the sheet,
+      the short password, eight dots, Show and Hide, the driver's
+      answer, the dimming, a click beside the sheet doing nothing, the
+      reason under the list after Escape, the open and hidden sheets.
+      Against the old Settings it fails.
