@@ -36,11 +36,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 HW = os.path.join(ROOT, "tests", "hw")
 
 DRIVERS = ("xhci.c", "usbhc.c", "bt.c", "gatt.c", "hid.c", "hidin.c",
-           "a2dp.c", "sbc.c")
+           "a2dp.c", "sbc.c", "btkind.c")
 HEADERS = ("xhci.h", "usbhc.h", "bt.h", "bt_info.h", "uhci.h", "ehci.h",
            "pci.h", "devices.h", "device_info.h", "gatt.h", "hid.h",
            "hidin.h", "mouse.h", "keyboard.h", "kbdmap.h", "a2dp.h",
-           "sbc.h")
+           "sbc.h", "btkind.h", "locale.h")
 
 
 STUBS = r"""
@@ -89,6 +89,9 @@ void keyboard_inject(char c) { (void)c; }
 void keyboard_inject_switch(int vc) { (void)vc; }
 void kbdmap_usb_mods(uint8_t m) { (void)m; }
 int kbdmap_polish(char l, int s, char o[2]) { (void)l; (void)s; (void)o; return 0; }
+/* The system in English, as it starts: what a device with no name is,
+   in its words */
+const char *locale_text(const char *e) { return e; }
 """
 
 

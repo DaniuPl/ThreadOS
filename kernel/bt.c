@@ -62,6 +62,9 @@
    no name - and they answer first; with a dozen places the phone being
    looked for did not get one. */
 #define DEVICES_MAX 64
+/* ...and a program is told of every one of them: the one looked for may
+   be the last */
+_Static_assert(BT_INFO_DEVICES == DEVICES_MAX, "bt_info holds the list");
 /* A neighbour stays in the list until this many searches in a row have
    not heard it: one inquiry misses a device now and then, and a list
    that loses it every other search looks as if it had never been there */
@@ -1106,7 +1109,7 @@ void bt_info_fill(struct bt_info *o)
     put_text(o->name, sizeof(o->name), have_name ? local_name : "");
     put_text(o->version, sizeof(o->version), bt_version());
     /* in the order of the list, made afresh: Settings shows a search
-       as it goes, and its rows are fewer than the neighbours */
+       as it goes */
     int order[DEVICES_MAX];
     int n = list_order(order);
     if (n > BT_INFO_DEVICES)

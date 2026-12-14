@@ -1720,6 +1720,9 @@ static struct bt_info bti;
    would point at somebody else */
 static int bt_pick = -1;           /* its row in this drawing, or -1 */
 static char bt_pick_addr[18];
+/* The first device shown: a crowded room hears more than the rows
+   below the figures hold, and the wheel moves through the rest */
+static int bt_top;
 
 static void draw_bluetooth(void)
 {
@@ -1756,7 +1759,15 @@ static void draw_bluetooth(void)
         if (same(bti.dev_addr[i], bt_pick_addr))
             bt_pick = i;
     int end = ch - NOTE_DY - 14 - BT_ASK_H;
-    for (int i = 0; i < bti.found && y + BT_ROW_H < end; i++) {
+    int rows = (end - y - 1) / BT_ROW_H;
+    if (rows < 1)
+        rows = 1;
+    /* kept in range here, as a search adds rows and takes them away */
+    if (bt_top > bti.found - rows)
+        bt_top = bti.found - rows;
+    if (bt_top < 0)
+        bt_top = 0;
+    for (int i = bt_top; i < bti.found && i < bt_top + rows; i++) {
         char rssi[12];
         int v = bti.dev_rssi[i], at = 0;
         if (v < 0) {
@@ -1816,6 +1827,8 @@ static void draw_bluetooth(void)
     }
     if (said[0])
         note(ch - NOTE_DY - 14, said);
+    else if (bti.found > rows)
+        note(ch - NOTE_DY - 14, "The wheel shows the rest.");
 }
 
 /* How the lock opens is the account's own, kept with its password in
@@ -2660,6 +2673,8 @@ void _start(int argc, char **argv)
             } else if (ev.type == WEV_SCROLL && section == SEC_DEVICES &&
                        dev_open < 0) {
                 dev_top -= ev.val;      /* draw_devices() keeps it in range */
+            } else if (ev.type == WEV_SCROLL && section == SEC_BT) {
+                bt_top -= ev.val;       /* and draw_bluetooth() this */
             }
         }
         if (update_poll())

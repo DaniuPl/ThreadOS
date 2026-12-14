@@ -5,8 +5,11 @@
 
 /* What a program is told about Bluetooth (SYS64_BT). The same layout
    is in user/ubt.h, which is what programs include: a program cannot
-   reach the kernel's headers, so the two have to be kept alike. */
-#define BT_INFO_DEVICES 8
+   reach the kernel's headers, so the two have to be kept alike.
+   Every device the kernel keeps (DEVICES_MAX in bt.c): Settings
+   scrolls its list, and a crowded room is the one where the device
+   wanted is somewhere down it. */
+#define BT_INFO_DEVICES 64
 
 struct bt_info {
     int32_t present;

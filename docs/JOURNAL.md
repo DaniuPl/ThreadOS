@@ -14742,3 +14742,21 @@ works and is checked by `make test`.
       Settings shows the same in English and then in Polish. The fuzz
       harnesses take the labels (btkind_harness, with a Python UTF-8
       oracle for the names) and the name client (gatt_harness --name).
+- [x] **Settings' Bluetooth list scrolls**
+      (user/gsettings.c, kernel/include/bt_info.h, user/ubt.h,
+      scripts/tests/t_intelusb.py)
+      The list under Search has room for five rows, and a program was
+      told of eight devices at most, so in a crowded room the device
+      wanted could be in neither. Now the kernel hands a program every
+      device it keeps (64, the same number, checked when bt.c is
+      compiled), and the wheel over the page moves the list, as on the
+      Devices page: kept in range at every drawing, since a search adds
+      rows and takes them away, and 'The wheel shows the rest.' under it
+      while some do not fit and nothing about a pairing is said there.
+      t_btnames reads the hint, turns the wheel down and finds the
+      mouse and the car stereo under the rows that were there, in Polish
+      too, and back up to the top. In a crowd of 25 the wheel goes down
+      to the two weakest strangers, the 24th and 25th. Without the
+      change the rows stay where they were. t_intelusb, which builds
+      bt.c on the host, had not built since the names came: it takes
+      btkind.c now, with the system's words in English.

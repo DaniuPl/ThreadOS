@@ -14,10 +14,13 @@ connection; and a car stereo whose name request is refused.
 the connection made for it closed again, and the name asked for once -
 and the others by what they are: "(Apple headphones)", "(Mouse)",
 "(Car audio)", with no connection tried to the case and the mouse let
-go after two searches. Settings' list, which has room for five rows
-(the named devices first, then the loudest), says the same: the
-earbuds' name and "Apple headphones", then "Słuchawki Apple" once the
-system is in Polish.
+go after two searches. Settings' list has room for five rows (the
+named devices first, then the loudest): it says the same - the
+earbuds' name and "Apple headphones" - and that the wheel shows the
+rest, which the wheel then does: the mouse and the car stereo, in
+Polish words once the system is in Polish, and back to the top. In a
+crowd of 25 the wheel goes down to the last and weakest of them: a
+program is told of every device the kernel keeps.
 
 Run on its own or through scripts/run_tests.py.
 """
@@ -35,7 +38,8 @@ from ptest import check, summary, no64
 from usbredir import Redir
 from btadapter import (BtAdapter, LE_CREATE_CONN, LE_CREATE_CANCEL,
                        REMOTE_NAME, addr_bytes)
-from t_btui import open_bt_page, wait_for, BT_ROW_H, DARK, SEARCH_Y, LIST_Y
+from t_btui import (open_bt_page, page_note, wait_for, BT_ROW_H, DARK,
+                    SEARCH_Y, LIST_Y)
 
 PL = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ"
 
@@ -140,9 +144,9 @@ def rows(q, cx, cy, n=5, charset=None):
     return out
 
 
-def settings():
-    print("--- Settings: the same, in English and in Polish ---")
-    bt = BtAdapter(eir=True, unnamed=True)
+def on_desktop(bt, body):
+    """Boots the desktop with the adapter, opens Settings on Bluetooth,
+    starts a search there, and hands body() the window's corner"""
     r = Redir(bt)
     work = tempfile.mkdtemp()
     disk = os.path.join(work, "disk.img")
@@ -164,28 +168,7 @@ def settings():
             W, H = q.size()
             q.click(cx + GSET_PANE_X + 75, cy + SEARCH_Y + GSET_CHIP_H // 2)
             q.mouse_goto(W - 20, H // 2)
-            # (the four named ones, then the loudest of the rest: the case)
-            got = wait_for(lambda: rows(q, cx, cy),
-                           lambda rs: "Apple headphones" in rs and
-                           any(x.startswith("Kitchen earbuds Zo") for x in rs),
-                           60)
-            check("the rows name the earbuds and say what the case is (%s)"
-                  % got,
-                  "Apple headphones" in got and
-                  any(x.startswith("Kitchen earbuds Zo") for x in got))
-            check("and every row says something, none of them an address",
-                  all(got) and
-                  not any(re.match(r"^[0-9a-f]{2}:", x) for x in got))
-
-            # (with nobody focused, so that the keys go to the shell)
-            q.click_desktop()
-            check("'set language pl'",
-                  "saved" in q.sudo("set language pl", "saved"))
-            got = wait_for(lambda: rows(q, cx, cy,
-                                        charset=UiFont.CHARSET + PL),
-                           lambda rs: "Słuchawki Apple" in rs, 30)
-            check("in Polish, in Polish words and order (%s)" % got,
-                  "Słuchawki Apple" in got and "Apple headphones" not in got)
+            body(q, cx, cy)
         finally:
             q.close()
     finally:
@@ -193,6 +176,82 @@ def settings():
         for f in os.listdir(work):
             os.unlink(os.path.join(work, f))
         os.rmdir(work)
+
+
+def over_list(q, cx, cy):
+    """The pointer on the list, the wheel going to what it points at: at
+    the rows' right end, clear of the names read"""
+    q.mouse_goto(cx + GSET_PANE_X + 300, cy + LIST_Y + 2 * BT_ROW_H)
+
+
+def settings():
+    print("--- Settings: the same, in English and in Polish, and the wheel ---")
+
+    def body(q, cx, cy):
+        # (the four named ones, then the loudest of the rest: the case)
+        top = wait_for(lambda: rows(q, cx, cy),
+                       lambda rs: "Apple headphones" in rs and
+                       any(x.startswith("Kitchen earbuds Zo") for x in rs),
+                       60)
+        check("the rows name the earbuds and say what the case is (%s)"
+              % top,
+              "Apple headphones" in top and
+              any(x.startswith("Kitchen earbuds Zo") for x in top))
+        check("and every row says something, none of them an address",
+              all(top) and
+              not any(re.match(r"^[0-9a-f]{2}:", x) for x in top))
+        said = wait_for(lambda: page_note(q, cx, cy),
+                        lambda t: t == "The wheel shows the rest.", 20)
+        check("under them, that the wheel shows the rest ('%s')" % said,
+              said == "The wheel shows the rest.")
+
+        over_list(q, cx, cy)
+        q.mouse_wheel(-3)                  # towards the person: down
+        got = wait_for(lambda: rows(q, cx, cy),
+                       lambda rs: "Mouse" in rs and "Car audio" in rs, 15)
+        check("the wheel moves the list up by the two rows that did not "
+              "fit: the mouse and the car stereo under what was there "
+              "(%s)" % got,
+              got[:3] == top[2:] and sorted(got[3:]) == ["Car audio",
+                                                         "Mouse"])
+
+        # (with nobody focused, so that the keys go to the shell)
+        q.click_desktop()
+        check("'set language pl'",
+              "saved" in q.sudo("set language pl", "saved"))
+        want = ["Słuchawki Apple", "Mysz", "Radio samochodowe"]
+        got = wait_for(lambda: rows(q, cx, cy, charset=UiFont.CHARSET + PL),
+                       lambda rs: all(w in rs for w in want), 30)
+        check("in Polish, in Polish words and order (%s)" % got,
+              all(w in got for w in want) and "Apple headphones" not in got)
+
+        over_list(q, cx, cy)
+        q.mouse_wheel(3)                   # away from the person: up
+        got = wait_for(lambda: rows(q, cx, cy, charset=UiFont.CHARSET + PL),
+                       lambda rs: rs[0] == "Pixel 8", 15)
+        check("and the wheel the other way goes back to the top (%s)" % got,
+              got[0] == "Pixel 8" and got[2:] == top[2:4] + ["Słuchawki Apple"])
+
+    on_desktop(BtAdapter(eir=True, unnamed=True), body)
+
+
+def crowd():
+    print("--- Settings in a crowd: the wheel goes down to the 25th ---")
+    bt = BtAdapter(eir=False, crowd=True)
+    # the twenty strangers answer at -75 dBm and weaker, one by one
+    last = bt.strangers[-2:]
+
+    def body(q, cx, cy):
+        over_list(q, cx, cy)
+
+        def down():
+            q.mouse_wheel(-8)
+            return rows(q, cx, cy)
+        got = wait_for(down, lambda rs: rs[-2:] == last, 90)
+        check("the wheel goes down to the last of the 25 heard, the "
+              "weakest strangers (%s)" % got[-2:], got[-2:] == last)
+
+    on_desktop(bt, body)
 
 
 def main():
@@ -203,6 +262,7 @@ def main():
         return summary()
     shell()
     settings()
+    crowd()
     return summary()
 
 

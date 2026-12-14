@@ -6,7 +6,7 @@
 
 #include "uapi.h"
 
-#define BT_INFO_DEVICES 8
+#define BT_INFO_DEVICES 64     /* every device the kernel keeps */
 
 struct bt_info {
     int32_t present;
