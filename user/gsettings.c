@@ -1767,8 +1767,11 @@ static void draw_bluetooth(void)
         int base = ud_baseline(y, BT_ROW_H, UD_PX);
         if (i == bt_pick)
             ud_ring(win, pane_x - 6, y, BT_PICK_W, BT_ROW_H, 4, l.accent);
+        /* its name; else what it says it is; the address last, which
+           tells nobody anything */
         ud_text(win, pane_x, base,
-                bti.dev_name[i][0] ? bti.dev_name[i] : bti.dev_addr[i],
+                bti.dev_name[i][0] ? bti.dev_name[i]
+                : bti.dev_kind[i][0] ? bti.dev_kind[i] : bti.dev_addr[i],
                 l.text, UD_SANS, UD_PX);
         ud_text(win, pane_x + 220, base, rssi, l.dim, UD_SANS, UD_PX);
         if (bti.dev_paired[i])

@@ -27,6 +27,9 @@ struct bt_info {
     uint32_t pair_number;       /* the six digits both devices show */
     char pair_name[32];
     char pair_why[96];
+    /* What a device with no name says it is, for its row instead of
+       its address: "Apple headphones", in the system's language */
+    char dev_kind[BT_INFO_DEVICES][32];
 };
 
 #endif

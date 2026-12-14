@@ -322,6 +322,153 @@ def gatt_finds(binary, rng):
 GATT_ROUNDS = 200
 
 
+def gatt_names(binary, rng):
+    """The kernel's client for a device's name (GAP's Device Name)
+    against scripts/btadapter.py's server: names of every length up to
+    and past what one answer holds - the client takes the rest with
+    Read Blob, up to the first answer past GATT_NAME_KEEP (32) bytes,
+    so 41 at the smallest MTU - and a device without one. Returns (what
+    went wrong, the answers given, as seeds)"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import btadapter as b
+    wrong, seeds = [], []
+
+    def dialog(db):
+        p = subprocess.Popen([binary, "--name"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True)
+        dev, answers, line = GattDevice(db), [], ""
+        while True:
+            line = p.stdout.readline().strip()
+            if not line or line.startswith("done"):
+                break
+            rsp = b.att_serve(dev, bytes.fromhex(line))
+            answers.append(rsp)
+            p.stdin.write(rsp.hex() + "\n")
+            p.stdin.flush()
+        p.stdin.close()
+        p.wait(timeout=30)
+        return line, answers, p.returncode
+
+    def transcript(answers):
+        return b"".join(len(a).to_bytes(2, "little") + a for a in answers)
+
+    names = [b"", b"x" * 18, b"x" * 19, b"x" * 20, b"y" * 41, b"z" * 42,
+             b"q" * 248, "Kitchen earbuds Zo\u00eb's pair".encode()]
+    names += [bytes(rng.randrange(256) for _ in range(rng.randrange(60)))
+              for _ in range(GATT_ROUNDS)]
+    for k, name in enumerate(names):
+        db = b.gatt_db([b.gap("", 0x0941), b.battery()])
+        next(a for a in db if a.uuid == 0x2A00).value = name
+        got, answers, rc = dialog(db)
+        want = ("done 0 0 name " + name[:41].hex()).strip()
+        if rc != 0 or got != want:
+            wrong.append("a name of %d bytes: got %r, want %r"
+                         % (len(name), got, want))
+        if k < 20:
+            seeds.append(transcript(answers))
+    got, answers, rc = dialog(b.gatt_db([b.battery()]))
+    if rc != 0 or got != "done -1 10 name":
+        wrong.append("no name: got %r" % got)
+    seeds.append(transcript(answers))
+    return wrong, seeds
+
+
+def build_btkind(workdir):
+    """kernel/btkind.c, linked in kstub/ like gatt.c"""
+    kstub = os.path.join(FUZZ, "kstub")
+    binary = os.path.join(workdir, "bkharness")
+    cmd = ["gcc", "-I", os.path.join(kstub, "include"),
+           "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+           "-fno-omit-frame-pointer", "-g", "-O1", "-Wall",
+           "-o", binary, os.path.join(FUZZ, "btkind_harness.c"),
+           os.path.join(kstub, "btkind.c")]
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    if out.returncode != 0:
+        print(out.stderr[:3000])
+        raise SystemExit("the btkind harness could not be built")
+    return binary
+
+
+def btkind_names(binary, rng):
+    """A Bluetooth device's name made fit to show (btkind_name) against
+    Python's own UTF-8 decoder: each character Python reads whole is
+    kept as it is, every byte of what it will not read and every
+    control character becomes '?', a zero ends it, and nothing is cut
+    in two to fit. Returns what went wrong."""
+    def whole(chunk):
+        try:
+            return len(chunk.decode("utf-8")) == 1
+        except UnicodeDecodeError:
+            return False
+
+    def want(src, room):
+        out, i = b"", 0
+        while i < len(src) and src[i]:
+            k = next((k for k in range(1, 5)
+                      if i + k <= len(src) and whole(src[i:i + k])), 0)
+            if k == 0 or (k == 1 and (src[i] < 0x20 or src[i] == 0x7F)):
+                if len(out) + 1 > room - 1:
+                    break
+                out, i = out + b"?", i + 1
+                continue
+            if len(out) + k > room - 1:
+                break
+            out, i = out + src[i:i + k], i + k
+        return out
+
+    pieces = ["Pixel 8", "Zo\u00eb", "\u0141\u00f3d\u017a", "\u65e5\u672c",
+              "\U0001f3a7", "\u00a0"]
+    names = []
+    for _ in range(400):
+        kind = rng.randrange(3)
+        if kind == 0:             # bytes of any kind
+            names.append(bytes(rng.randrange(256)
+                               for _ in range(rng.randrange(48))))
+        elif kind == 1:           # good UTF-8, cut anywhere
+            text = "".join(rng.choice(pieces) for _ in range(rng.randrange(8)))
+            raw = text.encode()
+            names.append(raw[:rng.randrange(len(raw) + 1)])
+        else:                     # the edges: overlong, surrogates, past U+10FFFF
+            names.append(bytes(rng.choice([0xC0, 0xC1, 0xE0, 0xED, 0xF0,
+                                           0xF4, 0xF5, 0x80, 0xBF, 0x9F,
+                                           0x8F, 0x90, 0xA0, 0x41, 0x7F,
+                                           0x1B, 0x00])
+                               for _ in range(rng.randrange(12))))
+    wrong = []
+    for room in (1, 2, 5, 32):
+        p = subprocess.run([binary, "--name", str(room)], capture_output=True,
+                           text=True, input="".join(n.hex() + "\n"
+                                                    for n in names))
+        got = p.stdout.splitlines()
+        if p.returncode != 0 or len(got) != len(names):
+            wrong.append("room %d: the harness failed (%d)" % (room,
+                                                               p.returncode))
+            continue
+        for n, g in zip(names, got):
+            if g != want(n, room).hex():
+                wrong.append("room %d, %s: got %s, want %s"
+                             % (room, n.hex(), g, want(n, room).hex()))
+    return wrong
+
+
+def btkind_seeds():
+    """Advertising data of the kinds about: flags, a maker's bytes
+    (Apple's earbuds, Microsoft's Swift Pair, Samsung), an appearance,
+    lists of services, service data, names"""
+    def ad(kind, data):
+        return bytes([len(data) + 1, kind]) + data
+    return [
+        ad(0x01, b"\x06") + ad(0xFF, bytes.fromhex("4c0007190220")),
+        ad(0xFF, bytes.fromhex("0600030080")) + ad(0x09, b"Desk"),
+        ad(0xFF, bytes.fromhex("75000102")) + ad(0x19, b"\x41\x09"),
+        ad(0x19, b"\xc2\x03") + ad(0x03, b"\x12\x18\x0f\x18"),
+        ad(0x02, b"\x0d\x18") + ad(0x16, b"\xaa\xfe\x10\x00"),
+        ad(0x09, "Zo\u00eb's \U0001f3a7".encode()),
+        ad(0x08, b"\xc3"),
+        bytes.fromhex("0c0420"),            # a class of device first
+        b""]
+
+
 def build_a2dp(workdir):
     """The kernel's a2dp.c and sbc.c, linked in kstub/ like gatt.c"""
     kstub = os.path.join(FUZZ, "kstub")
@@ -3053,6 +3200,7 @@ def main():
         mbinaries["wpa"] = build_wpa(workdir)
         mbinaries["wlan"] = build_wlan(workdir)
         mbinaries["tfs4"] = build_tfs4(workdir)
+        mbinaries["btkind"] = build_btkind(workdir)
         fbinary = build_fdt(workdir)
         corpus = seeds(workdir)
         corpus["frames"] = frames()
@@ -3061,6 +3209,7 @@ def main():
         corpus["wpa"] = wpa_seeds()
         corpus["wlan"] = wlan_seeds()
         corpus["tfs4"] = tfs4_seeds(workdir)
+        corpus["btkind"] = btkind_seeds()
         corpus["fdt"] = [t for _, t, want in FDT_TREES
                          if want.startswith("r=0")]
         corpus["mbedtls-x509crt"] = list(corpus["x509"])
@@ -3117,6 +3266,17 @@ def main():
               "%d wrong" % len(bad))
         for b in bad:
             failures.append(("gattfinds", b, "the findings differ"))
+        bad, seeds_ = gatt_names(gbinary, rng)
+        corpus["gatt"] += seeds_
+        print("  GATT: device names read against the server's: %d wrong"
+              % len(bad))
+        for b in bad:
+            failures.append(("gattnames", b, "the names differ"))
+        bad = btkind_names(mbinaries["btkind"], rng)
+        print("  Bluetooth names made fit to show against Python's UTF-8: "
+              "%d wrong" % len(bad))
+        for b in bad[:5]:
+            failures.append(("btkindnames", b, "the names differ"))
         bad, corpus["a2dp"] = a2dp_finds(abinary, rng)
         print("  A2DP: the stream set up against the headphones' end "
               "points: %d wrong" % len(bad))

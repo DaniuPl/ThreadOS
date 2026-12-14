@@ -802,9 +802,19 @@ static void cmd_bt(const char *arg)
         printk("bt: the adapter would not start listening\n");
         return;
     }
-    for (int i = 0; i < n; i++)
-        printk("  %s  %s%s%d dBm\n", bt_found_addr(i), bt_found_name(i),
-               bt_found_name(i)[0] ? "  " : "", bt_found_rssi(i));
+    /* a device with no name, by what it says it is, in brackets: not
+       to be taken for a name */
+    for (int i = 0; i < n; i++) {
+        const char *name = bt_found_name(i), *kind = bt_found_kind(i);
+        if (name[0])
+            printk("  %s  %s  %d dBm\n", bt_found_addr(i), name,
+                   bt_found_rssi(i));
+        else if (kind[0])
+            printk("  %s  (%s)  %d dBm\n", bt_found_addr(i), kind,
+                   bt_found_rssi(i));
+        else
+            printk("  %s  %d dBm\n", bt_found_addr(i), bt_found_rssi(i));
+    }
     printk("bt: devices heard: %u\n", (uint32_t)n);
 }
 

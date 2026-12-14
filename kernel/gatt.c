@@ -404,3 +404,75 @@ int gatt_answer(const uint8_t *p, int n, uint8_t *out)
     out[4] = ATT_E_NOT_SUPPORTED;
     return 5;
 }
+
+/* --- the device's name ------------------------------------------------
+ *
+ * A phone or a pair of earbuds advertising with no name has one in its
+ * GAP service all the same: Device Name, 0x2A00. Read By Type over
+ * every handle finds it without finding the service first, and Read
+ * Blob takes the rest when one answer was full - only as far as a name
+ * the list shows (GATT_NAME_KEEP), not the 248 bytes it may be.
+ */
+#define UUID_DEVICE_NAME    0x2A00
+
+int gatt_name_begin(struct gatt_name *g, uint8_t *req)
+{
+    memset(g, 0, sizeof(*g));
+    g->asked = ATT_READ_BY_TYPE;
+    req[0] = ATT_READ_BY_TYPE;
+    put16(req + 1, 0x0001);
+    put16(req + 3, 0xFFFF);
+    put16(req + 5, UUID_DEVICE_NAME);
+    return 7;
+}
+
+static int name_more(struct gatt_name *g, const uint8_t *v, int n, int full,
+                     uint8_t *req)
+{
+    for (int i = 0; i < n && g->len < GATT_NAME_MAX; i++)
+        g->name[g->len++] = v[i];
+    if (!full || g->len >= GATT_NAME_KEEP || g->len >= GATT_NAME_MAX)
+        return 0;
+    g->asked = ATT_READ_BLOB_REQ;
+    req[0] = ATT_READ_BLOB_REQ;
+    put16(req + 1, g->handle);
+    put16(req + 3, (uint32_t)g->len);
+    return 5;
+}
+
+int gatt_name_next(struct gatt_name *g, const uint8_t *rsp, int n,
+                   uint8_t *req)
+{
+    if (n < 1 || !g->asked) {
+        g->error = GATT_BAD;
+        return -1;
+    }
+    if (rsp[0] == ATT_ERROR_RSP) {
+        if (n < 5 || rsp[1] != g->asked) {
+            g->error = GATT_BAD;
+            return -1;
+        }
+        /* no more of a name already begun: what came is the name */
+        if (g->asked == ATT_READ_BLOB_REQ &&
+            (rsp[4] == ATT_E_NOT_LONG || rsp[4] == ATT_E_INVALID_OFFSET))
+            return 0;
+        g->error = rsp[4] ? rsp[4] : GATT_BAD;
+        return -1;
+    }
+    if (g->asked == ATT_READ_BY_TYPE && rsp[0] == ATT_READ_BY_TYPE + 1) {
+        /* the length of each entry, then the entries: the first is the
+           name's handle and value */
+        int each = n >= 2 ? rsp[1] : 0;
+        uint16_t handle = n >= 4 ? get16(rsp + 2) : 0;
+        if (each < 2 || 2 + each > n || !handle) {
+            g->error = GATT_BAD;
+            return -1;
+        }
+        g->handle = handle;
+        return name_more(g, rsp + 4, each - 2, each - 2 == GATT_MTU - 4, req);
+    }
+    if (g->asked == ATT_READ_BLOB_REQ && rsp[0] == ATT_READ_BLOB_REQ + 1)
+        return name_more(g, rsp + 1, n - 1, n - 1 == GATT_MTU - 1, req);
+    g->error = GATT_BAD;
+    return -1;
+}

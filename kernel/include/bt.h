@@ -63,6 +63,11 @@ int bt_found(void);
 const char *bt_found_addr(int i);
 const char *bt_found_name(int i);
 int bt_found_rssi(int i);
+/* What a device with no name says it is ("Apple headphones"), in
+   English; "" when it says nothing */
+const char *bt_found_kind(int i);
+/* The same in the system's language, into out: its length, 0 for none */
+int bt_found_kind_text(int i, char *out, int room);
 
 /* Feeds one event packet through the parser - the transport's job in
    normal life, and a test's job when there is no adapter. */

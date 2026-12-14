@@ -19,8 +19,13 @@
  *                          and what the client found is printed at the
  *                          end, to be compared with that server's
  *                          database
+ *   gatt_harness --name    the same for the other client in gatt.c,
+ *                          the one that reads a device's name (GAP's
+ *                          Device Name), which prints the name's bytes
  *
- * Usage: gatt_harness <file> | --dialog
+ * A file is fed to both clients, one after the other.
+ *
+ * Usage: gatt_harness <file> | --dialog | --name
  */
 
 #include <stdio.h>
@@ -61,10 +66,18 @@ static void found(int rc)
                g.rep[i].type, g.rep[i].on, g.rep[i].service);
 }
 
-static int dialog(void)
+static struct gatt_name gn;
+
+static void check_name(void)
+{
+    if (gn.len < 0 || gn.len > GATT_NAME_MAX)
+        abort();
+}
+
+static int dialog(int name)
 {
     uint8_t q[GATT_REQ_MAX];
-    int n = gatt_hid_begin(&g, q);
+    int n = name ? gatt_name_begin(&gn, q) : gatt_hid_begin(&g, q);
     static char line[4096];
     static uint8_t rsp[2048];
     for (int round = 0; n > 0 && round < 10000; round++) {
@@ -82,8 +95,20 @@ static int dialog(void)
                 break;
             rsp[len++] = (uint8_t)v;
         }
+        if (name) {
+            n = gatt_name_next(&gn, rsp, len, q);
+            check_name();
+            continue;
+        }
         n = gatt_hid_next(&g, rsp, len, q);
         check();
+    }
+    if (name) {
+        printf("done %d %d name ", n, gn.error);
+        for (int i = 0; i < gn.len; i++)
+            printf("%02x", gn.name[i]);
+        printf("\n");
+        return 0;
     }
     found(n);
     return 0;
@@ -96,7 +121,9 @@ int main(int argc, char **argv)
         return 2;
     }
     if (!strcmp(argv[1], "--dialog"))
-        return dialog();
+        return dialog(0);
+    if (!strcmp(argv[1], "--name"))
+        return dialog(1);
 
     static unsigned char in[1 << 16];
     FILE *f = fopen(argv[1], "rb");
@@ -136,5 +163,22 @@ int main(int argc, char **argv)
         hid_parse(g.svc[i].map, g.svc[i].map_len, &m);
     }
     gatt_hid_inputs(&g);
+
+    /* The same answers to the name's client */
+    rc = gatt_name_begin(&gn, q);
+    for (size_t at = 0; at + 2 <= len && rc > 0;) {
+        size_t n = in[at] | (size_t)in[at + 1] << 8;
+        at += 2;
+        if (n > len - at)
+            n = len - at;
+        unsigned char *r = malloc(n ? n : 1);
+        memcpy(r, in + at, n);
+        rc = gatt_name_next(&gn, r, (int)n, q);
+        free(r);
+        check_name();
+        if (rc > GATT_REQ_MAX)
+            abort();
+        at += n;
+    }
     return 0;
 }

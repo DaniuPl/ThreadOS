@@ -73,6 +73,7 @@ LE_CREATE_CANCEL = 0x200E
 LE_ACCEPT_CLEAR, LE_ACCEPT_ADD = 0x2010, 0x2011
 LE_HANDLE = 0x0044              # the watch's connection
 KB_HANDLE = 0x0045              # the keyboard's
+EB_HANDLE = 0x0047              # the nameless earbuds' (unnamed=True)
 
 # The event mask after a reset (7.3.1): bits 0-44, and not the LE one
 DEFAULT_MASK = 0x00001FFFFFFFFFFF
@@ -154,6 +155,19 @@ class Watch(LeDevice):
         return [gap(self.name, 0x00C1), battery()]
 
 
+class Earbuds(LeDevice):
+    """Earbuds that advertise no name at all - only GAP's Device Name
+    has it, longer than one answer holds (19 bytes at the smallest MTU)
+    and with a two-byte character across where that answer ends"""
+    addr = "e8:ab:ba:00:00:01"   # random static
+    name = "Kitchen earbuds Zo\u00eb's pair"
+    rssi = -50
+    handle = EB_HANDLE
+
+    def services(self):
+        return [gap(self.name, 0x0941), battery()]
+
+
 class Keyboard(LeDevice):
     addr = "d0:0d:fe:ed:00:33"   # random static too
     name = "ThreadOS Keyboard"
@@ -214,7 +228,7 @@ def char(uuid, props, value, descs=(), secure=False):
 
 
 def gap(name, appearance):
-    return (0x1800, [char(0x2A00, READ, name.encode()),
+    return (0x1800, [char(0x2A00, READ, name.encode("utf-8")),
                      char(0x2A01, READ, struct.pack("<H", appearance))])
 
 
@@ -374,7 +388,8 @@ class BtAdapter:
     address = "00:1b:dc:0f:4e:21"
     local_name = "ThreadOS test adapter"
 
-    def __init__(self, eir=True, headphones=None, acl=(310, 6), crowd=False):
+    def __init__(self, eir=True, headphones=None, acl=(310, 6), crowd=False,
+                 unnamed=False):
         # eir=False: an adapter from before extended inquiry results
         # (Bluetooth 2.0), which refuses inquiry mode 2 - the phone's
         # name then has to be asked for
@@ -386,6 +401,17 @@ class BtAdapter:
         # a loudspeaker that answers one name request and then is too
         # far for a page
         self.crowd = crowd
+        # unnamed=True: devices that say no name. Earbuds whose name is
+        # only in GATT; Apple earbuds' case, which takes no connection
+        # and says only Apple's "proximity pairing" bytes; a mouse that
+        # says its appearance and does not answer a connection; and a
+        # car stereo, classic, whose name request is never answered
+        self.unnamed = unnamed
+        self.earbuds = Earbuds() if unnamed else None
+        self.case_addr = "6a:1b:2c:3d:4e:5f"     # resolvable private
+        self.mouse_addr = "c4:4d:00:00:00:03"    # random static
+        self.car = Neighbour("00:1e:7c:12:34:56", "Car stereo", 0x240420,
+                             -64, names=0)
         self.searches = 0
         self.laptop = Neighbour("a4:c3:f0:10:20:30", "Work laptop",
                                 0x1C010C, -70)
@@ -493,7 +519,8 @@ class BtAdapter:
         self.connected = False
         self.initiating = None       # an LE Create Connection waiting
         self.accept = set()          # the filter accept list
-        for d in (getattr(self, "watch", None), getattr(self, "keyboard", None)):
+        for d in (getattr(self, "watch", None), getattr(self, "keyboard", None),
+                  getattr(self, "earbuds", None)):
             if d:
                 d.connected = d.encrypted = False
 
@@ -566,6 +593,8 @@ class BtAdapter:
         elif op == REMOTE_NAME and len(p) == 10:
             self.status(op)
             others = (self.laptop, self.speaker) if self.crowd else ()
+            if self.unnamed:
+                others += (self.car,)
             for d in (self.phone, self.hp) + others:
                 if d and p[:6] == addr_bytes(d.addr) and self.allowed(7):
                     name = d.name.encode()
@@ -614,6 +643,8 @@ class BtAdapter:
             heard.append(self.hp)
         for k, ph in enumerate(heard):
             self.answer_inquiry(ph, 0.5 + 0.15 * k)
+        if self.unnamed:
+            self.answer_inquiry(self.car, 0.9, named=False)
         self.searches += 1
         if self.crowd and self.inquiry_mode == 1 and self.allowed(33):
             # Two answers in one event, each device's fields together -
@@ -630,12 +661,13 @@ class BtAdapter:
             # (a test's inquiry need not take the whole of its length)
             self.event(0x01, b"\0", later=min(seconds, 2.0))
 
-    def answer_inquiry(self, ph, later):
+    def answer_inquiry(self, ph, later, named=True):
         a, cod = addr_bytes(ph.addr), struct.pack("<I", ph.cod)[:3]
         clock = struct.pack("<H", 0x1234)
         mode = self.inquiry_mode
         if mode == 2 and self.allowed(46):
-            eir = ad(0x09, ph.name.encode()) + ad(0x01, b"\x06")
+            eir = (ad(0x09, ph.name.encode()) if named else b"") + \
+                ad(0x01, b"\x06")
             self.event(0x2F, b"\x01" + a + b"\x01\x00" + cod + clock +
                        struct.pack("<b", ph.rssi) + eir + bytes(240 - len(eir)),
                        later=later)
@@ -664,6 +696,24 @@ class BtAdapter:
                                 struct.pack("<b", -75 - (k + j)))
                 self.event(0x3E, bytes([0x02, len(group)]) + reports,
                            later=0.05 + 0.02 * k)
+        if self.unnamed:
+            def one(kind, addr, data, rssi):
+                return (b"\x02\x01" + bytes([kind, 1]) + addr_bytes(addr) +
+                        bytes([len(data)]) + data + struct.pack("<b", rssi))
+            eb = self.earbuds
+            # the earbuds: connectable, flags and a battery service, and
+            # a scan response with nothing in it
+            self.event(0x3E, one(0x00, eb.addr, ad(0x01, b"\x06") +
+                                 ad(0x03, b"\x0f\x18"), eb.rssi), later=0.2)
+            if self.scan_active:
+                self.event(0x3E, one(0x04, eb.addr, b"", eb.rssi), later=0.22)
+            # the case: non-connectable, Apple's company and type 0x07
+            self.event(0x3E, one(0x03, self.case_addr,
+                                 ad(0xFF, bytes.fromhex("4c0007190220")),
+                                 -58), later=0.24)
+            # the mouse: connectable, its appearance (0x03C2, a mouse)
+            self.event(0x3E, one(0x00, self.mouse_addr, ad(0x01, b"\x06") +
+                                 ad(0x19, b"\xc2\x03"), -60), later=0.26)
         for k, w in enumerate((self.watch, self.keyboard)):
             a = addr_bytes(w.addr)
             adv = ad(0x01, b"\x06") + ad(0xFF, b"\x4c\x00\x10\x05")
@@ -761,14 +811,17 @@ class BtAdapter:
     def s1(self, k, r1, r2):
         return self.e(k, r2[:8] + r1[:8])
 
+    def le_devices(self):
+        return [d for d in (self.watch, self.keyboard, self.earbuds) if d]
+
     def le_device(self, addr):
-        for d in (self.watch, self.keyboard):
+        for d in self.le_devices():
             if addr_bytes(d.addr) == addr:
                 return d
         return None
 
     def le_by_handle(self, handle):
-        for d in (self.watch, self.keyboard):
+        for d in self.le_devices():
             if d.handle == handle & 0x0FFF and d.connected:
                 return d
         return None
@@ -790,7 +843,7 @@ class BtAdapter:
         if p is None or not (self.allowed(61) and self.le_mask & 1):
             return
         if p[4] == 1:                       # the filter accept list
-            wanted = [d for d in (self.watch, self.keyboard)
+            wanted = [d for d in self.le_devices()
                       if addr_bytes(d.addr) in self.accept]
         else:
             d = self.le_device(p[6:12])

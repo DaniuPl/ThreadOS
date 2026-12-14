@@ -14712,3 +14712,33 @@ works and is checked by `make test`.
       the pointer out of the far corner, and expects the installer's
       ground along both edges and in that corner. A screen set up for
       another size leaves it black.
+- [x] **Bluetooth devices by name, not by address**
+      (kernel/bt.c, kernel/btkind.c, kernel/gatt.c, kernel/locale.c,
+      user/gsettings.c, scripts/btadapter.py)
+      On the laptop the list of devices was mostly addresses. Most LE
+      devices about, such as other people's phones, earbuds and
+      watches, advertise no name, and a classic device that does not
+      answer a page never says its own. There are two fixes. First,
+      after a search the kernel connects to up to three nameless LE
+      devices that take connections, reads GATT's Device Name (Read By
+      Type of 0x2A00 over every handle, then Read Blob while the answer
+      is full, until it has 32 bytes) and closes the connection. Each device
+      is asked in at most two searches, the whole round has 8 s, and a
+      create that is not answered within 1.5 s is withdrawn. A name is
+      kept as whole UTF-8 characters, wherever it came from. Second, a
+      device that still has no name is labelled by what it says it is:
+      the maker's company identifier and Apple's or Microsoft's own
+      bytes, the GAP appearance, the advertised services, or the
+      classic device class. Settings, 'bt scan' and the desktop's card
+      show 'Apple headphones', 'Mouse', 'Car audio', in Polish
+      'Słuchawki Apple', and the address only when nothing is known.
+      t_btnames gives the made-up adapter earbuds whose name (27 bytes,
+      with an 'ë' cut by the first answer) is only in GATT, Apple's
+      earbuds case (no connections), a mouse that says its appearance
+      and never answers a create, and a car stereo whose name request
+      is refused. 'bt scan' must list the earbuds by their whole name,
+      asked once in three searches, and the others by their labels; the
+      mouse is asked twice, each time withdrawn, then left alone.
+      Settings shows the same in English and then in Polish. The fuzz
+      harnesses take the labels (btkind_harness, with a Python UTF-8
+      oracle for the names) and the name client (gatt_harness --name).

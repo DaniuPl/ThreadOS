@@ -5275,8 +5275,10 @@ static void draw_status_card(void)
             int found = bt_found();
             for (int i = 0; i < found && n < STAT_LINES - 1; i++) {
                 const char *name = bt_found_name(i);
-                stat_line(lines[n++], name && name[0] ? name
-                                                      : bt_found_addr(i), "");
+                char kind[40];
+                if (!name[0] && bt_found_kind_text(i, kind, sizeof(kind)))
+                    name = kind;
+                stat_line(lines[n++], name[0] ? name : bt_found_addr(i), "");
             }
             if (!found && !bt_searching)
                 stat_line(lines[n++], locale_text("No devices found yet"), "");

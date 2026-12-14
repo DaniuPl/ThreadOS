@@ -70,6 +70,27 @@ int gatt_hid_report_of(const struct gatt_hid *g, uint16_t handle);
 /* How many input reports were switched on */
 int gatt_hid_inputs(const struct gatt_hid *g);
 
+/* The device's name (GAP's Device Name), for a device that advertises
+   none: what came of it, as the device sent it */
+#define GATT_NAME_MAX  48       /* kept: room for two answers and more */
+#define GATT_NAME_KEEP 32       /* asked for: no more than a name shows */
+
+struct gatt_name {
+    uint8_t asked;              /* the opcode of the question out */
+    uint16_t handle;            /* the name's */
+    int len;
+    uint8_t name[GATT_NAME_MAX];
+    int error;
+};
+
+/* The first question into req (GATT_REQ_MAX bytes); returns its length */
+int gatt_name_begin(struct gatt_name *g, uint8_t *req);
+
+/* One answer in, the next question out: > 0 its length, 0 = the name
+   is in g (len 0: an empty one), -1 = none to be had, g->error says why */
+int gatt_name_next(struct gatt_name *g, const uint8_t *rsp, int n,
+                   uint8_t *req);
+
 /* A request the DEVICE sent us - some read the host's own database -
    answered as a host with none: an MTU exchange with ours, anything
    else "not supported"; an indication, its confirmation. Returns the

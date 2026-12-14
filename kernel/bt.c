@@ -47,6 +47,8 @@
 #include "include/hid.h"
 #include "include/hidin.h"
 #include "include/gatt.h"
+#include "include/btkind.h"
+#include "include/locale.h"
 #include "include/mouse.h"
 #include "include/a2dp.h"
 #include "../kernel64/task64.h"
@@ -106,6 +108,10 @@ struct neighbour {
     uint8_t addr_type;          /* LE: 0 public, 1 random */
     uint32_t cod;               /* the class of device: phone, headset... */
     uint32_t heard;             /* the search it was last heard in */
+    /* What it says it is, for a label while it says no name */
+    struct bt_traits traits;
+    uint8_t connectable;        /* LE: it takes a connection (ADV_IND) */
+    uint8_t name_tries;         /* LE: its name asked over GATT so often */
 };
 
 static int dev = -1;            /* the handle from the USB layer */
@@ -294,6 +300,7 @@ static struct neighbour *remember(const uint8_t *addr, int classic)
     memcpy(n->addr, addr, 6);
     n->classic = classic;
     n->heard = scan_no;
+    btkind_clear(&n->traits);
     return n;
 }
 
@@ -328,11 +335,12 @@ static void list_make(void)
 }
 
 /* What a device says about itself while advertising: a chain of
-   pieces, each one a length, a type and that many bytes less one. We
-   take the name and ignore the rest - the rest is what a full stack
-   would use to know a watch from a headset. */
+   pieces, each one a length, a type and that many bytes less one. The
+   name, and what tells a watch from a headset for when there is none
+   (kernel/btkind.c). */
 static void ad_data(struct neighbour *n, const uint8_t *p, int len)
 {
+    btkind_ad(&n->traits, p, len);
     for (int i = 0; i < len;) {
         int flen = p[i];
         if (flen < 1 || i + flen >= len + 1)
@@ -341,14 +349,8 @@ static void ad_data(struct neighbour *n, const uint8_t *p, int len)
 
         /* the complete name always (the device's own word, renamed
            or not); a shortened one only where there is nothing better */
-        if (type == 0x09 || (type == 0x08 && !n->name[0])) {
-            int k = 0;
-            for (int j = 2; j <= flen && k < NAME_MAX - 1; j++) {
-                char c = (char)p[i + j];
-                n->name[k++] = (c >= 32 && c < 127) ? c : '?';
-            }
-            n->name[k] = 0;
-        }
+        if (type == 0x09 || (type == 0x08 && !n->name[0]))
+            btkind_name(n->name, NAME_MAX, p + i + 2, flen - 1);
         i += flen + 1;
     }
 }
@@ -375,6 +377,11 @@ static void le_meta(const uint8_t *p, int len)
 
         struct neighbour *n = remember(addr, 0);
         if (n) {
+            /* ADV_IND and ADV_DIRECT_IND take a connection, the
+               scannable and the non-connectable kinds none; a scan
+               response says nothing either way */
+            if (p[i] <= 0x03)
+                n->connectable = p[i] <= 0x01;
             n->addr_type = p[i + 1] & 1;
             ad_data(n, p + i + 9, dlen);
             n->rssi = (int)(int8_t)p[i + 9 + dlen];
@@ -433,19 +440,13 @@ static void remote_name(const uint8_t *p, int len)
         name_asked = 0;
     if (p[0] != 0)
         return;                          /* it would not say */
-    for (int i = 0; i < nseen; i++) {
-        if (memcmp(seen[i].addr, p + 1, 6))
-            continue;
-        int k = 0;
-        for (int j = 7; j < len && p[j] && k < NAME_MAX - 1; j++) {
-            char c = (char)p[j];
-            seen[i].name[k++] = (c >= 32 && c < 127) ? c : '?';
-        }
-        seen[i].name[k] = 0;
-    }
+    for (int i = 0; i < nseen; i++)
+        if (!memcmp(seen[i].addr, p + 1, 6))
+            btkind_name(seen[i].name, NAME_MAX, p + 7, len - 7);
 }
 
 static void pair_event(uint8_t code, const uint8_t *p, int plen);
+static int probe_event(uint8_t code, const uint8_t *p, int plen);
 static int link_event(uint8_t code, const uint8_t *p, int plen);
 static int audio_event(uint8_t code, const uint8_t *p, int plen);
 static void completed_packets(const uint8_t *p, int plen);
@@ -556,7 +557,8 @@ void bt_event(const uint8_t *pkt, int len)
         return;
 
     default:
-        if (!link_event(code, p, plen) && !audio_event(code, p, plen))
+        if (!probe_event(code, p, plen) && !link_event(code, p, plen) &&
+            !audio_event(code, p, plen))
             pair_event(code, p, plen);
         return;
     }
@@ -1038,6 +1040,7 @@ const char *bt_version(void)
 static volatile int scanning, scan_pending;
 
 static int scan(uint32_t seconds);
+static void ask_le_names(void);
 
 int bt_scan(uint32_t seconds)
 {
@@ -1115,6 +1118,12 @@ void bt_info_fill(struct bt_info *o)
         addr_text(d->addr, a);
         put_text(o->dev_addr[i], sizeof(o->dev_addr[i]), a);
         put_text(o->dev_name[i], sizeof(o->dev_name[i]), d->name);
+        if (!d->name[0]) {
+            const char *kind, *maker;
+            btkind_of(&d->traits, d->cod, &kind, &maker);
+            btkind_text(o->dev_kind[i], sizeof(o->dev_kind[i]), kind, maker,
+                        locale_text);
+        }
         o->dev_rssi[i] = d->rssi;
         o->dev_paired[i] = bt_connected(o->dev_addr[i]) ? 2
                            : bt_paired(o->dev_addr[i]);
@@ -1212,6 +1221,8 @@ static int scan(uint32_t seconds)
         command(OP_INQUIRY_CANCEL, (const uint8_t *)0, 0, 1000);
     if (classic)
         ask_names();
+    if (le)
+        ask_le_names();
     forget_unheard();
     list_make();
     return nshown;
@@ -1240,6 +1251,31 @@ const char *bt_found_name(int i)
 int bt_found_rssi(int i)
 {
     return (i < 0 || i >= nshown) ? 0 : seen[shown[i]].rssi;
+}
+
+static int kind_text(int i, char *out, int room,
+                     const char *(*tr)(const char *))
+{
+    if (room > 0)
+        out[0] = 0;
+    if (i < 0 || i >= nshown)
+        return 0;
+    const struct neighbour *d = &seen[shown[i]];
+    const char *kind, *maker;
+    btkind_of(&d->traits, d->cod, &kind, &maker);
+    return btkind_text(out, room, kind, maker, tr);
+}
+
+const char *bt_found_kind(int i)
+{
+    static char text[40];
+    kind_text(i, text, sizeof(text), 0);
+    return text;
+}
+
+int bt_found_kind_text(int i, char *out, int room)
+{
+    return kind_text(i, out, room, locale_text);
 }
 
 /* --- what can be checked without an adapter -------------------------
@@ -1996,10 +2032,11 @@ static void smp_s1(const uint8_t k[16], const uint8_t r1[16],
 }
 
 static int link_connected(const uint8_t *p, int len);
+static int probe_connected(const uint8_t *p, int len);
 
 static void le_conn_complete(const uint8_t *p, int len)
 {
-    if (link_connected(p, len))
+    if (probe_connected(p, len) || link_connected(p, len))
         return;
     /* status, handle, role, peer address type, peer address, ... */
     if (pr.state == BT_PAIR_IDLE || len < 11 || memcmp(p + 5, pr.addr, 6))
@@ -2078,6 +2115,7 @@ static uint16_t l2_handle;
 
 static void link_att(uint16_t handle, const uint8_t *pdu, int n);
 static int audio_frame(uint16_t handle, uint16_t cid, const uint8_t *p, int n);
+static int probe_frame(uint16_t handle, uint16_t cid, const uint8_t *p, int n);
 
 static void acl_in(const uint8_t *pkt, int n)
 {
@@ -2108,7 +2146,8 @@ static void acl_in(const uint8_t *pkt, int n)
         return;
     l2_want = 0;
     uint16_t cid = (uint16_t)(l2_buf[2] | (l2_buf[3] << 8));
-    if (audio_frame(handle, cid, l2_buf + 4, l2_have - 4))
+    if (probe_frame(handle, cid, l2_buf + 4, l2_have - 4) ||
+        audio_frame(handle, cid, l2_buf + 4, l2_have - 4))
         return;
     if (handle == le.handle && le.conn > 0 && cid == L2CAP_CID_SMP)
         smp_rx(l2_buf + 4, l2_have - 4);
@@ -2161,20 +2200,32 @@ static int le_encrypt(const uint8_t ltk[16], const uint8_t ediv[2],
 
 static int le_hand_over(const struct neighbour *n);
 
+/* LE Create Connection's parameters, for one device (addr) or anyone
+   in the accept list (addr 0) */
+static void le_create_params(uint8_t c[25], uint8_t addr_type,
+                             const uint8_t *addr)
+{
+    memset(c, 0, 25);
+    c[0] = 0x60;                        /* scan interval, 60 ms */
+    c[2] = 0x30;                        /* window, 30 ms */
+    if (addr) {
+        c[5] = addr_type;
+        memcpy(c + 6, addr, 6);
+    } else {
+        c[4] = 0x01;                    /* anyone in the accept list */
+    }
+    c[13] = 0x18;                       /* connection interval 30-50 ms */
+    c[15] = 0x28;
+    c[19] = 0xF4;                       /* supervision timeout 5 s */
+    c[20] = 0x01;
+}
+
 static void le_pair_thread(void *arg)
 {
     const struct neighbour *n = (const struct neighbour *)arg;
     int kept = 0;
     uint8_t c[25];
-    memset(c, 0, sizeof(c));
-    c[0] = 0x60;                        /* scan interval, 60 ms */
-    c[2] = 0x30;                        /* window, 30 ms */
-    c[5] = n->addr_type;
-    memcpy(c + 6, n->addr, 6);
-    c[13] = 0x18;                       /* connection interval 30-50 ms */
-    c[15] = 0x28;
-    c[19] = 0xF4;                       /* supervision timeout 5 s */
-    c[20] = 0x01;
+    le_create_params(c, n->addr_type, n->addr);
     printk("[bt] pairing with %s (LE)\n", pr.name);
     adapter_take(0xFFFFFFFF);
     links_pause();
@@ -3146,14 +3197,7 @@ static void links_tick(void)
             command(OP_LE_ACCEPT_ADD, a, 7, 1000);
         }
     uint8_t c[25];
-    memset(c, 0, sizeof(c));
-    c[0] = 0x60;                        /* scan interval, 60 ms */
-    c[2] = 0x30;                        /* window, 30 ms */
-    c[4] = 0x01;                        /* anyone in the accept list */
-    c[13] = 0x18;                       /* connection interval 30-50 ms */
-    c[15] = 0x28;
-    c[19] = 0xF4;                       /* supervision timeout 5 s */
-    c[20] = 0x01;
+    le_create_params(c, 0, (const uint8_t *)0);
     accepting = want;
     initiating = 1;
     if (!command(OP_LE_CREATE_CONN, c, 25, 1000))
@@ -3182,6 +3226,188 @@ static void links_thread(void *arg)
             busy = 1;
         adapter_give();
         task_sleep(busy ? 2 : 10);
+    }
+}
+
+/* --- the names of LE devices that advertise none -------------------
+ *
+ * Most LE devices about - other people's phones, earbuds, watches -
+ * advertise no name at all: their maker's bytes and a few for their own
+ * apps, the name kept for whoever connects. A search ends by connecting
+ * to a few of them, the strongest of those that take a connection, and
+ * reading GAP's Device Name over GATT (kernel/gatt.c): a second or two
+ * each, with the radio ours while the search holds the adapter. One
+ * that does not answer is let go, and asked once more in a later search
+ * at most; whatever still has no name is shown by what it says it is
+ * (kernel/btkind.c) rather than by an address nobody knows.
+ */
+#define PROBE_IDLE       0
+#define PROBE_CONNECTING 1              /* our LE Create Connection is out */
+#define PROBE_UP         2              /* connected, the name asked */
+#define PROBE_CLOSING    3
+#define PROBE_DEVICES    3              /* asked in one search, at most */
+#define PROBE_TRIES      2              /* asked of one device, at most */
+#define PROBE_CONNECT_MS 1500           /* one in reach answers in 100 */
+#define PROBE_READ_MS    3000
+#define PROBE_BUDGET_MS  8000           /* all of them, in one search */
+
+static struct {
+    volatile int state;
+    volatile int conn;                  /* 1 connected, -1 it was not */
+    volatile int done;                  /* 1 the name read, -1 none */
+    volatile int closed;                /* Disconnection Complete came */
+    uint8_t addr[6];
+    uint16_t handle;
+    struct gatt_name g;
+} probe;
+
+/* LE Connection Complete for the probe's Create Connection. 1 = it was */
+static int probe_connected(const uint8_t *p, int len)
+{
+    if (probe.state != PROBE_CONNECTING)
+        return 0;
+    if (len < 11)
+        return 1;
+    /* a failure or a withdrawal is ours whatever address it names (a
+       withdrawal names none): the controller makes one at a time */
+    if (p[0] == 0 && memcmp(p + 5, probe.addr, 6))
+        return 0;
+    probe.handle = (uint16_t)((p[1] | (p[2] << 8)) & 0x0FFF);
+    probe.conn = p[0] == 0 ? 1 : -1;
+    return 1;
+}
+
+/* An L2CAP frame on the probe's connection: 1 = it was. Its own
+   questions are answered as a host with no database; what else comes
+   on ATT is the answer to ours. */
+static int probe_frame(uint16_t handle, uint16_t cid, const uint8_t *p, int n)
+{
+    if (probe.state == PROBE_IDLE || probe.conn <= 0 || handle != probe.handle)
+        return 0;
+    if (cid != L2CAP_CID_ATT || n < 1)
+        return 1;                       /* SMP's, the signalling channel's */
+    uint8_t out[8];
+    int k = gatt_answer(p, n, out);
+    if (k > 0)
+        att_send(handle, out, k);
+    /* notifications and commands want nothing */
+    if (k > 0 || p[0] == 0x1B || (p[0] & 0x40) || probe.state != PROBE_UP ||
+        probe.done)
+        return 1;
+    uint8_t q[GATT_REQ_MAX];
+    int r = gatt_name_next(&probe.g, p, n, q);
+    if (r > 0)
+        att_send(handle, q, r);
+    else
+        probe.done = r == 0 ? 1 : -1;
+    return 1;
+}
+
+static int probe_event(uint8_t code, const uint8_t *p, int plen)
+{
+    if (code != EV_DISCONN_COMPLETE || plen < 3 ||
+        probe.state == PROBE_IDLE || probe.conn <= 0 ||
+        ((p[1] | (p[2] << 8)) & 0x0FFF) != probe.handle)
+        return 0;
+    probe.closed = 1;
+    if (!probe.done)
+        probe.done = -1;
+    return 1;
+}
+
+static int probe_wait(volatile int *flag, uint32_t ms)
+{
+    for (uint32_t t = 0; t < ms && !*flag; t += 10)
+        if (poll_event() <= 0)
+            task_sleep(10);
+    return *flag;
+}
+
+/* One device's name, into name (NAME_MAX). 1 = it said one. */
+static int probe_one(const uint8_t *addr, uint8_t addr_type, char *name)
+{
+    uint8_t c[25];
+    le_create_params(c, addr_type, addr);
+    memset(&probe, 0, sizeof(probe));
+    memcpy(probe.addr, addr, 6);
+    probe.state = PROBE_CONNECTING;
+    if (!command(OP_LE_CREATE_CONN, c, 25, 1000)) {
+        probe.state = PROBE_IDLE;
+        return 0;
+    }
+    if (!probe_wait(&probe.conn, PROBE_CONNECT_MS)) {
+        /* out of reach, or taking none now: withdrawn, and the
+           withdrawal heard before the next is asked for */
+        send_command(OP_LE_CREATE_CANCEL, (const uint8_t *)0, 0);
+        if (!probe_wait(&probe.conn, 2000)) {
+            /* never said: its answer, if it comes, goes the way of the
+               links' own unanswered withdrawal (link_connected) */
+            probe.state = PROBE_IDLE;
+            stray_cancel = 1;
+            return 0;
+        }
+    }
+    if (probe.conn < 0) {
+        probe.state = PROBE_IDLE;
+        return 0;
+    }
+    uint8_t q[GATT_REQ_MAX];
+    int r = gatt_name_begin(&probe.g, q);
+    probe.state = PROBE_UP;
+    att_send(probe.handle, q, r);
+    probe_wait(&probe.done, PROBE_READ_MS);
+    probe.state = PROBE_CLOSING;
+    if (!probe.closed) {
+        uint8_t d[3] = { (uint8_t)probe.handle, (uint8_t)(probe.handle >> 8),
+                         0x13 };
+        send_command(OP_DISCONNECT, d, 3);
+        probe_wait(&probe.closed, 2000);
+    }
+    probe.state = PROBE_IDLE;
+    if (probe.done <= 0 || !probe.g.len)
+        return 0;
+    return btkind_name(name, NAME_MAX, probe.g.name, probe.g.len) > 0;
+}
+
+/* After a search: the names of a few nameless LE devices heard in it,
+   the strongest first */
+static void ask_le_names(void)
+{
+    uint8_t pick[PROBE_DEVICES][6];
+    int picked = 0, order[DEVICES_MAX];
+    int n = list_order(order);
+    for (int k = 0; k < n && picked < PROBE_DEVICES; k++) {
+        struct neighbour *d = &seen[order[k]];
+        if (d->classic || d->name[0] || !d->connectable ||
+            d->heard != scan_no || d->name_tries >= PROBE_TRIES)
+            continue;
+        d->name_tries++;
+        memcpy(pick[picked++], d->addr, 6);
+    }
+    uint32_t start = now_ms();
+    for (int i = 0; i < picked; i++) {
+        /* a withdrawal the controller never answered leaves it in no
+           state to be asked for another connection */
+        if (stray_cancel || now_ms() - start > PROBE_BUDGET_MS)
+            break;
+        /* by its address, each time: a report heard meanwhile may have
+           given its place to somebody else */
+        struct neighbour *d = (struct neighbour *)0;
+        for (int j = 0; j < nseen && !d; j++)
+            if (!memcmp(seen[j].addr, pick[i], 6))
+                d = &seen[j];
+        if (!d)
+            continue;
+        char name[NAME_MAX];
+        if (!probe_one(d->addr, d->addr_type, name))
+            continue;
+        for (int j = 0; j < nseen; j++)
+            if (!memcmp(seen[j].addr, pick[i], 6)) {
+                memcpy(seen[j].name, name, NAME_MAX);
+                char a[18];
+                addr_text(pick[i], a);
+                printk("[bt] %s says its name over GATT: %s\n", a, name);
+            }
     }
 }
 
