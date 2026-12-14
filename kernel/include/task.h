@@ -49,6 +49,14 @@ int task_name_of(int pid, char *out, int max);
 /* The process that started this one, or -1 */
 int task_parent_of(int pid);
 
+/* Where the boot's own thread stands, said by printk: the instruction
+   the timer caught it at when it was the one running (r is the timer's
+   frame), and the kernel addresses on its stack - the calls it is
+   inside, innermost first. For a start that has stood still too long:
+   the addresses are looked up in the kernel that was built. */
+struct regs;
+void task_report_boot(const struct regs *r);
+
 int task_vc(void);                  /* the console this task writes to */
 int task_cwd(void);                 /* working directory (TFS slot, -1 = root) */
 

@@ -11,6 +11,7 @@
 #include "include/pic.h"
 #include "include/vga.h"
 #include "include/task.h"
+#include "include/bootsplash.h"
 
 #define PIT_CHANNEL0 0x40
 #define PIT_COMMAND  0x43
@@ -46,10 +47,14 @@ static void draw_uptime(uint32_t seconds)
 
 static void pit_irq(struct regs *r)
 {
-    (void)r;
     ticks++;
-    if (ticks % frequency == 0)
+    if (ticks % frequency == 0) {
         draw_uptime(ticks / frequency);
+        /* The start standing still: the console is back with the step
+           named, and here is where the boot thread was caught */
+        if (boot_splash_second())
+            task_report_boot(r);
+    }
 
     /* Preemption: on every tick give the CPU to the next thread - the
        one leaving it is charged for the tick first */

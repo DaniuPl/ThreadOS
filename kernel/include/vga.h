@@ -49,5 +49,7 @@ void vga_write_at(size_t x, size_t y, const char *s);
 /* Said by the compositor when it takes the screen: after that the
    text corner is not a place to write diagnostics to. */
 void vga_screen_taken(int yes);
+/* Gives the screen back to the console and draws it as it stands */
+void vga_show(void);
 
 #endif

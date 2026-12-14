@@ -308,6 +308,14 @@ static inline int32_t sys_install_step(int32_t n)
     return (int32_t)syscall64(SYS64_INSTALL_STEP, n, 0);
 }
 
+/* How far the step under way (in another of the program's threads) is,
+   in thousandths: -1 while it says nothing of it. Formatting a large
+   partition is minutes of one step. */
+static inline int32_t sys_install_progress(void)
+{
+    return (int32_t)syscall64(SYS64_INSTALL_PROGRESS, 0, 0);
+}
+
 /* A bump allocator: it only allocates, which is enough for a program
    that reads a file into memory once.
    A program built against the C library (libc/, THREADOS_LIBC) has the

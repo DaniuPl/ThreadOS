@@ -32,6 +32,8 @@
 #include "../kernel/include/pmm.h"
 #include "../kernel/include/pit.h"
 #include "../kernel/include/printk.h"
+#include "../kernel/include/isr.h"
+#include "../kernel/include/task.h"
 #include "../kernel/include/string.h"
 #include "../kernel/include/io.h"
 #include "../kernel/include/hda.h"
@@ -336,6 +338,48 @@ static void idle_loop(void *arg)
         __asm__ volatile("hlt");
 }
 
+/* The thread kmain64 runs in. It never leaves the stack boot64.S gave
+   it, and never ends. */
+static struct task64 *boot_task;
+extern char stack_top[];
+extern char _kernel_start[], _text_end[];
+#define BOOT_STACK_BYTES 16384          /* boot64.S */
+
+void task_report_boot(const struct regs *r)
+{
+    uint64_t hi = (uint64_t)(uintptr_t)stack_top;
+    uint64_t lo = hi - BOOT_STACK_BYTES;
+    uint64_t sp;
+    /* The timer came in on the boot thread's own stack: it was running,
+       so whatever holds it up, it is busy at it - a loop waiting for a
+       device. Otherwise it is switched out, waiting to be woken, and
+       its saved stack starts at the switch. */
+    if (r && r->rsp >= lo && r->rsp < hi) {
+        sp = r->rsp;
+        printk("[boot] The boot thread is running, at %x. Calls:",
+               (uint32_t)r->rip);
+    } else if (boot_task && boot_task->rsp >= lo && boot_task->rsp < hi) {
+        sp = boot_task->rsp;
+        printk("[boot] The boot thread is waiting. Calls:");
+    } else {
+        printk("[boot] The boot thread's stack is out of sight\n");
+        return;
+    }
+    /* No frame pointers: every word on the stack that points into the
+       kernel's code is taken for a return address. A stale one may come
+       along; the innermost ones are the calls it is in. */
+    int n = 0;
+    for (uint64_t a = sp & ~7ull; a + 8 <= hi && n < 12; a += 8) {
+        uint64_t v = *(const uint64_t *)(uintptr_t)a;
+        if (v > (uint64_t)(uintptr_t)_kernel_start &&
+            v < (uint64_t)(uintptr_t)_text_end) {
+            printk(" %x", (uint32_t)v);
+            n++;
+        }
+    }
+    printk("\n");
+}
+
 void scheduler64_init(void)
 {
     struct task64 *main_task = task_alloc();
@@ -360,6 +404,7 @@ void scheduler64_init(void)
     main_task->uid = 0;
     main_task->vc = 0;
     set_name(main_task, "main");
+    boot_task = main_task;
     main_task->anycore = 0;
     main_task->nolock = 0;
     main_task->idle_for_core = -1;

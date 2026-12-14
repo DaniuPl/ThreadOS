@@ -30,6 +30,10 @@ int fbcon_bpp(void);
 int fbcon_enable(void);
 int fbcon_active(void);
 
+/* The whole screen black again - for the console coming back over a
+   picture that was larger than its 80x25 block (the loading screen) */
+void fbcon_blank(void);
+
 /* Draws one 80x25 cell: a character plus a text-mode colour attribute */
 void fbcon_cell(int col, int row, char ch, uint8_t attr);
 

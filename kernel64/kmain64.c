@@ -579,11 +579,14 @@ void kmain64(uint32_t magic, uint32_t info_addr)
        in bytecode - does not depend on the processor mode. The only
        thing that does is adding tables to the mapping, and that is all
        this file shows about the mode. */
+    /* What each part is, for the screen a start that stops leaves */
+    boot_splash_note("ACPI tables");
     if (acpi_init()) {
         printk("[ OK ] ACPI: tables from '%s' (the 'poweroff', "
                "'reboot')\n", acpi_oem());
         /* The firmware's AML - the power button, a battery - in a
            thread of its own, so that no firmware holds the start up */
+        boot_splash_note("ACPI firmware code (AML)");
         if (!boot_word(mbi, "noacpica"))
             power_start();
         else
@@ -596,15 +599,24 @@ void kmain64(uint32_t magic, uint32_t info_addr)
     /* PCI, ATA, AHCI and the block layer live in kernel/. The drivers
        know nothing about the processor: they talk to the device
        through ports and memory. */
+    boot_splash_note("disks");
     if (blk_init()) {
         /* The file system needs nothing from the processor either: the
            disk seen through the block layer is only sectors. */
+        boot_splash_note("the file system");
+        /* The installer is what this start is for (the same choice as
+           at the end, where the desktop wins): the disk is the one it
+           may write to, and only when told to */
+        if (start_installer && !start_desktop)
+            fs_leave_alone();
         int fs = fs_init();
-        printk("[ OK ] Disk %s + TFS %s (%u sectors)\n",
-               blk_name(), fs ? "ready" : "OUT OF REACH", blk_sectors());
+        printk("[ OK ] Disk %s + TFS %s (%u sectors)\n", blk_name(),
+               fs ? "ready" : fs_left_alone() ? "not mounted" :
+               "OUT OF REACH", blk_sectors());
 
         /* What the machine remembers about itself. Right after the file
            system, because that is where it is written. */
+        boot_splash_note("settings and accounts");
         config_load();
         user_accounts_load();
         printk("[ OK ] Settings: %s (%d entries, the 'set' command)\n",
@@ -613,6 +625,7 @@ void kmain64(uint32_t magic, uint32_t info_addr)
            the pages themselves travel there straight through the block
            layer. It has to come after fs_init, because without a file
            system there is nowhere to put them. */
+        boot_splash_note("the swap file");
         if (fs)
             swap_init();
     } else {
@@ -624,6 +637,7 @@ void kmain64(uint32_t magic, uint32_t info_addr)
     /* The card, the IP layer, DHCP and TCP live in kernel/. The card
        driver casts addresses explicitly, because the card addresses
        memory with 32 bits while a pointer here is eight bytes wide. */
+    boot_splash_note("the network card");
     int net = net_init();
     if (net) {
         const uint8_t *m = netdev_mac();
@@ -642,6 +656,7 @@ void kmain64(uint32_t magic, uint32_t info_addr)
        the kernel walks. Once woken it reports in and stands by: giving
        it work needs a per-core scheduler and locks, and there are none
        of those yet. */
+    boot_splash_note("the other processor cores");
     int ncores = smp_init();
     if (ncores > 1)
         printk("[ OK ] Processors: %d (woken %d, waiting for work)\n",
@@ -650,6 +665,7 @@ void kmain64(uint32_t magic, uint32_t info_addr)
         printk("[ OK ] Processors: 1\n");
 
     /* --- Keyboard input ----------------------------------------- */
+    boot_splash_note("PS/2 keyboard and mouse");
     keyboard64_init();
     if (mouse_init())
         printk("[ OK ] PS/2 keyboard (IRQ 1) and mouse (IRQ 12), wheel: %s\n",
@@ -661,23 +677,28 @@ void kmain64(uint32_t magic, uint32_t info_addr)
        The USB driver and the HID class live in kernel/: the controller
        structures have to lie at an address the controller itself
        understands, which here means an identity mapping. */
+    boot_splash_note("USB keyboard and mouse");
     usbkbd_init();          /* it reports in by itself when it finds something */
     usbmouse_init();
     /* And the adapter on the same bus. It reports in by itself when it
        finds one; on a machine without Bluetooth this costs one walk
        across the ports and says nothing. */
+    boot_splash_note("Bluetooth");
     bt_init();
     /* And the camera in the lid, found and asked what it can send */
+    boot_splash_note("the camera");
     uvc_init();
     /* Wi-Fi (Intel 3160). Its firmware takes a second or two to load
        and calibrate, so the driver does that in a thread of its own and
        reports when it is done; without the card this is one line. */
+    boot_splash_note("Wi-Fi");
     iwlwifi_start();
 
     /* Sound. Not needed by anything and that is exactly why it is
        started here rather than on demand: a machine that cannot make a
        noise should say so at startup, not the first time somebody
        asks for one. */
+    boot_splash_note("sound");
     if (hda_init())
         printk("[ OK ] Sound: Intel HDA, %s\n", hda_name());
     else

@@ -37,6 +37,7 @@
 #include "include/desktop.h"
 #include "include/gpt.h"
 #include "include/fs.h"
+#include "include/tfs4.h"
 #include "include/efirt.h"
 #include "include/pmm.h"
 #include "include/task.h"
@@ -93,7 +94,7 @@ int install_update_allowed(void)
 static struct {
     int ready;
     int was;                     /* the disk in use before we looked */
-    int owner;                   /* the task that looked, and may step */
+    int owner;                   /* the program that looked, and may step */
     struct install_info info;
     const uint8_t *loader;
     const uint8_t *kernel;
@@ -203,8 +204,10 @@ static int look(int mode, int disk, struct install_info *out)
        some other program while an installer is between two steps
        would hand that installer a plan nobody confirmed - another
        disk, or the whole of one - and the steps that follow would
-       carry it out. */
-    plan.owner = task_current_id();
+       carry it out. The looker is a program, not a thread of it: the
+       installer steps from a thread of its own while the window's
+       thread draws. */
+    plan.owner = task_current_group();
     in->problem = INST_OK;
     in->mode = (uint32_t)(mode == INST_WHOLE ? INST_WHOLE : INST_ALONGSIDE);
     in->steps = in->mode == INST_WHOLE ? INST_STEPS_WHOLE : INST_STEPS;
@@ -357,6 +360,28 @@ const char *install_step_name(int n)
     }
 }
 
+/* How far the format of ThreadOS's partition is, for the window that
+   runs the step (install_progress): on a laptop's disk it is minutes
+   of the one step, and 'writing' alone does not say whether anything
+   is moving. Set from the format, read from another of the installer's
+   threads; a pair read half old shows a moment's wrong number, not a
+   wrong disk. */
+static volatile uint32_t part_done, part_total;
+
+static void formatting(uint32_t done, uint32_t total)
+{
+    part_total = total;
+    part_done = done;
+}
+
+int install_progress(void)
+{
+    uint32_t total = part_total, done = part_done;
+    if (!total)
+        return -1;
+    return (int)((uint64_t)(done < total ? done : total) * 1000 / total);
+}
+
 /* The three that only the whole-disk way takes. Each of them is
    final, and each of them has to leave the disk in a state the next
    one can read - so the table is re-read after it is written rather
@@ -385,12 +410,19 @@ static int step_wipe(int n)
         plan.info.esp_lba = (uint32_t)pt.start;
         return fat_mount((uint32_t)pt.start) ? 0 : -1;
     }
-    case 2:
+    case 2: {
         /* The system's own partition. Not needed to boot - the loader
            reads everything it needs off the EFI partition - but a
            machine that installs itself and then has nowhere to keep a
            file is only half installed. */
-        return fs_format_now(2) ? 0 : -1;
+        part_done = 0;
+        part_total = 0;
+        tfs4_format_progress = formatting;
+        int ok = fs_format_now(2);
+        tfs4_format_progress = 0;
+        part_total = 0;
+        return ok ? 0 : -1;
+    }
     default:
         return -1;
     }
@@ -516,7 +548,7 @@ int install_look(int mode, int disk, struct install_info *out)
 
 static int step(int n)
 {
-    if (!plan.ready || task_current_id() != plan.owner)
+    if (!plan.ready || task_current_group() != plan.owner)
         return -1;
     /* Back onto the disk the plan is about. Looking put the machine
        back where it was; writing is the moment that is undone. */

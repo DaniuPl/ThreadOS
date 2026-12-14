@@ -43,9 +43,20 @@ void fs_set_errno(int e);
    TFS4, formats an empty disk. Returns 1 when ready, 0 when there is
    no disk or it is somebody else's. */
 int fs_init(void);
+/* Before fs_init, for a start to install from (the stick's and the
+   disc's 'install'): fs_init then mounts nothing and writes nothing -
+   no move from TFS3, no format of an empty disk - and fs_left_alone
+   says so afterwards. Installing formats its own (fs_format_now). */
+void fs_leave_alone(void);
+int fs_left_alone(void);
 int fs_ready(void);
 /* The disk the file system in use is on (blk's numbering); -1 with none */
 int fs_disk(void);
+/* Whether another task is inside the file system now. A hint, out of
+   date as soon as it is read: for work that can wait for its next turn
+   rather than wait here - the installer's format holds the file system
+   for a minute and more. */
+int fs_busy(void);
 /* Formats with TFS4 because somebody asked in so many words: 0 for the
    whole disk, or a partition number counted from one - a GPT one, which
    becomes of ThreadOS's type, and the rest of the table and every other

@@ -15,6 +15,7 @@
  */
 
 #include <stdint.h>
+#include "include/bootsplash.h"
 #include "include/desktop.h"
 #include "include/prog.h"
 #include "include/video.h"
@@ -11038,10 +11039,17 @@ static void desktop_thread(void *arg)
             packages_changed = 0;
             icons_add_packages();
         }
-        if (frames && frames % (2 * FRAME_HZ) == 0 &&
+        /* The Desktop folder and the schedule are read again only
+           when the file system is free. The installer's format is in
+           it for a minute and more, and a desktop waiting there draws
+           nothing for as long - the installer's percentage included.
+           What is passed over is read on a later turn. The kiosk has
+           neither: it is the installer alone. */
+        int disk_free = !kiosk && !fs_busy();
+        if (disk_free && frames && frames % (2 * FRAME_HZ) == 0 &&
             desktop_read_items())
             desktop_layout_load();
-        if (frames % FRAME_HZ == 0)
+        if (disk_free && frames % FRAME_HZ == 0)
             schedule_step();
 
         int mx, my, buttons;
@@ -11255,8 +11263,10 @@ void desktop_start(void)
 
     /* From here the screen is the compositor's. Whatever used to write
        into the corner of the text screen - the mouse's position, the
-       uptime - would now be drawing on top of the desktop. */
+       uptime - would now be drawing on top of the desktop. And the
+       start is over: the loading screen's watch stops with it. */
     vga_screen_taken(1);
+    boot_splash_end();
 
     prev_key_handler = keyboard_console_handler();  /* the shell of the visible console */
     keyboard_set_override(desktop_on_key);          /* keys -> the focused window */

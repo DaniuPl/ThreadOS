@@ -121,6 +121,8 @@
    the kernel started as the kiosk (the installer) may ask of the
    machine; anybody else is told no */
 #define SYS64_KIOSK    140
+/* -> how far the install step under way is, in thousandths, or -1 */
+#define SYS64_INSTALL_PROGRESS 141
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */

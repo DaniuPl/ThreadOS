@@ -24,23 +24,27 @@
 #include "include/locale.h"
 #include "include/spinlock.h"
 
-static volatile int screen_output = 1;
-
 void printk_screen_output(int enabled)
 {
-    screen_output = enabled != 0;
     /* Silencing the console means the screen shows a picture of its own
        (the loading screen), and the console's corner - the uptime - is
        to stay off it as well, as it does off the desktop. Turning the
        console back on is for a message that has to be seen, an error
-       at boot or a fatal exception, so the screen goes back with it. */
-    vga_screen_taken(!enabled);
+       at boot, a start that has stopped or a fatal exception, so the
+       screen goes back with it - with the lines said meanwhile. */
+    if (enabled)
+        vga_show();
+    else
+        vga_screen_taken(1);
 }
 
+/* The console keeps its text while it is not drawn, as it does under
+   the desktop: when it comes back, what led up to the message is
+   there above it instead of whatever the screen showed before the
+   picture. */
 static void kputchar(char c)
 {
-    if (screen_output)
-        vga_putchar(c);
+    vga_putchar(c);
     serial_putchar(c);
 }
 

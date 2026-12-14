@@ -14537,3 +14537,144 @@ works and is checked by `make test`.
       alpha.90, the number the next release run would have had; the
       release's number is now the run number plus three, so run 88 is
       alpha.91 and still above every disc that is installed.
+- [x] **A start that stands still shows where it stands**
+      (kernel/bootsplash.c, kernel/pit.c, kernel/printk.c, kernel/vga.c,
+      kernel/fbcon.c, kernel64/task64.c, kernel64/kmain64.c, kernel/blk.c)
+      alpha.90 stopped on the laptop with the loading screen's bar half
+      full, at "Checking system services": ACPI, the disks, the file
+      system. The kernel had said what it was doing, to a serial port
+      the laptop does not have. Now the timer counts the seconds the bar
+      has not moved, and after SPLASH_STALL_S (40) the picture gives way
+      to the console. The console shows its last lines, then a line that
+      names the step and the part of it. kmain64 and blk_init note each
+      part: ACPI tables, AML, NVMe, AHCI, ATA, USB disks, the file
+      system, settings, swap, and so on to sound. The last line gives
+      the boot thread's place: the instruction where the timer caught
+      it, if it was running, and the kernel's code addresses on its
+      stack. Those are looked up in the kernel that was built
+      (addr2line), so one photo of the screen names the function. The
+      console now keeps its text while the splash hides it, as it
+      already did under the desktop, and printk_screen_output(1) blanks
+      the screen and redraws the console. A fatal exception over the
+      splash or the desktop therefore shows the lines that led up to
+      it. The watch ends when the desktop takes the screen. t_bootstall
+      stalls a real start: QEMU holds the IDE disk to 25 bytes a second,
+      so the file system's first reads keep the boot thread in the ATA
+      driver for minutes. Checked: the console takes the screen, its
+      rows match the serial log's last lines, and the bar is gone. The
+      report gives 40 s and names 'Checking system services' - the file
+      system. nm puts its addresses in ata_wait_drq, under
+      ata_read_sector, blk_read_on and kmain64. Once the disk is let go,
+      the start reaches the desktop, and a minute later there is still
+      only one report. On the kernel from before, the splash stays up
+      for as long as the disk is held.
+- [x] **A move from TFS3 that took the better part of an hour**
+      (kernel/tfs4.c, kernel/bootsplash.c, kernel/fs.c, kernel/blk.c)
+      The first photo of the stalled-start report came from the laptop,
+      and it named the place: kmain64, fs_init, tfs3to4_resume, finish,
+      tfs4_format, blk_write, AHCI. The laptop's disk still held TFS3. An
+      earlier start had begun moving it to TFS4 and been switched off
+      during the format, so every start since found the note on the EFI
+      partition and formatted again from the beginning. The format
+      zeroed the inode tables, a 64th of the partition, one 4 KiB block
+      per disk command. On a laptop's large partition that is hundreds
+      of thousands of commands while the bar stands at half, long enough
+      that anybody switches it off. Now the tables are zeroed a run of
+      up to 256 blocks (1 MiB) per command, from a page-aligned buffer:
+      a USB transfer is cut at every 64 KiB of memory, and the block
+      layer now gives a USB disk 64 KiB per command at most, as the FAT
+      writer always has (Linux's usb-storage stops at 120 KiB). A format
+      at boot also says how far it is. tfs4_format calls
+      tfs4_format_progress, which fs_init sets for the boot, and the
+      loading screen shows "Moving this disk to TFS4 - N%" (or
+      "Formatting the empty disk") under the bar. Each step forward
+      restarts the stall count, so a format that is long but moving is
+      not taken for a stall. The words are the desktop's sans at its
+      size, from the bar's left end. t_tfs3big writes TFS3 with the
+      system itself and puts the state a cut-short move leaves on a
+      12 GiB partition, garbage where every inode table goes. QEMU holds
+      the AHCI disk to 3 MB/s until the format is done. The move
+      finishes, the file is there, and e2fsck -fn finds nothing to fix
+      (the tables were zeroed whole, over the garbage). QEMU's own count
+      of write commands (query-blockstats) is a small part of the inode
+      tables' blocks. The format takes longer than SPLASH_STALL_S, no
+      report comes, and the line under the bar is read off the screen
+      with its percentage going up. On the kernel before, the format
+      has not finished after 15 minutes of the same test, the
+      stalled-start report comes at 40 s and nothing is written under
+      the bar. The TFS4 fuzz
+      harness had not linked since the block cache started naming its
+      disk (blk_*_on, fs_slot_busy, fs_let_others_in); it has stand-ins
+      for them now, and its e2fsck and crash-point checks pass.
+- [x] **A stick that starts the installer leaves the disk alone**
+      (kernel/fs.c, kernel64/kmain64.c)
+      Started from the stick, the system went on to mount the laptop's
+      disk as any start does: it finished a move from TFS3 cut short,
+      formatted a disk it took for empty, made its swap file there. All
+      of that before anybody had said yes to installing. A start with
+      the word 'install' (threadboot's on a stick, GRUB's on the disc)
+      and not 'desktop' now calls fs_leave_alone() before fs_init, which
+      then mounts nothing, says so in the log ("started to install -
+      the disk is not mounted"), and the disk gets no write command
+      unless the installer is told to write. 'Try it' gives a guest's
+      desktop, as with no disk. The next start without the word mounts
+      as before, and finishes a move it finds cut short. The 'live'
+      word is left as it was: tests and the Live desktop rely on it
+      formatting a blank disk. t_handsoff boots a GRUB disc with the
+      word against three disks: a move from TFS3 cut short, a blank
+      disk, and a disk with TFS4. Each time the installer comes up on
+      the whole screen and says nothing has been written, and QEMU's
+      count of write commands to the disk (query-blockstats) stays 0
+      with the bytes unchanged. For the first, 'Try it' leaves for the
+      guest's desktop, and the start after it, without the word,
+      finishes the move with the file in place. On the kernel before,
+      the disk was given 4129 write commands and its bytes changed.
+- [x] **99% for minutes at the end of the move**
+      (kernel/tfs4.c)
+      With the tables zeroed in runs, the laptop's move went to 99% and
+      stood there. The format wrote each group's two bitmaps after all
+      the tables, a single-block command and a seek apiece, two to every
+      128 MiB. The bitmaps lie right in front of the group's inode
+      table, so they now ride in the first zero run: the run's first
+      two blocks carry the bits, the rest is zeros, and a group is
+      ceil((itb + 2) / 256) commands. t_tfs3big now also counts the
+      format's own commands, from its first line on the serial port to
+      its last (writes held to ten a second, so the count is read
+      before the move's own writes start). 304 on its 12 GiB disk,
+      worked out as 305 from the layout. The kernel before gives 398,
+      the 399 the layout gives with the bitmaps written apart.
+- [x] **The installer says how far the format is**
+      (kernel/install.c, kernel/fs.c, kernel/tfs4.c, kernel/desktop.c,
+      kernel64/syscall64.c, user/ginstal.c)
+      Taking the whole disk, the third step formats ThreadOS's
+      partition, and on a laptop's disk that step is minutes. The
+      installer showed only 'writing' beside it, and the big number
+      stayed where the step began. The step now hands tfs4_format a
+      progress hook, and a new call, SYS64_INSTALL_PROGRESS (141), says
+      how far it is in tenths of a percent, or -1 when no step says.
+      Four things stood between that number and the screen, each found
+      with prints on the serial port. The format ran inside the system
+      call with the big kernel lock held and interrupts off, so nothing
+      else ran: it now gives both up (fs.c, format_away; not on USB,
+      whose controller the other drivers drive under the big lock) and
+      writes to its disk by number, since the disk in use is moved for
+      a moment by others. A program inside a system call draws nothing,
+      and only the thread that made a window may draw in it: the step
+      now runs in a thread of its own while the window's thread polls
+      every 50 ms and draws when the number moves. That thread was then
+      refused, because the plan, the kiosk and the password named one
+      thread: they now name the program (its tgid), and a thread that
+      ends leaves the program's password alone. Last, the desktop drew
+      no frames for the whole format: every 2 s it read the Desktop
+      folder and waited for the file system the format held. It now
+      skips those reads, and the schedule's, while another task holds
+      the file system (fs_busy), and the kiosk skips them always.
+      The row says 'writing N%', drawn in one piece as every line with
+      a number in it is. t_instprogress installs from a GRUB disc over
+      an 8 GiB disk whose writes QEMU holds to 3 MB/s until the format
+      is done. It reads the row and the big number off the screen while
+      the format runs: N goes up, and the big number moves from 20
+      towards 30. The installation runs to the end, and e2fsck -fn
+      finds the partition clean. With the desktop's reads as before,
+      the row stops at its first few percent (6, 7) and the big number
+      stands at 20.

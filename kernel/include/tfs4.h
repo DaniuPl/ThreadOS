@@ -18,6 +18,11 @@ int tfs4_mount(void);
    labelled ThreadOS, the root and lost+found. 1 when it worked. */
 int tfs4_format(uint32_t base, uint32_t sectors);
 
+/* Called as a format goes, 'done' of 'total' (none when 0): a large
+   partition's inode tables take minutes to write, and whoever starts
+   one at boot shows it (kernel/fs.c) */
+extern void (*tfs4_format_progress)(uint32_t done, uint32_t total);
+
 /* What the block cache holds onto the disk (FS_SYNC_* of fsbackend.h):
    0, or -1 when a write failed */
 int tfs4_sync(int how);

@@ -38,6 +38,7 @@
  * rather than move it.
  */
 
+#include "include/bootsplash.h"
 #include "include/blk.h"
 #include "include/nvme.h"
 #include "include/ahci.h"
@@ -164,9 +165,11 @@ int blk_init(void)
     ndevs = 0;
     cur = -1;
 
+    boot_splash_note("NVMe disks");
     if (nvme_init())
         add(BLK_NVME, 0, nvme_sectors());
 
+    boot_splash_note("SATA disks (AHCI)");
     int sata = ahci_init();
     for (int i = 0; i < sata; i++) {
         ahci_select(i);
@@ -177,6 +180,7 @@ int blk_init(void)
        An empty bus reads back as ones, and a bus that is there with
        nothing on it answers zero - either way there is no disk, and
        listing one would be listing something nobody can read. */
+    boot_splash_note("IDE disks (ATA)");
     if (ata_present()) {
         for (int u = 0; u < 2; u++) {
             ata_select(u);
@@ -188,6 +192,7 @@ int blk_init(void)
     /* And the disk somebody plugged in. Last on the list on purpose:
        a machine that has a disk of its own is to keep booting from it,
        whatever is in the socket. */
+    boot_splash_note("USB disks");
     if (usbmass_init()) {
         for (int i = 0; i < usbmass_count(); i++)
             add(BLK_USB, i, usbmass_sectors(i));
@@ -432,6 +437,27 @@ static int ata_sector(uint32_t lba, void *buf, int write)
     return -1;
 }
 
+/* A USB disk is given 64 KiB a command at most - what the FAT writer's
+   runs have always sent it (kernel/fat.c). The protocol allows more,
+   but not every stick takes it: Linux's usb-storage stops at 120 KiB
+   for the same reason. */
+#define USB_PIECE 128
+
+static int usb_pieces(int unit, uint32_t lba, uint32_t count, uint8_t *p,
+                      int write)
+{
+    while (count) {
+        uint32_t n = count < USB_PIECE ? count : USB_PIECE;
+        if ((write ? usbmass_write(unit, lba, n, p)
+                   : usbmass_read(unit, lba, n, p)) < 0)
+            return -1;
+        lba += n;
+        count -= n;
+        p += n * ATA_SECTOR_SIZE;
+    }
+    return 0;
+}
+
 /* Under the disk's lock (lock_of), both */
 static int read_near(int d, uint32_t lba, uint32_t count, void *buf)
 {
@@ -444,7 +470,7 @@ static int read_near(int d, uint32_t lba, uint32_t count, void *buf)
     if (devs[d].kind == BLK_AHCI)
         return ahci_read(lba, count, buf);
     if (devs[d].kind == BLK_USB)
-        return usbmass_read(devs[d].unit, lba, count, buf);
+        return usb_pieces(devs[d].unit, lba, count, buf, 0);
     uint8_t *p = buf;
     for (uint32_t i = 0; i < count; i++)
         if (ata_sector(lba + i, p + i * ATA_SECTOR_SIZE, 0) < 0)
@@ -465,7 +491,7 @@ static int write_near(int d, uint32_t lba, uint32_t count, const void *buf)
     if (devs[d].kind == BLK_AHCI)
         return ahci_write(lba, count, buf);
     if (devs[d].kind == BLK_USB)
-        return usbmass_write(devs[d].unit, lba, count, buf);
+        return usb_pieces(devs[d].unit, lba, count, (uint8_t *)buf, 1);
     const uint8_t *p = buf;
     for (uint32_t i = 0; i < count; i++)
         if (ata_sector(lba + i, (void *)(p + i * ATA_SECTOR_SIZE), 1) < 0)

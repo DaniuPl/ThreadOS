@@ -90,14 +90,21 @@ int fbcon_enable(void)
     con_x0 = (fb_w - CON_COLS * GLYPH) / 2;
     con_y0 = (fb_h - CON_ROWS * GLYPH) / 2;
 
+    con_on = 1;
+    fbcon_blank();
+    return 1;
+}
+
+void fbcon_blank(void)
+{
+    if (!con_on)
+        return;
     for (int y = 0; y < fb_h; y++) {
         uint8_t *row = fb + (uint32_t)y * fb_pitch;
         for (int x = 0; x < fb_w; x++)
             put_pixel(row + (uint32_t)x * (uint32_t)fb_bypp, 0);
     }
-    con_on = 1;
     video_front_touched();
-    return 1;
 }
 
 int fbcon_active(void)

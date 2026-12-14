@@ -663,7 +663,11 @@ def build_tfs4(workdir):
                  "int blk_read(uint32_t lba, uint32_t n, void *buf);\n"
                  "int blk_write(uint32_t lba, uint32_t n, const void *buf);\n"
                  "int blk_current(void);\nint blk_use(int i);\n"
-                 "int blk_flush(void);\n",
+                 "int blk_flush(void);\n"
+                 "int blk_read_on(int d, uint32_t lba, uint32_t n, void *buf);\n"
+                 "int blk_write_on(int d, uint32_t lba, uint32_t n,"
+                 " const void *buf);\n"
+                 "int blk_flush_on(int d);\n",
         "pmm.h": "#include <stdint.h>\n#define PAGE_SIZE 4096u\n"
                  "uint32_t pmm_alloc_frame(void);\n"
                  "uint32_t pmm_ram_kib(void);\n",

@@ -16,7 +16,10 @@ SECTIONS
     }
 
     .text : ALIGN(4K) { *(.text) }
-    .rodata : ALIGN(4K) { *(.rodata*) }
+    /* Code ends where the constants start (the compiler's .text.*
+       pieces land between): what a stack word must lie below to be a
+       return address (task64.c, a start that stands still) */
+    .rodata : ALIGN(4K) { _text_end = .; *(.rodata*) }
     .data : ALIGN(4K) { *(.data) }
     .bss : ALIGN(4K)
     {

@@ -199,6 +199,9 @@ static int step;                  /* the next step to take */
 static int failed_at = -1;
 static int failed_swap;           /* ...because the swap file would not empty */
 static int entry_made;            /* the last step put ThreadOS in the boot menu */
+/* How far the step under way is, in thousandths (sys_install_progress),
+   or -1: what the drawing thread last drew */
+static volatile int part = -1;
 static char typed[12];
 static int tlen;
 static char pass[USER_PASSWORD_MAX + 1];
@@ -1312,7 +1315,9 @@ static void draw_work(int failed)
     char line[48];
     const struct install_info *in = plan();
     int total = (int)in->steps, done = failed ? failed_at : step;
-    int pct = total ? done * 100 / total : 0;
+    /* the step under way counts with the part of it that is done */
+    int now_part = !failed && part > 0 && done < total ? part : 0;
+    int pct = total ? (done * 1000 + now_part) / (total * 10) : 0;
 
     brand();
     stepper(failed ? 2 : state == S_DONE ? 3 : 2, failed);
@@ -1376,10 +1381,21 @@ static void draw_work(int failed)
                    now ? UD_BOLD : UD_SANS, wpx);
             const char *meta = past ? "done" : now ? (bad ? "failed" : "writing")
                                                    : "next";
-            int mw = ud_width_l(meta, UD_MONO, mpx);
-            text_l(gx + gw - 28 - mw, base, meta,
-                   bad ? C_DANGER_TEXT : now ? C_ACCENT_TEXT : C_FAINT,
-                   UD_MONO, mpx);
+            uint32_t mc = bad ? C_DANGER_TEXT : now ? C_ACCENT_TEXT : C_FAINT;
+            /* and, for a step that says how far it is, how far: the
+               format of a laptop's partition is minutes of 'writing'.
+               One piece, as every line with a number in it (L) */
+            if (now && !bad && part >= 0) {
+                char how[24];
+                addnum(how, add(how, 0, L("writing ", "zapis ")),
+                       (uint32_t)(part / 10));
+                add(how, len(how), "%");
+                text_d(gx + gw - 28 - ud_width(how, UD_MONO, mpx), base, how,
+                       mc, UD_MONO, mpx);
+                continue;
+            }
+            text_l(gx + gw - 28 - ud_width_l(meta, UD_MONO, mpx), base, meta,
+                   mc, UD_MONO, mpx);
         }
     }
 
@@ -1567,12 +1583,51 @@ static void begin(void)
     state = S_WORK;
 }
 
+/* A step can be minutes long - the one that formats ThreadOS's
+   partition, on a laptop's disk - and a program inside a system call
+   draws nothing. So the step goes to a thread of its own, and this
+   one, whose window it is (only the thread that made a window may
+   draw in it), draws each time the kernel says the step has moved on
+   (sys_install_progress). The kernel lets the step's thread do what
+   the program may: the kiosk and a password are the program's, not
+   one thread's. */
+static volatile int stepping, step_rc, step_n;
+
+static void run_step(void *arg)
+{
+    (void)arg;
+    step_rc = sys_install_step(step_n);
+    __atomic_store_n(&stepping, 0, __ATOMIC_SEQ_CST);
+    sys_exit(0);
+}
+
+static int step_drawn(int n)
+{
+    part = -1;
+    step_n = n;
+    __atomic_store_n(&stepping, 1, __ATOMIC_SEQ_CST);
+    if (sys_thread(run_step, 0) < 0) {
+        __atomic_store_n(&stepping, 0, __ATOMIC_SEQ_CST);
+        return sys_install_step(n);
+    }
+    while (__atomic_load_n(&stepping, __ATOMIC_SEQ_CST)) {
+        int p = sys_install_progress();
+        if (p >= 0 && (part < 0 || p / 10 != part / 10)) {
+            part = p;
+            draw();
+        }
+        sys_sleep(50);
+    }
+    part = -1;
+    return step_rc;
+}
+
 /* One step, and what its answer means. Failing is one thing; being
    told no is another, and the answer to the second is a password
    rather than a retry. */
 static void one_step(void)
 {
-    int rc = sys_install_step(step);
+    int rc = step_drawn(step);
     if (rc == -2) {
         plen = 0;
         pass[0] = '\0';

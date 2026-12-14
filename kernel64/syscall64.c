@@ -69,22 +69,26 @@ static int auth_pid = -1;
 static int auth_uid = -1;
 static uint32_t auth_tick;
 
+/* A password given is the program's that asked for it: every thread
+   of it, since they share its memory and so whatever one of them may
+   do, the others can make it do (the installer's step runs in a thread
+   while the window's thread draws) */
 static void auth_remember(void)
 {
-    auth_pid = task64_current_id();
+    auth_pid = task64_tgid();
     auth_uid = task64_uid();
     auth_tick = pit_ticks();
 }
 
 static void auth_forget_current(void)
 {
-    if (task64_current_id() == auth_pid)
+    if (task64_tgid() == auth_pid)
         auth_pid = -1;
 }
 
 static int auth_recent(void)
 {
-    return auth_pid == task64_current_id() && auth_uid == task64_uid() &&
+    return auth_pid == task64_tgid() && auth_uid == task64_uid() &&
            (uint32_t)(pit_ticks() - auth_tick) <= USER_AUTH_WINDOW_TICKS;
 }
 
@@ -574,7 +578,9 @@ static void handle(struct regs *r)
         return;
     }
     case SYS64_EXIT:
-        auth_forget_current();
+        /* a thread that ends leaves its program's password as it was */
+        if (task64_current_id() == task64_tgid())
+            auth_forget_current();
         user_status = (int)a1;
         user_exited = 1;
         user_exits++;
@@ -1727,14 +1733,20 @@ static void handle(struct regs *r)
            kiosk: booted to install, or 'install' at the console) on a
            system that is not installed - whoever started it is the one
            at the machine, nothing else runs beside it, and the word
-           YES is its confirmation (t_ginstal). */
-        if (!(desktop_kiosk_is((int)task64_current_id()) &&
+           YES is its confirmation (t_ginstal). The kiosk is a
+           program, any thread of it. */
+        if (!(desktop_kiosk_is(task64_tgid()) &&
               !install_update_allowed()) &&
             (task64_level() != USER_ADMIN || !auth_recent())) {
             r->rax = (uint64_t)(int64_t)-2;
             return;
         }
         r->rax = (uint64_t)(int64_t)install_step((int)a1);
+        return;
+    case SYS64_INSTALL_PROGRESS:
+        /* a count, and no more of the disk than the step already says
+           in the window that runs it */
+        r->rax = (uint64_t)(int64_t)install_progress();
         return;
 
     /* --- sound ------------------------------------------------------

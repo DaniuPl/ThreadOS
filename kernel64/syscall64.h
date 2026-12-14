@@ -269,6 +269,9 @@ struct machstat64 {
    the language for this boot), a2 = its argument -> 0, or -1 for
    anybody but that program (kernel/desktop.c, desktop_kiosk_ask) */
 #define SYS64_KIOSK 140
+/* -> how far the install step under way is, in thousandths, or -1 when
+   it says nothing of it (kernel/install.c, install_progress) */
+#define SYS64_INSTALL_PROGRESS 141
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

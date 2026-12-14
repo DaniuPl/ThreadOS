@@ -126,6 +126,9 @@ const char *install_step_name(int n);
    not fit back into memory: nothing was written. */
 #define INST_SWAP_FULL (-3)
 int install_step(int n);
+/* How far the step under way is, in thousandths - for the one that
+   takes minutes, the format of ThreadOS's partition - or -1 */
+int install_progress(void);
 
 /* Writes a new kernel (0), initrd (1) or loader (2) over the installed
    one on this disk's EFI partition. The previous system is backed up

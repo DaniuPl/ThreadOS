@@ -4095,13 +4095,17 @@ def _dq(path):
 class Ext2Image:
     """The TFS4 file system in an image: the whole of it (base 0), or
     'sectors' long from sector 'base' (a partition, copied out to a file
-    of its own, since debugfs reads a file system from its first byte)"""
+    of its own, since debugfs reads a file system from its first byte).
+    The copy leaves holes where the partition is zeros: a laptop-sized
+    partition (t_tfs3big) is mostly empty, and whole it would not fit
+    where the tests run."""
 
     def __init__(self, path, base=0, sectors=None):
         self.path = path
         self._copy = None
         if base or sectors:
             fd, self._copy = tempfile.mkstemp(suffix=".ext2")
+            zero = bytes(1 << 20)
             with open(path, "rb") as src, os.fdopen(fd, "wb") as dst:
                 src.seek(base * 512)
                 left = None if sectors is None else sectors * 512
@@ -4110,9 +4114,13 @@ class Ext2Image:
                                      else min(1 << 20, left))
                     if not chunk:
                         break
-                    dst.write(chunk)
+                    if chunk == zero[:len(chunk)]:
+                        dst.seek(len(chunk), 1)
+                    else:
+                        dst.write(chunk)
                     if left is not None:
                         left -= len(chunk)
+                dst.truncate()
             self.path = self._copy
             atexit.register(self.close)
 

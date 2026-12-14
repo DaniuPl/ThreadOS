@@ -98,6 +98,27 @@ int blk_write(uint32_t lba, uint32_t count, const void *buf)
     return 0;
 }
 
+/* kernel/fs.c's side of a format's work: what is open is what the
+   harness opened, and nobody waits for the file system here */
+int fs_slot_busy(int slot) { return task64_slot_open(slot); }
+void fs_let_others_in(void) {}
+
+/* The block cache names its disk (kernel/bcache.c); here there is one */
+int blk_read_on(int d, uint32_t lba, uint32_t count, void *buf)
+{
+    return d == 0 ? blk_read(lba, count, buf) : -1;
+}
+
+int blk_write_on(int d, uint32_t lba, uint32_t count, const void *buf)
+{
+    return d == 0 ? blk_write(lba, count, buf) : -1;
+}
+
+int blk_flush_on(int d)
+{
+    return d == 0 ? blk_flush() : -1;
+}
+
 /* From here on every write is one a crash may stop after */
 static void crash_start(void)
 {

@@ -36,6 +36,7 @@
 #include "include/tfs3.h"
 #include "include/tfs4.h"
 #include "include/tfs3to4.h"
+#include "include/bootsplash.h"
 #include "include/part.h"
 #include "include/gpt.h"
 #include "include/string.h"
@@ -181,6 +182,40 @@ void fs_let_go(int disk)
     out(0);
 }
 
+/* The loading screen's line under the bar while a boot-time format runs */
+static void moving(uint32_t done, uint32_t total)
+{
+    boot_splash_progress("Moving this disk to TFS4", done, total);
+}
+
+static void formatting(uint32_t done, uint32_t total)
+{
+    boot_splash_progress("Formatting the empty disk", done, total);
+}
+
+/* A start from the installer's stick or disc mounts nothing. Its first
+ * screen says nothing has been written to this computer, and until the
+ * person installs, nothing may be. Mounting alone writes: a move from
+ * TFS3 begun or picked up again, an empty disk formatted, the swap file
+ * made, the block cache's write-back. A laptop switched off during such
+ * a move started it again at every start from the stick, where the
+ * installer should have come up. The installed system finishes a move
+ * at its own first start. The installer reads the disks through the
+ * block layer and their tables (part.c, fat.c), which need no file
+ * system, and formats its own when it is told to write
+ * (fs_format_now). */
+static int left_alone;
+
+void fs_leave_alone(void)
+{
+    left_alone = 1;
+}
+
+int fs_left_alone(void)
+{
+    return left_alone;
+}
+
 /* What the disk holds decides, in this order:
  *
  *   a move from TFS3 that a start before this one began and did not
@@ -191,13 +226,19 @@ void fs_let_go(int disk)
  *   and run on, when the move cannot even begin;
  *   a blank disk, which becomes TFS4;
  *   anything else, which is somebody's and is left alone. */
-static int init(void)
+static int decide(void)
 {
     be = 0;
     if (!blk_present()) {
         printk("[ !! ] FS: there is no disk\n");
         return 0;
     }
+    if (left_alone) {
+        printk("[ -- ] FS: started to install - the disk is not mounted, "
+               "and nothing is written to it unless somebody installs\n");
+        return 0;
+    }
+    tfs4_format_progress = moving;
     if (tfs3to4_resume() > 0 || tfs4_mount())
         return use(&tfs4_backend);
 
@@ -222,6 +263,7 @@ static int init(void)
        formatted without asking; the person who wants a used one says
        so with 'format'. */
     if (disk_is_blank()) {
+        tfs4_format_progress = formatting;
         if (!tfs4_format(0, blk_sectors()) || !tfs4_mount())
             return 0;
         uint64_t total = 0;
@@ -238,6 +280,16 @@ static int init(void)
     return 0;
 }
 
+/* A format at boot - a move from TFS3, or a blank disk - is shown on
+   the loading screen as it goes; one asked for later (the installer,
+   'format') is not the loading screen's */
+static int init(void)
+{
+    int r = decide();
+    tfs4_format_progress = 0;
+    return r;
+}
+
 int fs_init(void)
 {
     in();
@@ -252,6 +304,12 @@ int fs_ready(void)
 int fs_disk(void)
 {
     return be ? be_disk : -1;
+}
+
+int fs_busy(void)
+{
+    void *holder = __atomic_load_n(&lock.owner, __ATOMIC_RELAXED);
+    return holder && !kmutex_mine(&lock);
 }
 
 /* The stretch 'partition' (0: the whole disk) covers, for a format.
@@ -300,6 +358,34 @@ static int swap_away(uint64_t base, uint64_t sectors)
     return 0;
 }
 
+/* The installer's format - a 64th of the partition written, a minute
+   and more on a big one - without the big kernel lock and with
+   interrupts on. Held, it stopped every other program for as long:
+   the compositor too, so the installer's window stood still at its
+   last frame and could not show how far the format was. tfs4_format
+   writes its disk by number, and the disk's own lock keeps its
+   commands apart from anybody else's. Not on USB, whose host
+   controller the other drivers drive under the big lock.
+
+   The file system's lock stays ours throughout, so whoever wants a
+   file meanwhile waits for the new file system rather than finding
+   none; taking the big lock back while holding it cannot wait
+   forever, because a holder of the big lock that wants this one
+   sleeps for it (kmutex_lock), and sleeping lets the big lock go. */
+static int format_away(uint32_t base, uint32_t sectors)
+{
+    if (blk_is_usb(blk_current()))
+        return tfs4_format(base, sectors);
+    irqflags_t flags = irq_save();
+    int depth = biglock_release_all();
+    __asm__ volatile("sti" ::: "memory");
+    int ok = tfs4_format(base, sectors);
+    __asm__ volatile("cli" ::: "memory");
+    biglock_restore(depth);
+    irq_restore(flags);
+    return ok;
+}
+
 int fs_format_now(int partition)
 {
     uint32_t base, sectors;
@@ -308,7 +394,7 @@ int fs_format_now(int partition)
         !swap_away(base, sectors))
         return out(0);
     leave();
-    if (!tfs4_format(base, sectors) || !tfs4_mount())
+    if (!format_away(base, sectors) || !tfs4_mount())
         return out(0);
     int ok = out(use(&tfs4_backend));
     swap_init();

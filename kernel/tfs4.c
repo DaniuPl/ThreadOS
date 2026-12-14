@@ -2971,12 +2971,22 @@ static int has_backup(uint32_t g)
     return 0;
 }
 
+/* Blocks of zeros a command, at most: a megabyte, which every driver
+   takes (AHCI's one PRD reaches 4 MiB, NVMe and USB cut it themselves) */
+#define FORMAT_ZERO_RUN 256
+
+void (*tfs4_format_progress)(uint32_t done, uint32_t total);
+
 int tfs4_format(uint32_t base, uint32_t sectors)
 {
     /* what the cache holds is of the file system this one replaces (its
        owner synced it first): none of it is to land on the new one */
     bc_drop();
     fs.mounted = 0;
+    /* By number: the installer's format runs without the big kernel
+       lock (kernel/fs.c), and the disk in use is moved for a moment by
+       whoever looks at another one under that lock */
+    const int disk = blk_current();
     const uint32_t bs = 4096, spb = 8, isize = 256, bpg = bs * 8;
     uint64_t total = sectors / spb;
     if (total > 0xFFFFFFFFull)
@@ -3014,7 +3024,7 @@ int tfs4_format(uint32_t base, uint32_t sectors)
         kfree(g);
         return 0;
     }
-#define PUT(b, data) blk_write(base + (b) * spb, spb, (data))
+#define PUT(b, data) blk_write_on(disk, base + (b) * spb, spb, (data))
     /* the first block before anything else: a format cut short must not
        leave whatever was here before (TFS3's superblock, a boot sector)
        in front of a half-written disk, to be taken for it at the next
@@ -3046,26 +3056,57 @@ int tfs4_format(uint32_t base, uint32_t sectors)
     uint32_t free_inodes = inodes - FIRST_INO;
     uint32_t t = now();
 
-    /* the inode tables zeroed, the bitmaps written */
-    memset(buf, 0, bs);
-    for (uint32_t i = 0; i < groups && !bad; i++)
-        for (uint32_t k = 0; k < itb && !bad; k++)
-            bad |= PUT(g[i].it + k, buf) < 0;
+    /* Each group's two bitmaps and its inode table zeroed, a run of
+       blocks to a command, in one pass over the disk. The tables are a
+       64th of the disk, and one block a command made a laptop's start
+       stand for most of an hour on its way from TFS3 - long enough to
+       be switched off, and the next start formats from the beginning.
+       The bitmaps lie right before the table and go in its first run:
+       written in a pass of their own after the tables, they were two
+       commands and a seek for every 128 MiB of the disk, minutes on a
+       laptop's disk while the line under the bar stood at 99%. The
+       run's buffer is page-aligned: a USB disk's transfer is cut at
+       every 64 KiB of memory (kernel/xhci.c), and a piece that is not
+       whole packets ends it. */
+    uint32_t zn = FORMAT_ZERO_RUN;
+    uint8_t *zraw = 0;
+    while (zn > 2 && !(zraw = kmalloc((zn + 1) * bs)))
+        zn /= 2;
+    if (!zraw) {
+        kfree(buf);
+        kfree(gdt);
+        kfree(g);
+        return 0;
+    }
+    uint8_t *run = (uint8_t *)(((uintptr_t)zraw + bs - 1) &
+                               ~(uintptr_t)(bs - 1));
+    uint32_t work = groups * (2 + itb), done = 0;
     for (uint32_t i = 0; i < groups && !bad; i++) {
         uint32_t start = i * bpg;
         uint32_t n = i == groups - 1 ? blocks - start : bpg;
-        memset(buf, 0, bs);
+        memset(run, 0, zn * bs);
         uint32_t used = g[i].first_free - start + (i == 0 ? 2 : 0);
         for (uint32_t b = 0; b < bs * 8; b++)
             if (b < used || b >= n)
-                buf[b / 8] |= (uint8_t)(1u << (b % 8));
-        bad |= PUT(g[i].bb, buf) < 0;
-        memset(buf, 0, bs);
+                run[b / 8] |= (uint8_t)(1u << (b % 8));
         for (uint32_t b = 0; b < bs * 8; b++)
             if ((i == 0 && b < FIRST_INO) || b >= ipg)
-                buf[b / 8] |= (uint8_t)(1u << (b % 8));
-        bad |= PUT(g[i].ib, buf) < 0;
+                run[bs + b / 8] |= (uint8_t)(1u << (b % 8));
+        /* from the block bitmap (g.bb; the inode bitmap and the table
+           follow it) to the table's end */
+        for (uint32_t k = 0; k < 2 + itb && !bad;) {
+            uint32_t m = 2 + itb - k < zn ? 2 + itb - k : zn;
+            bad |= blk_write_on(disk, base + (g[i].bb + k) * spb, m * spb,
+                                run) < 0;
+            if (!k)
+                memset(run, 0, 2 * bs);       /* the rest is all table */
+            k += m;
+            done += m;
+            if (tfs4_format_progress)
+                tfs4_format_progress(done, work);
+        }
     }
+    kfree(zraw);
 
     /* the root's directory block: ".", "..", lost+found */
     memset(buf, 0, bs);

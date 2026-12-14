@@ -197,6 +197,19 @@ void vga_screen_taken(int yes)
     screen_taken = yes;
 }
 
+/* The console back over whatever had the screen: all of it black, as
+   the picture may have been larger than the console's block, and the
+   console's text as it now stands */
+void vga_show(void)
+{
+    int was = screen_taken;
+    screen_taken = 0;
+    if (was && on_framebuffer) {
+        fbcon_blank();
+        redraw(&consoles[active]);
+    }
+}
+
 void vga_write_at(size_t x, size_t y, const char *s)
 {
     if (screen_taken)
