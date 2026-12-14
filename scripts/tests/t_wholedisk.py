@@ -80,6 +80,7 @@ def main():
     target = tempfile.mktemp(suffix=".img")
     slog = tempfile.mktemp(suffix=".log")
     slog2 = tempfile.mktemp(suffix=".log")
+    slog3 = tempfile.mktemp(suffix=".log")
     nvram = tempfile.mktemp(suffix=".fd")
 
     want_loader = blob(LOADER)
@@ -272,9 +273,40 @@ def main():
             check("and e2fsck -fn finds nothing to fix in the partition "
                   "(%s)" % problems[:3], clean)
             part.close()
+
+        # --- and once the firmware has forgotten that entry - its
+        # settings reset or updated, or the disk moved to another
+        # machine - it starts the disk by the name it falls back to,
+        # \EFI\BOOT\BOOTX64.EFI, which is our loader as well. What
+        # comes up must be the system that is there, with its account
+        # and its file, not the installer over it.
+        shutil.copy(OVMF_VARS, nvram)
+        q3 = Qemu(KERNEL, INITRD, disk=target, sata=True, serial=slog3,
+                  qemu="qemu-system-x86_64", uefi=(OVMF_CODE, nvram))
+        try:
+            out = q3.wait_serial("threadboot: ThreadOS", timeout=60)
+            check("with no boot entry the firmware falls back to our loader",
+                  "threadboot" in out)
+            out = q3.wait_serial("is starting", timeout=120)
+            check("which starts the installed system, not the installer",
+                  "The desktop is starting" in out
+                  and "The installer is starting" not in out)
+            check("with the TFS on our partition mounted",
+                  "+ TFS ready" in out)
+            check("and it reaches the desktop, through the account the "
+                  "Welcome made", q3.wait_desktop())
+            check("without a second Welcome",
+                  "[welcome]" not in q3.serial())
+            out = q3.command("cat /home/admin/kept.txt",
+                             ["on-our-partition", "there is no file"],
+                             timeout=20)
+            check("and the file kept on the first start is there",
+                  "on-our-partition" in out)
+        finally:
+            q3.close()
     finally:
         shutil.rmtree(esp, ignore_errors=True)
-        for f in (target, slog, slog2, nvram):
+        for f in (target, slog, slog2, slog3, nvram):
             if os.path.exists(f):
                 os.unlink(f)
 

@@ -205,6 +205,15 @@ def main():
             out = q2.wait_serial("The 64-bit system is ready", timeout=90)
             check("and the system on that disk comes up",
                   "Multiboot OK (Multiboot 2)" in out)
+            # The firmware's NVRAM is new here, so it knows no
+            # "ThreadOS" entry and starts the disk by the name it falls
+            # back to - our loader too. That is the installed system,
+            # not a stick: the installer has no business on it
+            out = q2.wait_serial("is starting", timeout=30)
+            check("started by the firmware's fallback name, it is the "
+                  "installed system and not the installer over it",
+                  "The desktop is starting" in out
+                  and "The installer is starting" not in out)
         finally:
             q2.close()
 

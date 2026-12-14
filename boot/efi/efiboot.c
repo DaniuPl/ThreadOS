@@ -275,20 +275,22 @@ static void read_packages(const CHAR16 *dir)
     d->Close(d);
 }
 
-/* The first of the places a file may be: 1 found and read, otherwise
-   the loader stops, saying which of the two things went wrong */
-static void read_one(const CHAR16 *const *names, int n, struct blob *out,
-                     const CHAR16 *missing, const CHAR16 *no_room)
+/* The first of the places a file may be: which one it was found and
+   read at, otherwise the loader stops, saying which of the two things
+   went wrong */
+static int read_one(const CHAR16 *const *names, int n, struct blob *out,
+                    const CHAR16 *missing, const CHAR16 *no_room)
 {
     int room = 1;
     for (int i = 0; i < n; i++) {
         int r = read_file(names[i], out);
         if (r > 0)
-            return;
+            return i;
         if (r < 0)
             room = 0;
     }
     fail(room ? missing : no_room, 0);
+    return -1;
 }
 
 /* --- what the screen is ---------------------------------------------- */
@@ -1013,10 +1015,24 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
         L"\\initrd64.img", L"\\EFI\\BOOT\\initrd64.img",
         L"\\EFI\\ThreadOS\\initrd64.img"
     };
-    read_one(kernels, 3, &kernel, L"I found no threados64.bin",
-             L"There is not enough memory for threados64.bin");
+    int kernel_at = read_one(kernels, 3, &kernel,
+                             L"I found no threados64.bin",
+                             L"There is not enough memory for threados64.bin");
     read_one(initrds, 3, &initrd, L"I found no initrd64.img",
              L"There is not enough memory for initrd64.img");
+    /* A disk whose only system is the one the installer put in
+       \EFI\ThreadOS is an installed system, whatever name the firmware
+       started this loader by. The installer writes it to the name a
+       firmware falls back to as well (\EFI\BOOT\BOOTX64.EFI) when that
+       name is free, and that is the one booted once the "ThreadOS"
+       entry is gone - dropped by a firmware reset or update, never kept
+       by some laptops, or not there on another machine the disk was
+       moved to. Judged by the
+       path alone, all of those started the installer over the system
+       they had. A stick carries its system beside the loader, at the
+       top of the volume, and stays the installer. */
+    if (kernel_at == 2)
+        installed_boot = 1;
 
     /* The application packages: a stick's in \apps, an installed
      * system's in \EFI\ThreadOS\apps (kernel/install.c). Weft, the web
@@ -1127,12 +1143,12 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     mbi_room = mbi_pages * 4096;
     mbi_at = 8;                           /* total_size and a reserved word */
 
-    /* Started from where the installer puts it, it is the installed
-       system and goes to its desktop. From anywhere else - the stick -
-       it is there to install, and the installer takes the screen at
-       once: a person who boots a stick has come to install, and a
-       choice between that, a Live desktop and a shell only stood in
-       the way. */
+    /* Started from where the installer puts it, or from a disk that
+       holds only what the installer put there, it is the installed
+       system and goes to its desktop. From a stick it is there to
+       install, and the installer takes the screen at once: a person
+       who boots a stick has come to install, and a choice between
+       that, a Live desktop and a shell only stood in the way. */
     tag_string(TAG_BOOTLOADER, "threadboot");
     tag_string(TAG_CMDLINE, have_line ? own_line :
                             installed_boot ? "desktop installed" :

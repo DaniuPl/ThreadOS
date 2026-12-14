@@ -14892,3 +14892,27 @@ works and is checked by `make test`.
       disk booted on its own begins with the Welcome. In the console a
       disk with no partition of ours is refused, and on one with it
       YES writes nothing. Against the previous kernel it fails.
+- [x] **An installed disk started by the firmware's fallback name is
+      the installed system** (boot/efi/efiboot.c,
+      scripts/tests/t_install.py, scripts/tests/t_wholedisk.py)
+      threadboot told the installed system from a stick by the path it
+      was started from: \EFI\ThreadOS\BOOTX64.EFI was the installed
+      system, anything else the installer. But the installer also
+      writes the loader to \EFI\BOOT\BOOTX64.EFI, the name a firmware
+      falls back to, and that is what starts once the "ThreadOS" boot
+      entry is gone: a firmware reset or update drops it, some laptops
+      never keep it, another machine the disk is moved to never had
+      it. Such a start put the installer over the system the disk
+      held, with its file system left unmounted. The loader now also
+      looks at where it found the kernel: a disk whose only kernel is
+      the installer's, in \EFI\ThreadOS, is the installed system,
+      whatever name started it. A stick keeps its kernel at the top of
+      the volume, beside the loader, and stays the installer, and its
+      cmdline.txt still decides when there is one. In t_install the
+      installed disk, booted on firmware with a fresh NVRAM, must
+      start its desktop and not the installer; t_wholedisk boots the
+      whole-disk install a third time with the boot entry forgotten
+      and needs its TFS mounted, the desktop reached through the
+      account the Welcome made, no second Welcome, and the file kept
+      on the first start read back. With the previous loader both
+      fail.
