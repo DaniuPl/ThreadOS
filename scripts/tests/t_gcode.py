@@ -510,7 +510,7 @@ def test_ide(q):
     click(q, 40, BAR_H - 2 + 4 + POP_ROW_H // 2)       # New Project...
     time.sleep(0.5)
     q.type_line("cpp-demo", enter=False)
-    click(q, 60, TPL_TOP + 3 * TPL_ROW_H + TPL_ROW_H // 2)
+    click(q, 60, TPL_TOP + 4 * TPL_ROW_H + TPL_ROW_H // 2)
     time.sleep(0.5)
     q.sendkey("ret")
     name = poll(lambda: ui_text(q, 42, 0, BAR_H, 200, face="bold"),

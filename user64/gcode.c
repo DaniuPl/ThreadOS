@@ -1396,6 +1396,16 @@ static const struct tpl templates[] = {
           "console.log(greet(\"ThreadOS\"));\n" },
         { "README.md",
           "# %s\n\nRun it with the green triangle, or Ctrl+R.\n" } } },
+    { "Python", "A Python program, run with 'python3 main.py'.",
+      "python3 main.py",
+      { { "main.py",
+          "# %s\n\n\ndef greet(name):\n    return f\"Hello, {name}!\"\n\n\n"
+          "def main():\n    print(greet(\"ThreadOS\"))\n\n\n"
+          "if __name__ == \"__main__\":\n    main()\n" },
+        { "README.md",
+          "# %s\n\nRun it with the green triangle, or Ctrl+R. Python "
+          "itself is a package: 'sudo pkg install python' in Terminal "
+          "puts it on the disk.\n" } } },
     { "C", "A C program: main.c and a header to grow from.", "",
       { { "src/main.c",
           "#include <stdio.h>\n#include \"greet.h\"\n\nint main(void)\n{\n"
@@ -1415,7 +1425,7 @@ static const struct tpl templates[] = {
           "    return \"Hello from \" + who;\n}\n" },
         { "README.md", "# %s\n\nA C++ project for ThreadOS.\n" } } },
 };
-#define TPL_N 4
+#define TPL_N 5
 
 static void left_reset(void);
 
@@ -1695,6 +1705,30 @@ static void trim_copy(char *d, const char *s, size_t cap)
         d[--n] = 0;
 }
 
+/* The project's file a Python traceback names. Python gives the whole
+   path, and one outside the project - the standard library's own
+   json/decoder.py - is not the project's decoder.py, so a path is taken
+   only when it is the project's and only for the file it is */
+static int py_file(const char *path, int n, char *rel_out)
+{
+    if (path[0] != '/')
+        return project_file(path, n, rel_out);
+    size_t pl = strlen(proj);
+    if ((size_t)n <= pl + 1 || strncmp(path, proj, pl) || path[pl] != '/')
+        return 0;
+    char want[200];
+    if (n - (int)pl - 1 >= (int)sizeof(want))
+        return 0;
+    memcpy(want, path + pl + 1, (size_t)n - pl - 1);
+    want[n - pl - 1] = 0;
+    for (int i = 0; i < ent_n; i++)
+        if (!ents[i].is_dir && !strcmp(ents[i].rel, want)) {
+            scopy(rel_out, ents[i].rel, 200);
+            return 1;
+        }
+    return 0;
+}
+
 /* After a run: every "file:line" in what it printed that names a project
    file. A compiler says "main.c:12:5: error: ..." - the words after the
    place are the message; a stack trace says "at f (main.js:3)" under the
@@ -1703,6 +1737,7 @@ static void find_problems(void)
 {
     prob_n = 0;
     const char *last_msg = "";
+    int py_from = -1;          /* a traceback's frames, waiting for its end */
     for (int i = 0; i < run.o.n && prob_n < PROB_MAX; i++) {
         const char *s = run.o.line[i];
         if (run.o.kind[i] == 2)
@@ -1710,6 +1745,36 @@ static void find_problems(void)
         const char *t = s;
         while (*t == ' ')
             t++;
+        /* Python: '  File "/path/main.py", line 9, in main' for each
+           call, outermost first, and the exception after the last of
+           them. Each frame in the project is a problem, the innermost
+           first - where it went wrong, then how it got there - with
+           the exception as its message */
+        const char *q = t > s && !strncmp(t, "File \"", 6) ? t + 6 : NULL;
+        const char *qe = q ? strchr(q, '"') : NULL;
+        if (qe && !strncmp(qe, "\", line ", 8)) {
+            char rel[200];
+            if (py_file(q, (int)(qe - q), rel)) {
+                if (py_from < 0)
+                    py_from = prob_n;
+                struct problem *pr = &probs[prob_n++];
+                scopy(pr->rel, rel, sizeof(pr->rel));
+                pr->line = atoi(qe + 8);
+                pr->msg[0] = 0;
+            }
+            continue;
+        }
+        if (py_from >= 0 && t == s && *s) {
+            for (int a = py_from, b = prob_n - 1; a < b; a++, b--) {
+                struct problem x = probs[a];
+                probs[a] = probs[b];
+                probs[b] = x;
+            }
+            for (int k = py_from; k < prob_n; k++)
+                scopy(probs[k].msg, s, sizeof(probs[k].msg));
+            py_from = -1;
+            continue;
+        }
         int is_trace = !strncmp(t, "at ", 3);
         int found = 0;
         for (const char *p = s; *p && !found; p++) {
@@ -1755,10 +1820,86 @@ static int probs_in(const char *rel, int line)
 static void open_bottom(int which);
 static void popup_open(int which);
 
+/* A run configuration may be steps joined by &&, the way a shell joins
+   them: build, then run what was built - each only if the one before
+   it ended well */
+#define STEP_MAX 4
+static char steps[STEP_MAX][160];
+static int step_n, step_i;
+
+/* The program a step runs: its first word, and the length of it */
+static int step_prog(const char *step, char *name, size_t cap)
+{
+    int n = (int)strcspn(step, " ");
+    if ((size_t)n >= cap)
+        return 0;
+    memcpy(name, step, (size_t)n);
+    name[n] = 0;
+    return n;
+}
+
+static int is_python(const char *prog)
+{
+    const char *b = base_name(prog);
+    return !strcmp(b, "python") || !strcmp(b, "python3") ||
+           !strncmp(b, "python3.", 8);
+}
+
+/* Python writes into a file a block at a time, and the Run window
+   reads a file: a program that printed and went on working would show
+   nothing until it ended. The JetBrains IDEs run Python unbuffered
+   (PyCharm puts PYTHONUNBUFFERED in its environment); a program here
+   starts with no environment to put that in, so -u goes on the
+   command line instead - what the window shows is the step as set */
+static const char *as_run(const char *step, char *buf, size_t cap)
+{
+    char prog[128];
+    int n = step_prog(step, prog, sizeof(prog));
+    if (!n || !is_python(prog))
+        return step;
+    const char *rest = step + n;
+    if (!strncmp(rest, " -u", 3) && (!rest[3] || rest[3] == ' '))
+        return step;
+    snprintf(buf, cap, "%s -u%s", prog, rest);
+    return buf;
+}
+
+/* Whether the kernel would find a program of that name, where it looks:
+   a bare name in the initrd, then in /usr/bin, then here; a path where
+   it points */
+static int prog_found(const char *prog)
+{
+    struct stat64k st;
+    char path[PATH_MAX_];
+    if (!strchr(prog, '/')) {
+        char none;
+        if (sys_initrd_read(prog, &none, 0) >= 0)
+            return 1;
+        join(path, sizeof(path), "/usr/bin", prog);
+        if (sys_stat(path, &st) == 0)
+            return 1;
+    }
+    return sys_stat(prog, &st) == 0;
+}
+
 static void run_finished(int code)
 {
-    char b[80];
+    char b[200];
     proc_read(&run);
+    /* A program the kernel could not find leaves only the code the
+       forked half gives up with, which says nothing to a person: say
+       what was missing - and for Python, where it comes from */
+    char prog[128];
+    if (code == 127 && step_prog(steps[step_i], prog, sizeof(prog)) &&
+        !prog_found(prog)) {
+        snprintf(b, sizeof(b), "There is no program '%s'", prog);
+        out_say(&run.o, b, 1);
+        if (is_python(prog)) {
+            out_say(&run.o, "Python comes as a package - in Terminal:", 1);
+            out_say(&run.o, "sudo pkg install python", 1);
+            say("Python is not installed");
+        }
+    }
     snprintf(b, sizeof(b), "Process finished with exit code %d", code);
     out_say(&run.o, b, 2);
     printf("[code] finished, exit code %d\n", code);
@@ -1774,13 +1915,6 @@ static void run_finished(int code)
         say(b);
     }
 }
-
-/* A run configuration may be steps joined by &&, the way a shell joins
-   them: build, then run what was built - each only if the one before
-   it ended well */
-#define STEP_MAX 4
-static char steps[STEP_MAX][160];
-static int step_n, step_i;
 
 static void split_steps(void)
 {
@@ -1811,7 +1945,8 @@ static int step_start(void)
     /* and on the serial port, where a test watches a build go by */
     printf("[code] step %d of %d: %s\n", step_i + 1, step_n, steps[step_i]);
     fflush(stdout);
-    if (proc_start(&run, steps[step_i]) < 0) {
+    char cmd[200];
+    if (proc_start(&run, as_run(steps[step_i], cmd, sizeof(cmd))) < 0) {
         out_say(&run.o, "Could not start it", 1);
         run.pid = -1;
         return -1;
@@ -2420,9 +2555,8 @@ static void draw_new(void)
         int y = TPL_TOP + i * TPL_ROW_H;
         if (i == tpl_pick)
             ud_round(win, 10, y, WEL_SIDE_W - 20, TPL_ROW_H, 6, P.tree_sel);
-        const char *icon = i == 1 ? "main.js" : i == 2 ? "main.c" :
-                           i == 3 ? "main.cpp" : "README.md";
-        file_icon(22, y + (TPL_ROW_H - 16) / 2, icon);
+        /* a template looks like the file it opens with */
+        file_icon(22, y + (TPL_ROW_H - 16) / 2, templates[i].files[0][0]);
         ud_text_l(win, 48, ud_baseline(y, TPL_ROW_H, UI_PX), templates[i].name,
                   P.ui, UD_SANS, UI_PX);
     }
@@ -2920,10 +3054,18 @@ static void draw_bottom(void)
             ud_disc(win, x0 + 12, y + 5, 12, P.err);
             ud_fill(win, x0 + 17, y + 7, 2, 5, 0xFFFFFF);
             ud_fill(win, x0 + 17, y + 13, 2, 2, 0xFFFFFF);
+            char at[220];
+            snprintf(at, sizeof(at), "%.200s:%d", probs[i].rel, probs[i].line);
+            /* the place stays in sight: a message too long for the row -
+               Python's name the module as well as the exception - is
+               cut short before it */
+            int room = cw - x0 - 32 - 10 - ud_width(at, UD_SANS, 11) - 12;
+            ud_clip(win, x0 + 32, y, room, TREE_ROW_H);
             int e = ud_text(win, x0 + 32, ud_baseline(y, TREE_ROW_H, UI_PX),
                             probs[i].msg, P.ui, UD_SANS, UI_PX);
-            char at[220];
-            snprintf(at, sizeof(at), "%s:%d", probs[i].rel, probs[i].line);
+            ud_clip(win, x0, cy, cw - x0, BOTTOM_H - HEAD_H);
+            if (e > x0 + 32 + room)
+                e = x0 + 32 + room;
             ud_text(win, e + 10, ud_baseline(y, TREE_ROW_H, UI_PX), at, P.dim,
                     UD_SANS, 11);
         }
@@ -3137,6 +3279,19 @@ static void type_char(struct doc *d, int c)
     after_edit(d);
 }
 
+static int ends_block(const char *s, int n)
+{
+    static const char *const word[] = { "return", "pass", "raise", "break",
+                                        "continue" };
+    for (int i = 0; i < 5; i++) {
+        int k = (int)strlen(word[i]);
+        if (n >= k && !strncmp(s, word[i], (size_t)k) &&
+            (n == k || !is_id(s[k])))
+            return 1;
+    }
+    return 0;
+}
+
 static void enter_key(struct doc *d)
 {
     remember(d, K_OTHER);
@@ -3153,6 +3308,12 @@ static void enter_key(struct doc *d)
     char next = d->cx < d->len[d->cy] ? d->ln[d->cy][d->cx] : 0;
     int more = prev == '{' || prev == '(' || prev == '[' ||
                (prev == ':' && d->lang == L_PY);
+    /* Python has no brace to close a block: a line that leaves it -
+       return, pass, raise, break, continue - is its last, and the next
+       one starts a step further out */
+    if (d->lang == L_PY && !more && ind >= TABW && ends_block(d->ln[d->cy] + ind,
+                                                             d->cx - ind))
+        ind -= TABW;
     char *pad = malloc((size_t)ind + TABW + 2);
     if (!pad)
         return;

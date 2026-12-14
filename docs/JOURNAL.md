@@ -15066,3 +15066,38 @@ works and is checked by `make test`.
       given zlib there too. A scan of the Makefile for prerequisites
       named before their variables are set finds no other; both
       targets were built in an empty build directory.
+- [x] **Python in Code** (user64/gcode.c, t_codepy)
+      Code already coloured Python and listed its functions; it now
+      makes, runs and points into Python projects. New Project has a
+      Python template (main.py with a main(), run with 'python3
+      main.py'); the template list takes each one's icon from the file
+      it opens with. Run starts Python with -u: Python writes into a
+      file a block at a time and the Run window reads a file, so a
+      program that printed and went on working showed nothing until it
+      ended - the JetBrains IDEs run it unbuffered too, through
+      PYTHONUNBUFFERED, but a ThreadOS program starts with no
+      environment to put that in. The window shows the step as it was
+      set. A run whose program is nowhere the kernel looks (the initrd,
+      /usr/bin, the folder) ended with a bare exit code 127; Code now
+      says there is no such program, and for Python that it comes from
+      'sudo pkg install python'. Problems reads Python's tracebacks:
+      each 'File "...", line N' frame in the project is a problem, the
+      innermost first, with the exception that ends the traceback as
+      its message. A frame is taken only by its whole path inside the
+      project: the base-name match that serves "at f (main.js:3)" would
+      take the standard library's json/decoder.py for a project's
+      decoder.py. Python's messages name the module as well as the
+      exception and filled the row, pushing the file and line out of
+      the window; the message is now cut short before them. Enter after
+      return, pass, raise, break or continue brings the next line a
+      step out, as Python's blocks end with no brace to close them.
+      t_codepy starts Code on a system without Python: the template, its
+      colours, Run saying what is missing; then 'sudo pkg install
+      python' from a catalogue served on this machine, Run printing
+      main.py's line, the indent after ':' and after return, a JSON
+      error raised inside the standard library from the project's own
+      decoder.py - Problems: 2, decoder.py:4 then main.py:15, a click
+      going there - and a line printed before a long sleep showing
+      while the program runs, then Stop. t_pkg runs only when it is the
+      program started, so t_codepy can take its key and catalogue
+      helpers; t_gcode picks the C++ template one row lower.
