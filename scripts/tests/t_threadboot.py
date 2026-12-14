@@ -23,6 +23,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
 from ptest import check, summary
+from t_ginstal import BG, installer_up
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -187,15 +188,25 @@ def main():
             w, h, at = q.screen_raw()
             check(f"the screen resolution matches the loader's ({w}x{h})",
                   w == loader_w and h == loader_h)
-            corner = (w - 4, h - 4)
-            deadline = time.time() + 30
-            while time.time() < deadline:
+            # The installer is a bare window on the whole screen (the
+            # Weave design, t_ginstal): its ground along both edges and
+            # in the far corner, which a screen set up for another size
+            # would leave black or the kiosk's aurora
+            corner = (w - 1, h - 1)
+            name, _, ground, _, n = installer_up(q, 60)
+            # (installer_up leaves the pointer in that corner, where the
+            # installer draws nothing; it goes to the opposite one)
+            q.mouse_goto(4, 4)
+            end = time.time() + 10
+            _, _, at = q.screen_raw()
+            while time.time() < end and at(*corner) != BG:
+                time.sleep(0.5)
                 _, _, at = q.screen_raw()
-                if at(*corner) == aurora_px(*corner, w=w, h=h):
-                    break
-                time.sleep(1)
-            check("and the installer's screen fills it, to the corner",
-                  at(*corner) == aurora_px(*corner, w=w, h=h))
+            check("and the installer's screen fills it, to the corner "
+                  "('%s', its ground %d/%d along the edges, %s in the "
+                  "corner)" % (name, ground, n, at(*corner)),
+                  name == "ThreadOS" and n and ground == n and
+                  at(*corner) == BG)
         finally:
             q.close()
 

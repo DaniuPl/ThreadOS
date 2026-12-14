@@ -14701,3 +14701,14 @@ works and is checked by `make test`.
       expects the PHY context on band 5, channel 36. The driver before
       fails it with the laptop's own words. With the channel fix alone,
       it breaks the new CCK rules.
+- [x] **The installer's screen, read as Weave draws it**
+      (scripts/tests/t_threadboot.py)
+      t_threadboot booted threadboot at a screen size of its own and
+      looked for the kiosk's aurora in the screen's far corner, to see
+      that the installer filled it. Since the installer became a bare
+      Weave window on the whole screen, that corner is the installer's
+      ground, and the check failed on a screen that was right. It now
+      waits for the installer as t_ginstal does (installer_up), moves
+      the pointer out of the far corner, and expects the installer's
+      ground along both edges and in that corner. A screen set up for
+      another size leaves it black.
