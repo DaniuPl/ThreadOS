@@ -235,6 +235,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/gmend.elf \
                $(BUILD)/user64/schedule.elf \
                $(BUILD)/user64/gmarket.elf \
+               $(BUILD)/user64/pkg.elf \
                $(BUILD)/user64/gskein.elf \
                $(BUILD)/user64/gtasks.elf \
                $(BUILD)/user64/udtest.elf \
@@ -380,6 +381,10 @@ $(MUSL_TREE)/config.mak: Makefile third_party/musl/VERSION \
 # libc.a (MUSL_HEADERS: their checksums, written only when one changed):
 # a fix in the overlay's C files changes libc.a alone, and costs the
 # programs their link, not the libraries under them their build.
+#
+# crt1.o is in every program as libc.a is, and nothing names it: when
+# it alone changed (the environment a program starts with), libc.a is
+# made newer, so that the programs are linked again with it.
 MUSL_STAMP   := $(MUSL_TREE)/installed.stamp
 MUSL_HEADERS := $(MUSL_ROOT)/headers.sum
 
@@ -388,6 +393,8 @@ $(MUSL_STAMP): $(MUSL_TREE)/config.mak $(MUSL_OVERLAY)
 	$(MAKE) -s -C $(MUSL_TREE) lib/libc.a lib/crt1.o lib/crti.o lib/crtn.o
 	$(MAKE) -s -C $(MUSL_TREE) install-libs install-headers \
 	    DESTDIR=$(abspath $(MUSL_ROOT)) INSTALL="install -C"
+	cmp -s $(MUSL_ROOT)/lib/crt1.o $(MUSL_TREE)/crt1.last || \
+	    { touch $(LIBC64) && cp $(MUSL_ROOT)/lib/crt1.o $(MUSL_TREE)/crt1.last; }
 	touch $@
 
 $(LIBC64): $(MUSL_STAMP)
@@ -499,6 +506,17 @@ $(BUILD)/user64/gmarket.elf: user64/gmarket.c user/umarket.h user/usched.h \
 	$(CC) $(LIBC64_CFLAGS) -Iuser -D_GNU_SOURCE -DTHREADOS_LIBC \
 	    -Wall -Wextra -c $< -o $(BUILD)/libc64/gmarket.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/gmarket.o) -o $@
+
+# pkg: packages of files - an interpreter and its library - put into
+# /usr (user/upkg.h); musl for its files, zlib to unpack them
+$(BUILD)/user64/pkg.elf: user64/pkg.c user/upkg.h user/uhttp.h user/utls.h \
+                         user/ucert.h user/usignkey.h user/uecdsa.h \
+                         user/usha256.h user/uapi.h user64/usys64.h \
+                         user64/compat64.h $(ZLIB_A) $(LIBC64) libc/libc64.ld \
+                         | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Iuser -I$(ZLIB_TREE) -D_GNU_SOURCE \
+	    -DTHREADOS_LIBC -Wall -Wextra -c $< -o $(BUILD)/libc64/pkg.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/pkg.o $(ZLIB_A)) -o $@
 
 # schedule: the programs the desktop starts at a time (user/usched.h)
 $(BUILD)/user64/schedule.elf: user64/schedule.c user/usched.h user/uapi.h \
@@ -2489,6 +2507,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    schedule=$(BUILD)/user64/schedule.elf \
 	    gskein=$(BUILD)/user64/gskein.elf \
 	    gmarket=$(BUILD)/user64/gmarket.elf \
+	    pkg=$(BUILD)/user64/pkg.elf \
 	    gtasks=$(BUILD)/user64/gtasks.elf \
 	    udtest=$(BUILD)/user64/udtest.elf \
 	    gcalc=$(BUILD)/user64/gcalc.elf gcal=$(BUILD)/user64/gcal.elf \
@@ -2902,6 +2921,8 @@ $(MUSLARM_STAMP): $(MUSLARM_TREE)/config.mak $(MUSL_OVERLAY)
 	$(MAKE) -s -C $(MUSLARM_TREE) lib/libc.a lib/crt1.o lib/crti.o lib/crtn.o
 	$(MAKE) -s -C $(MUSLARM_TREE) install-libs install-headers \
 	    DESTDIR=$(abspath $(MUSLARM_ROOT)) INSTALL="install -C"
+	cmp -s $(MUSLARM_ROOT)/lib/crt1.o $(MUSLARM_TREE)/crt1.last || \
+	    { touch $(LIBCARM) && cp $(MUSLARM_ROOT)/lib/crt1.o $(MUSLARM_TREE)/crt1.last; }
 	touch $@
 
 $(LIBCARM): $(MUSLARM_STAMP)

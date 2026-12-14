@@ -39,6 +39,7 @@ we then save the input to a file, so that it can be repeated.
 Usage: python3 scripts/fuzz_parsers.py [number_of_cases]
 """
 
+import hashlib
 import math
 import os
 import random
@@ -2479,7 +2480,8 @@ def seeds(workdir):
     out = {"x509": [], "ecdsa": [], "html": [], "http": [],
            "inflate": [], "jpeg": [], "cookie": [], "gif": [], "png": [],
            "svg": [], "webp": [],
-           "brotli": [], "woff": [], "exif": [], "sched": [], "market": []}
+           "brotli": [], "woff": [], "exif": [], "sched": [], "market": [],
+           "pkgcat": [], "pkgtar": []}
 
     for tag, keyargs in [("rsa", ["-newkey", "rsa:2048"]),
                          ("p256", ["-newkey", "ec", "-pkeyopt",
@@ -2589,6 +2591,10 @@ def seeds(workdir):
     # Market's catalogues: made as market_reads makes them
     rng = random.Random(7)
     out["market"] += [market_text(rng) for _ in range(6)]
+    # pkg's catalogues and archives, made as pkgcat_reads and
+    # pkgtar_reads make them
+    out["pkgcat"] += [pkgcat_text(rng) for _ in range(6)]
+    out["pkgtar"] += [pkgtar_case(rng)[0] for _ in range(6)]
     return out
 
 
@@ -2979,6 +2985,363 @@ def market_reads(binary, rng):
 MARKET_ROUNDS = 300
 
 
+# --- pkg's catalogue (user/upkg.h), read here as the format says
+
+PK_SIZES = {"label": 24, "arch": 16, "summary": 128, "about": 512,
+            "licence": 48, "source": 160, "file": 64}
+
+
+def pk_number(v):
+    return int(v) if 1 <= len(v) <= 19 and all(48 <= c <= 57 for c in v) \
+        else None
+
+
+def pk_id_ok(v):
+    return 1 <= len(v) <= 31 and all(
+        c in b"abcdefghijklmnopqrstuvwxyz0123456789" or
+        (i and c in b"-+.") for i, c in enumerate(v))
+
+
+def pk_file_ok(v):
+    ok = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+"
+    return 6 <= len(v) <= 63 and v[:1] != b"." and \
+        all(c in ok for c in v) and v.endswith(b".tpkg")
+
+
+def py_pkgcat(t):
+    """What the catalogue says, as user/upkg.h is to read it, in the lines
+    tests/fuzz/harness.c's pkgcatdump prints - or None"""
+    head = b"ThreadOS packages 1\n"
+    if len(t) > 64 * 1024 or not t.startswith(head):
+        return None
+    pkgs, signed, sig, cur = [], 0, None, None
+
+    def whole(p):
+        return p["id"] and p["version"] and p["arch"] and p["has_file"]
+
+    at = len(head)
+    while at < len(t):
+        start = at
+        end = t.find(b"\n", at)
+        end = len(t) if end < 0 else end
+        at = end + 1 if end < len(t) else end
+        e = end - 1 if end > start and t[end - 1] == 13 else end
+        line = t[start:e]
+        sp = line.find(b" ")
+        k, v = (line, b"") if sp < 0 else (line[:sp], line[sp + 1:])
+        if k == b"signature":
+            if any(c not in b"\n\r " for c in t[at:]):
+                return None
+            sig = mk_hex(v, 64)
+            if sig is None:
+                return None
+            signed = start
+            break
+        if k == b"package":
+            if cur is not None and not whole(cur):
+                pkgs.pop()
+            cur = None
+            if not pk_id_ok(v) or len(pkgs) >= 64 or \
+                    any(p["id"] == v for p in pkgs):
+                continue
+            cur = {"id": v, "version": 0, "size": 0, "depends": [],
+                   "has_file": False, "file": b"", "fsize": 0,
+                   "sha": bytes(32)}
+            for f in PK_SIZES:
+                cur.setdefault(f, b"")
+            pkgs.append(cur)
+            continue
+        if cur is None:
+            continue
+        key = k.decode("latin-1")
+        if key in PK_SIZES and key != "file":
+            cur[key] = mk_cut(v, PK_SIZES[key])
+        elif key == "version":
+            n = pk_number(v)
+            cur["version"] = n if n is not None and n <= 0xFFFFFFFF else 0
+        elif key == "size":
+            cur["size"] = pk_number(v) or 0
+        elif key == "depends":
+            cur["depends"] = [w for w in v.split(b" ") if pk_id_ok(w)][:8]
+        elif key == "file":
+            cur["has_file"] = False
+            parts = v.split(b" ", 2)
+            if len(parts) < 3 or not pk_file_ok(parts[0]):
+                continue
+            size = pk_number(parts[1])
+            sha = mk_hex(parts[2], 32)
+            if not size or size > 0xFFFFFFFF or sha is None:
+                continue
+            cur.update(file=parts[0], fsize=size, sha=sha, has_file=True)
+    if cur is not None and not whole(cur):
+        pkgs.pop()
+    out = [b"signed %d %d" % (signed, sig is not None)]
+    if sig is not None:
+        out.append(b"sig " + sig.hex().encode())
+    for p in pkgs:
+        out += [b"package " + p["id"], b"version %d" % p["version"],
+                b"label " + p["label"], b"arch " + p["arch"],
+                b"summary " + p["summary"], b"about " + p["about"],
+                b"licence " + p["licence"], b"source " + p["source"],
+                b"size %d" % p["size"],
+                b"depends" + b"".join(b" " + d for d in p["depends"]),
+                b"file %s %d %s" % (p["file"], p["fsize"],
+                                    p["sha"].hex().encode())]
+    return b"\n".join(out) + b"\n"
+
+
+def pkgcat_text(rng):
+    """A catalogue as a server might send one: mostly what mkpkg.py
+    writes, with what the format has to stand - values too long for
+    their fields, names that are not names, packages not whole or twice,
+    numbers past what they may be, a file line not as it should be,
+    more dependencies than are kept, Windows' line ends, and a signature
+    that is there, damaged, missing or followed by more"""
+    words = ["python", "zlib", "\u017c\u00f3\u0142w", "lib", "x" * 40,
+             "\u0105" * 30, "a\tb", "spool", "3.15"]
+
+    def text(n):
+        return " ".join(rng.choice(words) for _ in range(n))
+
+    lines = ["ThreadOS packages 1"]
+    for i in range(rng.randrange(0, 14)):
+        pid = rng.choice(["pkg%d" % i] * 6 + ["pkg0", "Py", "a/b", "x" * 32,
+                                              "", "-x", "lib%d+.x" % i])
+        lines += ["", "package " + pid]
+        sha = "%064x" % rng.getrandbits(256)
+        fields = [("version", rng.choice([str(i + 1)] * 6 + [
+                      "0", "1x", "4294967296", "4294967295", "1" * 20, ""])),
+                  ("label", rng.choice(["3.15.3", text(6)])),
+                  ("arch", rng.choice(["x86_64", "aarch64", "all",
+                                       "x" * 20, ""])),
+                  ("summary", text(rng.randrange(1, 30))),
+                  ("about", text(rng.randrange(1, 150))),
+                  ("licence", rng.choice(["PSF-2.0", text(12)])),
+                  ("source", "https://example.org/" +
+                   "s" * rng.randrange(200)),
+                  ("size", rng.choice(["44040192", "0", "9" * 19, "9" * 20,
+                                       "12a"])),
+                  ("depends", " ".join(rng.choice(
+                      ["zlib", "pkg0", "Bad", "a/b", "x" * 32, "", "ok+1"])
+                      for _ in range(rng.randrange(0, 20)))),
+                  ("file", rng.choice([
+                      "pkg%d-1-x86_64.tpkg %d %s" % (
+                          i, rng.randrange(1, 1 << 30), sha)] * 6 + [
+                      "pkg%d.tpkg 0 %s" % (i, sha), "../x.tpkg 5 %s" % sha,
+                      "p.tapp 5 %s" % sha, "pkg%d.tpkg 5 %s" % (i, sha[:-2]),
+                      "pkg%d.tpkg 4294967296 %s" % (i, sha),
+                      "pkg%d.tpkg 5" % i, "pkg%d.tpkg  5 %s" % (i, sha),
+                      "pkg%d.tpkg 7 %s" % (i, sha.upper())])),
+                  ("colour", "unknown field")]
+        rng.shuffle(fields)
+        if rng.random() < 0.15:
+            fields = fields[:rng.randrange(len(fields))]
+        lines += ["%s %s" % kv for kv in fields]
+    body = "\n".join(lines) + "\n\n"
+    if rng.random() < 0.3:
+        body = lines[0] + "\n" + body[len(lines[0]) + 1:].replace("\n",
+                                                                   "\r\n")
+    sig = "%0128x" % rng.getrandbits(512)
+    tail = rng.choice(["signature %s\n" % sig, "signature %s\n\n \n" % sig,
+                       "signature %s\nmore\n" % sig,
+                       "signature %s\n" % sig[:-1], ""])
+    return (body + tail).encode()
+
+
+def pkgcat_reads(binary, rng):
+    """Catalogues read by user/upkg.h against the reading above, and the
+    one mkpkg.py writes against what it was given: returns the ones that
+    came out different"""
+    wrong = []
+    path = os.path.join(os.path.dirname(binary), "packages.txt")
+
+    def compare(t, want, what):
+        with open(path, "wb") as f:
+            f.write(t)
+        run = subprocess.run([binary, "pkgcatdump", path],
+                             capture_output=True, timeout=30)
+        if run.stdout != want:
+            got, exp = run.stdout.split(b"\n"), want.split(b"\n")
+            at = next((i for i, (g, w) in enumerate(zip(got, exp)) if g != w),
+                      min(len(got), len(exp)))
+            wrong.append("%s, line %d: got %r, want %r"
+                         % (what, at, got[at] if at < len(got) else None,
+                            exp[at] if at < len(exp) else None))
+
+    for round_ in range(MARKET_ROUNDS):
+        t = pkgcat_text(rng)
+        want = py_pkgcat(t)
+        compare(t, b"not a catalogue\n" if want is None else want,
+                "round %d" % round_)
+
+    # mkpkg.py's own catalogue, its signature replaced by one of known
+    # bytes: every field must come back as it was given
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import mkpkg
+    p = {"id": "python", "version": 3, "label": "3.15.3", "arch": "x86_64",
+         "summary": "The Python programming language",
+         "about": "CPython: the interpreter and its standard library",
+         "licence": "PSF-2.0", "source": "https://www.python.org/",
+         "depends": ["zlib", "openssl"]}
+    data = bytes(range(256)) * 3
+    body = mkpkg.catalogue([(p, "python-3.15.3-3-x86_64.tpkg", data, 4096)])
+    sig = bytes(range(64))
+    want = (b"signed %d 1\nsig %s\npackage python\nversion 3\n"
+            b"label 3.15.3\narch x86_64\n"
+            b"summary The Python programming language\n"
+            b"about CPython: the interpreter and its standard library\n"
+            b"licence PSF-2.0\nsource https://www.python.org/\nsize 4096\n"
+            b"depends zlib openssl\nfile python-3.15.3-3-x86_64.tpkg 768 %s\n"
+            % (len(body), sig.hex().encode(),
+               hashlib.sha256(data).hexdigest().encode()))
+    compare(body + b"signature " + sig.hex().encode() + b"\n", want,
+            "mkpkg.py's catalogue")
+    return wrong
+
+
+# --- pkg's archives (user/upkg.h) against Python's tarfile
+
+def pk_part_ok(s):
+    return s not in ("", ".", "..") and \
+        not any(ord(c) < 0x20 or c in "\x7f/\\" for c in s)
+
+
+def pk_path_ok(p):
+    b = p.encode("utf-8", "surrogateescape")
+    return len(b) <= 255 and (p == "usr" or p.startswith("usr/")) and \
+        all(pk_part_ok(c) for c in p.split("/"))
+
+
+def fnv(data):
+    h = 0xcbf29ce484222325
+    for c in data:
+        h = ((h ^ c) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def pkgtar_case(rng):
+    """An archive as mkpkg.py or another tar might write one, and what pkg
+    is to make of it, read by Python's tarfile: (bytes, the lines
+    tests/fuzz/harness.c's pkgtardump is to print).
+
+    The entries are mostly what a package holds; among them, what pkg
+    must refuse - a path outside usr/ or with a way up, a link that
+    points elsewhere, a hard link, a device, a GNU long name or a pax
+    record - and the archive may be cut short or a header's checksum
+    broken"""
+    import io
+    import tarfile
+    names = ["usr", "usr/bin", "usr/bin/python3.15", "usr/lib/python3.15/os.py",
+             "./usr/lib/x.py", "usr/share/doc/" + "d" * 90 + "/" + "f" * 60,
+             "usr/" + "/".join(["p" * 30] * 7), "usr/\u017c\u00f3\u0142w.txt",
+             "usr/bin/.hidden", "usr/lib/" + "n" * 99,
+             "etc/passwd", "/usr/bin/x", "usr/../etc/shadow", "usr/a/./b",
+             "usr//b", "usr/a\\b", "usr/a\x1bb", "usrx/a"]
+    links = ["python3.15", "\u017c", "../x", "a/b", ".", "..", "/etc"]
+    kinds = [tarfile.REGTYPE] * 5 + [tarfile.DIRTYPE] * 2 + \
+        [tarfile.SYMTYPE] * 2 + [tarfile.LNKTYPE, tarfile.FIFOTYPE,
+                                 tarfile.CHRTYPE, tarfile.CONTTYPE]
+    fmt = rng.choice([tarfile.USTAR_FORMAT] * 6 + [tarfile.GNU_FORMAT,
+                                                   tarfile.PAX_FORMAT])
+    # half of them as a package should be, so that the reading of whole
+    # archives is held against tarfile as often as the refusals are
+    if rng.random() < 0.5:
+        names, links, kinds = names[:10], links[:2], kinds[:9]
+        fmt = tarfile.USTAR_FORMAT
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=fmt) as t:
+        for i in range(rng.randrange(1, 12)):
+            name = rng.choice(names)
+            kind = rng.choice(kinds)
+            ti = tarfile.TarInfo(name)
+            ti.type = kind
+            ti.mode = rng.choice([0o644, 0o755, 0o4755, 0o777, 0o600])
+            ti.mtime = rng.choice([0, 1700000000])
+            data = None
+            if kind in (tarfile.REGTYPE, tarfile.CONTTYPE):
+                data = bytes(rng.randrange(256)
+                             for _ in range(rng.choice([0, 1, 511, 512, 513,
+                                                        rng.randrange(3000)])))
+                ti.size = len(data)
+            elif kind in (tarfile.SYMTYPE, tarfile.LNKTYPE):
+                ti.linkname = rng.choice(links)
+            try:
+                t.addfile(ti, io.BytesIO(data) if data is not None else None)
+            except ValueError:
+                pass            # a name ustar cannot hold: left out
+    raw = buf.getvalue()
+
+    # what pkg is to make of the archive, from tarfile's reading of it
+    members = list(tarfile.open(fileobj=io.BytesIO(raw), mode="r:"))
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as t:
+        datas = [t.extractfile(m).read() if m.isreg() else b""
+                 for m in t.getmembers()]
+    damage = rng.choice(["none"] * 5 + ["cut", "checksum", "noend"])
+    if damage == "checksum" and members:
+        k = rng.randrange(len(members))
+        off = members[k].offset + 148
+        raw = raw[:off] + (b"1" if raw[off:off + 1] != b"1" else b"2") + \
+            raw[off + 1:]
+        members = members[:k + 1]
+    ends = [m.offset_data + (-(-m.size // 512) * 512 if m.isreg() else 0)
+            for m in members]
+    if damage == "noend" and members:
+        raw = raw[:ends[-1]]
+    cut = rng.randrange(len(raw) + 1) if damage == "cut" else len(raw)
+    raw = raw[:cut]
+
+    lines = []
+    for i, m in enumerate(members):
+        if cut == m.offset:
+            return raw, b"\n".join(lines + [b"end"]) + b"\n"
+        if damage == "checksum" and i == len(members) - 1:
+            break
+        if raw[m.offset + 156:m.offset + 157] not in (b"0", b"\0", b"5",
+                                                        b"2"):
+            break       # a hard link, a device, a long name, a pax record
+        path = m.name
+        while path.startswith("./"):
+            path = path[2:]
+        if not pk_path_ok(path):
+            break
+        if m.issym() and not pk_part_ok(m.linkname):
+            break
+        if cut < ends[i]:
+            break
+        kind = "file" if m.isreg() else "dir" if m.isdir() else "link"
+        line = "%s %03o %d %d %016x %s" % (kind, m.mode & 0o777, m.size if
+                                           m.isreg() else 0, m.mtime,
+                                           fnv(datas[i]), path)
+        if m.issym():
+            line += " -> " + m.linkname
+        lines.append(line.encode("utf-8", "surrogateescape"))
+    else:
+        rest = raw[ends[-1] if members else 0:]
+        if not rest or (len(rest) >= 512 and not any(rest[:512])):
+            return raw, b"\n".join(lines + [b"end"]) + b"\n"
+    return raw, b"\n".join(lines + [b"refused"]) + b"\n"
+
+
+def pkgtar_reads(binary, rng):
+    """Archives read by user/upkg.h against Python's tarfile: returns the
+    ones that came out different"""
+    wrong = []
+    path = os.path.join(os.path.dirname(binary), "pkg.tar")
+    for round_ in range(MARKET_ROUNDS):
+        raw, want = pkgtar_case(rng)
+        with open(path, "wb") as f:
+            f.write(raw)
+        run = subprocess.run([binary, "pkgtardump", path],
+                             capture_output=True, timeout=30)
+        if run.stdout != want:
+            keep = os.path.join(ROOT, "fuzz-pkgtar-%03d.tar" % round_)
+            with open(keep, "wb") as f:
+                f.write(raw)
+            wrong.append("round %d (%s): got %r, want %r"
+                         % (round_, keep, run.stdout[-300:], want[-300:]))
+    return wrong
+
+
 def gif_samples():
     """GIFs written by Pillow, with what Pillow reads back from each:
     plain and interlaced, a palette of 256 and of 4, one with a
@@ -3261,6 +3624,16 @@ def main():
               % len(bad))
         for b in bad:
             failures.append(("marketdump", b, "the readings differ"))
+        bad = pkgcat_reads(binary, rng)
+        print("  pkg's catalogues against a reading in Python: %d wrong"
+              % len(bad))
+        for b in bad:
+            failures.append(("pkgcatdump", b, "the readings differ"))
+        bad = pkgtar_reads(binary, rng)
+        print("  pkg's archives against Python's tarfile: %d wrong"
+              % len(bad))
+        for b in bad:
+            failures.append(("pkgtardump", b, "the readings differ"))
         bad, corpus["gatt"] = gatt_finds(gbinary, rng)
         print("  GATT: HID reports found against the server's database: "
               "%d wrong" % len(bad))

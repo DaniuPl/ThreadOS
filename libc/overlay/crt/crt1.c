@@ -12,11 +12,15 @@
  * storage, so that is the one made here, from what the linker script
  * (libc/libc64.ld) says about .tdata and .tbss.
  *
- * The environment has one entry, TERM=dumb: ThreadOS's consoles - the
+ * The environment has two entries. TERM=dumb: ThreadOS's consoles - the
  * kernel's and Terminal - show text and nothing else, so a program that
  * would colour its output or move the cursor with escape sequences
  * (Python's tracebacks and its line editor) is told not to, and does
- * not litter the screen with them.
+ * not litter the screen with them. PATH=/usr/bin:/bin: where the kernel
+ * looks for a bare name past the initrd (kernel/prog.c) is where pkg
+ * installs programs, and a program that looks for itself by its name
+ * - CPython, started as "python3", finds its library and sets
+ * sys.executable so - has to be told so.
  */
 
 #include <features.h>
@@ -55,8 +59,8 @@ void _start_c(long argc, char **argv)
 		argc = ARGS_MAX;
 	/* argv, its NULL, the environment and its NULL, then the auxiliary
 	   vector */
-	static char term[] = "TERM=dumb";
-	char *block[argc + 1 + 2 + 12];
+	static char term[] = "TERM=dumb", path[] = "PATH=/usr/bin:/bin";
+	char *block[argc + 1 + 3 + 12];
 	Elf64_Phdr tls = {
 		.p_type = PT_TLS,
 		.p_vaddr = (unsigned long)__tls_image,
@@ -71,6 +75,7 @@ void _start_c(long argc, char **argv)
 		block[n++] = argv[i];
 	block[n++] = 0;                  /* the end of argv */
 	block[n++] = term;
+	block[n++] = path;
 	block[n++] = 0;                  /* the end of the environment */
 
 	/* AT_RANDOM is what musl seeds the stack protector's canary from.

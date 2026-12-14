@@ -20,6 +20,7 @@
 #include "include/fs.h"
 #include "include/heap.h"
 #include "include/printk.h"
+#include "include/string.h"
 #include "../kernel64/elf64.h"
 
 /* The ceiling for a program from disk read into the kernel's heap
@@ -45,14 +46,15 @@ const char *prog_last_part(const char *path)
 
 /* Where a program is looked for.
  *
- * A bare name is a program of the initrd, or else a file where the
- * task stands. A path is what a C library hands exec - /usr/bin/ld.lld
- * from a compiler that found its linker beside itself, or each
- * directory of PATH in turn from execvp - and it is the file it names
- * first; then the initrd's program of its last part, which is how
- * execvp's "sh" still finds the initrd's; and last that part where the
- * task stands, which is where it was looked for while only the last
- * part ever reached the kernel. */
+ * A bare name is a program of the initrd, then of /usr/bin - where pkg
+ * puts what it installs, so that python3 is a command as on any other
+ * system - and last a file where the task stands. A path is what a C
+ * library hands exec - /usr/bin/ld.lld from a compiler that found its
+ * linker beside itself, or each directory of PATH in turn from execvp -
+ * and it is the file it names first; then the initrd's program of its
+ * last part, which is how execvp's "sh" still finds the initrd's; and
+ * last that part where the task stands, which is where it was looked
+ * for while only the last part ever reached the kernel. */
 static const void *in_initrd(const char *name, uint32_t *size)
 {
     return initrd_find(prog_last_part(name), size);
@@ -67,6 +69,19 @@ static int on_disk(const char *name)
     return fs_open(task_cwd(), name, 0);
 }
 
+/* /usr/bin/NAME: what PATH would find, with nothing to set */
+static int in_usr_bin(const char *name)
+{
+    static const char dir[] = "/usr/bin/";
+    char path[sizeof(dir) + FS_NAME_LEN];
+    size_t n = strlen(name);
+    if (n >= sizeof(path) - (sizeof(dir) - 1))
+        return -1;
+    memcpy(path, dir, sizeof(dir) - 1);
+    memcpy(path + sizeof(dir) - 1, name, n + 1);
+    return on_disk(path);
+}
+
 /* The program's file on the disk; or -1, with *image set when it is
    the initrd's */
 static int find_file(const char *name, const void **image, uint32_t *size)
@@ -74,7 +89,10 @@ static int find_file(const char *name, const void **image, uint32_t *size)
     *image = (const void *)0;
     if (prog_last_part(name) == name) {
         *image = in_initrd(name, size);
-        return *image ? -1 : on_disk(name);
+        if (*image)
+            return -1;
+        int f = in_usr_bin(name);
+        return f >= 0 ? f : on_disk(name);
     }
     int f = on_disk(name);
     if (f >= 0)

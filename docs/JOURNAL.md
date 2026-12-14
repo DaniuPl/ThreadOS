@@ -14981,3 +14981,51 @@ works and is checked by `make test`.
       pipes fail, the traceback is in colour, the start warns. The
       licence of CPython (LICENSE, and Doc/license.rst with the notices
       of what it carries inside) is in LICENSES.txt.
+- [x] **pkg: packages of files on the disk, as on Linux** (user64/pkg.c,
+      user/upkg.h, scripts/mkpkg.py, kernel/prog.c,
+      libc/overlay/crt/crt1.c, Makefile, scripts/tests/t_pkg.py)
+      Python is a tree of files - a program and its library - that a
+      program finds by its path, which Market's .tapp packages, kept
+      whole and run from inside, are not. `sudo pkg install python`
+      now puts such a tree on the disk (the shell's `install` is the
+      system's installer, hence the name). The packages are listed in
+      packages.txt beside the releases, signed by the key that signs
+      updates (/pkg.url or --from point elsewhere, /update.key replaces
+      the key, as for update); a package is a gzipped tar of a tree
+      under usr/ that scripts/mkpkg.py makes the same way every time.
+      Changing /usr needs an administrator, and nothing is written
+      before the whole package is checked: its hash and size against
+      the signed list, its machine, every entry of the archive (only
+      under usr/, no way up, links only beside themselves, no devices)
+      and every file against the disk - one another package owns, or
+      one no package put there, is not replaced. Each file is written
+      beside its place and renamed over it, belongs to UID 0 (TFS4
+      gives a new file its maker's account, and the files came out
+      owned by the user who ran sudo) and keeps the archive's mtime:
+      CPython's cached .pyc files name their source's mtime, and with
+      the time of unpacking it compiled the library again. What a
+      package put down is recorded in /var/lib/pkg/<name>; remove
+      refuses a package another one needs, upgrade takes away the
+      files the new version no longer has. For `python3` to be found
+      by name, the kernel now looks for a bare name in /usr/bin after
+      the initrd, and every program starts with PATH=/usr/bin:/bin,
+      which CPython searches to learn where it is (sys.executable).
+      The Makefile relinked no program when only crt1.o changed - the
+      programs depend on libc.a - so the musl stamp now touches libc.a
+      when crt1.o is not the one it saw last. t_pkg serves packages
+      and two signed lists from the host and, in the kernel's shell,
+      searches, installs without sudo (refused, nothing written) and
+      with it, runs the program by name and through its link,
+      installs one with dependencies, refuses an archive with ../, a
+      file of another package, a file no package put there, a package
+      whose bytes differ from the list, one for aarch64 and a list
+      signed by another key - and checks off the disk that none of
+      them left a file; then upgrades, removes, and installs Python,
+      whose files read off the disk must be the SDK tree's byte for
+      byte, owned by UID 0 with their modes and mtimes, and whose
+      `python3 -c` must print the path and sum the host's Python
+      prints. Without the /usr/bin lookup, the chown, the mtimes or
+      the PATH it fails. The two parsers in upkg.h are fuzzed
+      (pkgcat, pkgtar) and compared with Python's reading of the same
+      bytes, tarfile's for the archives. Until a release carries
+      packages.txt, pkg on a real machine says the list cannot be had.

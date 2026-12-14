@@ -8,7 +8,7 @@
  * data that was correct.
  *
  * Usage: harness <x509|html|http|ecdsa|inflate|jpeg|cookie|gif|png|svg|webp|
- *                 brotli|woff|exif|sched|market> <file>
+ *                 brotli|woff|exif|sched|market|pkgcat|pkgtar> <file>
  */
 
 #include <stdio.h>
@@ -29,6 +29,7 @@
 #include "uexif.h"
 #include "usched.h"
 #include "umarket.h"
+#include "upkg.h"
 
 #define MAX_INPUT (1 << 20)
 
@@ -414,6 +415,89 @@ static void run_marketdump(const unsigned char *data, size_t len)
     }
 }
 
+/* pkg's catalogue (user/upkg.h): off the network, and read in full
+   before its signature is checked, as Market's is */
+static void run_pkgcat(const unsigned char *data, size_t len)
+{
+    static struct pk_catalogue c;
+    if (pk_parse((const char *)data, (uint32_t)len, &c) != 0)
+        return;
+    for (int i = 0; i < c.count; i++) {
+        (void)pk_find(&c, c.pkg[i].id);
+        for (int k = 0; k < c.pkg[i].ndepends; k++)
+            (void)pk_find(&c, c.pkg[i].depends[k]);
+    }
+}
+
+/* Not a fuzz target: what the catalogue says, for scripts/fuzz_parsers.py
+   to hold against its reading of the format */
+static void run_pkgcatdump(const unsigned char *data, size_t len)
+{
+    static struct pk_catalogue c;
+    if (pk_parse((const char *)data, (uint32_t)len, &c) != 0) {
+        printf("not a catalogue\n");
+        return;
+    }
+    printf("signed %u %d\n", c.signed_len, c.has_sig);
+    if (c.has_sig) {
+        printf("sig ");
+        for (int i = 0; i < 64; i++)
+            printf("%02x", c.sig[i]);
+        printf("\n");
+    }
+    for (int i = 0; i < c.count; i++) {
+        const struct pk_package *p = &c.pkg[i];
+        printf("package %s\nversion %u\nlabel %s\narch %s\nsummary %s\n"
+               "about %s\nlicence %s\nsource %s\nsize %llu\ndepends",
+               p->id, p->version, p->label, p->arch, p->summary, p->about,
+               p->licence, p->source, (unsigned long long)p->installed);
+        for (int k = 0; k < p->ndepends; k++)
+            printf(" %s", p->depends[k]);
+        printf("\nfile %s %u ", p->file, p->size);
+        for (int k = 0; k < 32; k++)
+            printf("%02x", p->sha[k]);
+        printf("\n");
+    }
+}
+
+/* A package's archive, after gzip (pkg.c unpacks it whole first): the
+   entries are walked and every byte of a file's data is read, as the
+   unpacking writes them */
+static void run_pkgtar(const unsigned char *data, size_t len)
+{
+    static struct pk_entry e;
+    uint64_t at = 0;
+    unsigned sum = 0;
+    while (pk_tar_next(data, len, &at, &e) == 1)
+        for (uint64_t i = 0; i < e.size; i++)
+            sum += e.data[i];
+    if (sum == 0xFFFFFFFFu)
+        printf("!\n");
+}
+
+/* Not a fuzz target: the archive's entries as pkg reads them, each
+   file's data by its FNV-1a, for scripts/fuzz_parsers.py to hold
+   against Python's tarfile */
+static void run_pkgtardump(const unsigned char *data, size_t len)
+{
+    static struct pk_entry e;
+    static const char *kinds[] = {"?", "file", "dir", "link"};
+    uint64_t at = 0;
+    int r;
+    while ((r = pk_tar_next(data, len, &at, &e)) == 1) {
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (uint64_t i = 0; i < e.size; i++)
+            h = (h ^ e.data[i]) * 0x100000001b3ull;
+        printf("%s %03o %llu %lld %016llx %s", kinds[e.type], e.mode,
+               (unsigned long long)e.size, (long long)e.mtime,
+               (unsigned long long)h, e.path);
+        if (e.type == PK_LINK)
+            printf(" -> %s", e.link);
+        printf("\n");
+    }
+    printf(r == 0 ? "end\n" : "refused\n");
+}
+
 /* A PNG into a buffer as large as its header asks, within reason */
 static int png_run(const unsigned char *data, size_t len, unsigned char **px,
                    int *w, int *h, const char **why)
@@ -549,6 +633,14 @@ int main(int argc, char **argv)
         run_market(input, len);
     else if (!strcmp(argv[1], "marketdump"))
         run_marketdump(input, len);
+    else if (!strcmp(argv[1], "pkgcat"))
+        run_pkgcat(input, len);
+    else if (!strcmp(argv[1], "pkgcatdump"))
+        run_pkgcatdump(input, len);
+    else if (!strcmp(argv[1], "pkgtar"))
+        run_pkgtar(input, len);
+    else if (!strcmp(argv[1], "pkgtardump"))
+        run_pkgtardump(input, len);
     else {
         fprintf(stderr, "no such parser: %s\n", argv[1]);
         free(input);
