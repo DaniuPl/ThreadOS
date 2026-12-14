@@ -17,6 +17,7 @@
 
 #include "include/config.h"
 #include "include/fs.h"
+#include "include/kbdmap.h"
 #include "include/locale.h"
 #include "include/net.h"
 #include "include/string.h"
@@ -79,6 +80,8 @@ static struct setting settings[] = {
     { "timefmt", "24h",     "clock: 24h or 12h",                   0, { 0 } },
     { "numfmt",  "dot",     "decimal mark: dot or comma",           0, { 0 } },
     { "language", "en",     "system language: en or pl",            0, { 0 } },
+    { "keyboard", "pl",     "the keyboard: pl (Right Alt makes the Polish\n"
+                            "letters) or us (Right Alt is only Alt)", 0, { 0 } },
     { "screenoff", "600",   "the screen goes dark after this many seconds\n"
                             "with nothing touched (0 = never)",     0, { 0 } },
     { "screendim", "1",     "dim the screen for a while before it goes\n"
@@ -225,6 +228,14 @@ int config_is_hidden(const char *key)
     return s ? s->hidden : 0;
 }
 
+/* The keyboard as set: anything but 'us' keeps the Polish letters on
+   Right Alt, as every keyboard here had them before there was a choice */
+static void keyboard_apply(void)
+{
+    const char *k = config_get("keyboard");
+    kbdmap_set_polish(!(k && !strcmp(k, "us")));
+}
+
 /* --- the file ------------------------------------------------------- */
 
 void config_load(void)
@@ -278,6 +289,7 @@ void config_load(void)
         put_value(s, buf + eq + 1, (uint32_t)(end - eq - 1));
     }
     locale_set_language(config_get("language"));
+    keyboard_apply();
     net_prefer_dns(config_get_num("dns", 0));
 }
 
@@ -303,6 +315,8 @@ int config_set_session(const char *key, const char *value)
         return -1;
     if (!strcmp(key, "language"))
         locale_set_language(s->value);
+    if (!strcmp(key, "keyboard"))
+        keyboard_apply();
     /* The network was told when the file was read; told again here,
        a new server is in force at once, as a new name in the prompt is */
     if (!strcmp(key, "dns"))

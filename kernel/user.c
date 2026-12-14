@@ -27,7 +27,6 @@
 #define USER_DB_MAGIC "THRUSR3"
 #define USER_DB_MAGIC_V2 "THRUSR2"
 #define USER_DB_MAGIC_V1 "THRUSR1"
-#define USER_PASSWORD_MIN 6
 #define USER_HASH_LEGACY 1
 #define USER_HASH_PBKDF2 2
 #define USER_HASH_ROUNDS 4096
@@ -528,7 +527,8 @@ int user_account_setup(const char *name, const char *display_name,
     if (!setup_pending || !fs_ready() || !account_name_ok(name) ||
         !display_name_ok(display_name) || plen < 0 ||
         (plen && plen < USER_PASSWORD_MIN) || plen > USER_PASSWORD_MAX ||
-        !theme || (strcmp(theme, "dark") && strcmp(theme, "light")))
+        !theme || (strcmp(theme, "dark") && strcmp(theme, "light") &&
+                   strcmp(theme, "sun")))
         return -1;
     const char *old_theme = config_get("theme");
     char saved_theme[CONFIG_VAL_MAX];

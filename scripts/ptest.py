@@ -1246,6 +1246,54 @@ def ui_baseline_in(top, height):
     return ui_font_baseline_in(UI_PX, top, height)
 
 
+def ui_text_width(text, px, face="sans"):
+    """How wide the kernel makes a text (ui_font_width): the glyphs'
+    advances summed in 64ths of a pixel, rounded up"""
+    font = UiFont.shared(px, face)
+    return (sum(font.glyph(ch)[0] for ch in text) + 63) >> 6
+
+
+# --- the first start (kernel/welcome.c) ----------------------------------
+
+# Letters a reading may also find, beyond UiFont.CHARSET: the Polish
+# ones, and the dot the first start puts between two choices
+POLISH = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ·"
+
+_WELCOME_SRC = {}
+
+
+def welcome_define(name):
+    """A #define of kernel/welcome.c - a measure, or a colour in hex"""
+    if not _WELCOME_SRC:
+        full = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "..", "kernel", "welcome.c")
+        with open(full) as fh:
+            for m in re.finditer(r"^#define\s+(\w+)\s+(0x[0-9A-Fa-f]+|\d+)\b",
+                                 fh.read(), re.M):
+                _WELCOME_SRC[m.group(1)] = int(m.group(2), 0)
+    return _WELCOME_SRC[name]
+
+
+def welcome_measure(name, lw, lh):
+    """One of the first start's measures as it picks them for a logical
+    screen lw x lh: the design's from WZ_BIG_W x WZ_BIG_H up, the
+    smaller set (_S) below that"""
+    big = lw >= welcome_define("WZ_BIG_W") and lh >= welcome_define("WZ_BIG_H")
+    return welcome_define(name if big else name + "_S")
+
+
+def welcome_rgb(name):
+    v = welcome_define(name)
+    return ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF)
+
+
+# Which of its headings, where: the first step's larger one, every other
+# step's, and the last step's "All set," under the profile's knot
+WELCOME_HEADINGS = {"hero": ("WZ_HERO_BASE", "WZ_HERO_PX"),
+                    "h1": ("WZ_H1_BASE", "WZ_H1_PX"),
+                    "done": ("WZ_DONE_BASE", "WZ_H1_PX")}
+
+
 # --- where things are on the desktop (kernel/desktop.c) -----------------
 
 MAX_DOCK_WINDOWS = 12           # MAX_WIN in kernel/desktop.c
@@ -2447,6 +2495,73 @@ class Qemu:
     # of the dark theme, which is what a machine nobody configured has
     DESK_BG = aurora_px(600, 300)
 
+    def welcome_heading(self, text, kind="h1", k=16, screen=None):
+        """What the first start shows as its heading where 'text' would
+        stand - centred, Inter Bold, in its heading colour - on a panel
+        drawn at k/16 of its logical size. Read from a little before
+        where the text would begin to a little after it ends, so that
+        nothing else on the line (the pointer) is taken for its start."""
+        w, h, at = screen = screen or self.screen_raw()
+        lw, lh = w * 16 // k, h * 16 // k
+        base_name, px_name = WELCOME_HEADINGS[kind]
+        px = (welcome_measure(px_name, lw, lh) * k + 8) // 16
+        base = welcome_measure(base_name, lw, lh) * k // 16
+        wd = ui_text_width(text, px, "interb")
+        x0 = max(0, w // 2 - wd // 2 - 8)
+        return self.find_ui(x0, min(w, x0 + wd + 16), base, px=px,
+                            face="interb", fg=welcome_rgb("C_TEXT"),
+                            screen=screen, charset=UiFont.CHARSET + POLISH)
+
+    def wait_welcome_heading(self, text, kind="h1", k=16, timeout=30):
+        """Until the first start shows 'text' as its heading"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                if text in self.welcome_heading(text, kind, k):
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.3)
+        return False
+
+    def drive_welcome(self, display, login, password, light=False, k=16,
+                      timeout=30):
+        """Through the first start with the keyboard, from its first
+        step: the language and the network as they are, the profile
+        given here (the login typed over the one made from the name),
+        the light Linen when asked for, the style as it is. Each step's
+        heading is waited for before its keys go: True when all were
+        seen."""
+        seen = True
+        self.sendkey("ret")
+        seen &= self.wait_welcome_heading("Connect to a network", k=k,
+                                          timeout=timeout)
+        self.sendkey("ret")
+        seen &= self.wait_welcome_heading("Make it yours", k=k,
+                                          timeout=timeout)
+        self.type_line(display, enter=False)
+        self.sendkey("tab")
+        self.type_line(login, enter=False)
+        self.sendkey("tab")
+        if password:
+            self.type_line(password, enter=False)
+        self.sendkey("tab")
+        if password:
+            self.type_line(password, enter=False)
+        if light:
+            # past the dyes to the light, and one along: Night, Linen
+            self.sendkey("tab")
+            self.sendkey("tab")
+            self.sendkey("right")
+        self.sendkey("ret")
+        seen &= self.wait_welcome_heading("How should your desktop work?",
+                                          k=k, timeout=timeout)
+        self.sendkey("ret")
+        seen &= self.wait_welcome_heading("All set, " + display, "done",
+                                          k=k, timeout=timeout)
+        self.sendkey("ret")
+        return seen
+
     def wait_desktop(self, timeout=120, ready=None):
         """Waits until the compositor draws the desktop. In graphics mode
         the VGA text buffer (0xB8000) stops being a window onto what can
@@ -2467,33 +2582,19 @@ class Qemu:
             try:
                 w, h, at = self.screen_raw()
                 if not setup_sent and w >= 640:
-                    # The first-run card, 480x438 in the middle of the
-                    # logical screen - drawn larger on a dense panel, as
-                    # the sign-in screen below is
-                    title = ""
+                    # The first start (kernel/welcome.c), the whole
+                    # screen - drawn larger on a dense panel, as the
+                    # sign-in screen below is
                     for k in (16, 24, 32):
-                        lw, lh = w * 16 // k, h * 16 // k
-                        if k != 16 and lw < 640:
+                        if k != 16 and w * 16 // k < 640:
                             continue
-                        title = self.read_ui(
-                            ((lw - 480) // 2 + 20) * k // 16,
-                            ((lh - 438) // 2 + 34) * k // 16,
-                            width=440 * k // 16, px=(20 * k + 8) // 16,
-                            face="bold", screen=(w, h, at))
-                        if "Welcome" in title:
+                        if "Welcome to ThreadOS" in self.welcome_heading(
+                                "Welcome to ThreadOS", "hero", k,
+                                screen=(w, h, at)):
+                            self.drive_welcome("Test Admin", "admin",
+                                               "thread", k=k)
+                            setup_sent = True
                             break
-                    if "Welcome to ThreadOS" in title:
-                        self.type_line("admin", enter=False)
-                        self.sendkey("tab")
-                        self.type_line("Test Admin", enter=False)
-                        self.sendkey("tab")
-                        self.type_line("thread", enter=False)
-                        self.sendkey("tab")
-                        self.type_line("thread", enter=False)
-                        self.sendkey("tab")
-                        self.sendkey("tab")
-                        self.sendkey("ret")
-                        setup_sent = True
                 want = aurora_px(600, 300, w, h) if w >= 640 else self.DESK_BG
                 if w >= 640 and (ready(at, w, h) if ready else
                                  all(abs(at(600, 300)[i] - want[i]) <= 25

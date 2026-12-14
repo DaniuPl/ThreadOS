@@ -14823,3 +14823,40 @@ works and is checked by `make test`.
       answer, the dimming, a click beside the sheet doing nothing, the
       reason under the list after Escape, the open and hidden sheets.
       Against the old Settings it fails.
+- [x] **The first start: a Welcome in five steps**
+      (kernel/welcome.c, kernel/desktop.c, kernel/config.c,
+      kernel/kbdmap.c, kernel/user.c, kernel/locale.c,
+      kernel64/kmain64.c, scripts/ptest.py, scripts/tests/t_welcome.py,
+      scripts/tests/t_login.py)
+      The machine's first start was one small card: a name, a login and
+      a password. It is now the Welcome drawn in docs/weave/canvas
+      (Welcome1-3, Welcome5, Styles): Language, Network, You, Style and
+      Ready, with the step bar threaded across the top. Language sets
+      the system's language and the keyboard, with a field to try it
+      in; the keyboard is a setting of its own ('keyboard pl', Right
+      Alt makes the Polish letters, or 'us', Right Alt is only Alt),
+      read by the PS/2 and the USB keyboards alike. Network says what
+      the cable has and lists the Wi-Fi networks the card found; a
+      network opens in its row with the password under it and Join,
+      and what went wrong is said on a line of its own, so no text
+      runs into another. You takes the name, a login made from it
+      until one is typed, the password twice (said at once whether the
+      two match), the thread's dye and the light (Night, Linen, or
+      Follow the sun, which user_account_setup now takes as 'sun'),
+      with the lock screen drawn beside it as it will look. Style is
+      the three layouts on cards; Ready sums it all up with Change on
+      each row and starts the desktop. Everything is said in English
+      and Polish, and the whole wizard is driven by the keyboard (Tab,
+      the arrows, Enter, Escape) as well as the mouse. There are two
+      sets of measures, for a large screen and for one of 800x600, so
+      the steps fit both. The boot word 'wifitest' records the Wi-Fi
+      self-test's networks at start, so the rows can be read in QEMU
+      without a card. The test reads every step off the screen at
+      1440x900: the languages, the Polish letters with both keyboards,
+      the network rows opening and the driver's answer, the derived
+      login, the two passwords refused and then matching, the dye and
+      the light in the preview, the style on the button, the summary,
+      a click on Change, and the account and settings made (read back
+      on a second boot); then the Welcome at 800x600 again. ptest's
+      wait_desktop and t_login go through the new steps. Against the
+      old first start the test fails.

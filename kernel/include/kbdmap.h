@@ -40,5 +40,8 @@ void kbdmap_usb_mods(uint8_t mods);
 /* The two bytes of UTF-8 for AltGr and an ASCII letter, or 0 when that
    letter has none. Shared with the USB keyboard. */
 int kbdmap_polish(char letter, int shift, char out[2]);
+/* Off (the 'keyboard' setting us), Right Alt makes nothing of its own
+   and kbdmap_polish says 0 for every letter */
+void kbdmap_set_polish(int on);
 
 #endif

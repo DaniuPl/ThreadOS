@@ -210,6 +210,9 @@ void desktop_packages_changed(void);
 /* Locks the screen: nothing but the time and a field for the password
    until it is given. 0, or -1 when there is no desktop to lock. */
 int desktop_lock(void);
+/* Today, short and in the system's language, as the loom says it:
+   "Thu 19 Nov" - at most 16 bytes with the zero */
+void desktop_date_short(char *out);
 
 /* The power button was pressed: ask whether to shut down. -1 = there is
    no desktop to ask on. */

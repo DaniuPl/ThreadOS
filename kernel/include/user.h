@@ -22,9 +22,16 @@
  * never something to check.
  */
 
+/* A password is this long at least - or empty, for an account that
+   signs in by itself */
+#define USER_PASSWORD_MIN 6
+
 /* The account file is read after the filesystem and machine settings. */
 void user_accounts_load(void);
 int user_setup_required(void);
+/* The first account, an administrator, and the theme it starts with
+   (dark, light or sun); then signed in. -1 when there is already one,
+   no disk, or a name or password that cannot be. */
 int user_account_setup(const char *name, const char *display_name,
                        const char *password, const char *theme);
 int user_auto_login(void);

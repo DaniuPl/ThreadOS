@@ -56,6 +56,7 @@
 #include "include/fonts.h"
 #include "include/weave.h"
 #include "include/power.h"
+#include "include/welcome.h"
 #include "../user/usched.h"
 #include "../kernel64/task64.h"
 #define desktop_uid task64_uid
@@ -3328,12 +3329,6 @@ static int threads_click(int mx, int my);
 static int threads_key(char c);
 static int desktop_spawn_app(const char *command);
 static int setup_mode;
-static int setup_focus;
-static int setup_light;
-static int setup_try;
-static int setup_card_x(void);
-static int setup_card_y(void);
-static void setup_set_focus(int field);
 
 /* A program's window brought up if it is open - on this desktop or not
    - and the program started if it is not: a second calendar is not
@@ -3737,27 +3732,8 @@ static void handle_input(int mx, int my, int buttons)
 
     /* Locked: the pointer reaches nothing */
     if (locked) {
-        if (setup_mode && pressed && !prev_pressed) {
-            int x = setup_card_x(), y = setup_card_y();
-            if (in_rect(mx, my, x + 20, y + 88, 440, 32))
-                setup_set_focus(0);
-            else if (in_rect(mx, my, x + 20, y + 146, 440, 32))
-                setup_set_focus(1);
-            else if (in_rect(mx, my, x + 20, y + 204, 440, 32))
-                setup_set_focus(2);
-            else if (in_rect(mx, my, x + 20, y + 262, 440, 32))
-                setup_set_focus(3);
-            else if (in_rect(mx, my, x + 20, y + 322, 100, 30)) {
-                setup_focus = 4;
-                setup_light = 0;
-            } else if (in_rect(mx, my, x + 132, y + 322, 100, 30)) {
-                setup_focus = 4;
-                setup_light = 1;
-            } else if (in_rect(mx, my, x + 340, y + 386, 120, 34)) {
-                setup_focus = 5;
-                setup_try = 1;
-            }
-        }
+        if (setup_mode && pressed && !prev_pressed)
+            welcome_press(mx, my);
         /* A swipe up opens a lock that asks for nothing: a fifth of the
            screen is a decision, less springs back */
         if (!setup_mode && !lock_out && lock_mode == USER_UNLOCK_SWIPE) {
@@ -5000,6 +4976,11 @@ static void loom_date_text(char *out)
         n = clock_put_text(out, n, months[t.month - 1]);
     }
     out[n] = 0;
+}
+
+void desktop_date_short(char *out)
+{
+    loom_date_text(out);
 }
 
 static void clock_refresh(void)
@@ -7855,46 +7836,6 @@ static uint32_t lock_wrong_at;         /* when a wrong one was given */
 static int lock_wrong;
 static int lock_no_home;                /* ...and it was the home, not it */
 
-static char setup_login[USER_NAME_MAX + 1];
-static char setup_display[USER_DISPLAY_NAME_MAX + 1];
-static char setup_password[USER_PASSWORD_MAX + 1];
-static char setup_confirm[USER_PASSWORD_MAX + 1];
-static int setup_len[4];
-static int setup_error;
-
-static int setup_card_x(void) { return (video_w() - 480) / 2; }
-static int setup_card_y(void) { return (video_h() - 438) / 2; }
-
-static void setup_set_focus(int field)
-{
-    if (field < 0)
-        field = 5;
-    if (field > 5)
-        field = 0;
-    setup_focus = field;
-}
-
-static void setup_submit(void)
-{
-    setup_try = 0;
-    if (strcmp(setup_password, setup_confirm)) {
-        setup_error = 1;
-        return;
-    }
-    if (user_account_setup(setup_login, setup_display, setup_password,
-                           setup_light ? "light" : "dark") < 0) {
-        setup_error = 1;
-        return;
-    }
-    for (int i = 0; i < (int)sizeof(setup_password); i++) {
-        setup_password[i] = 0;
-        setup_confirm[i] = 0;
-    }
-    setup_mode = 0;
-    lock_out = 0;
-    locked = 0;
-}
-
 int desktop_lock(void)
 {
     scene_changed();
@@ -9286,149 +9227,10 @@ static void draw_ask(void)
                    L.accent_text);
 }
 
-static void setup_key(char c)
-{
-    if (c == '\t') {
-        setup_set_focus(setup_focus + 1);
-        return;
-    }
-    if (c == '\n' || c == '\r') {
-        if (setup_focus == 5)
-            setup_try = 1;
-        else
-            setup_set_focus(setup_focus + 1);
-        return;
-    }
-    if (c == '\b') {
-        if (setup_focus >= 0 && setup_focus < 4 && setup_len[setup_focus]) {
-            char *field = setup_focus == 0 ? setup_login :
-                          setup_focus == 1 ? setup_display :
-                          setup_focus == 2 ? setup_password : setup_confirm;
-            field[--setup_len[setup_focus]] = 0;
-            setup_error = 0;
-        }
-        return;
-    }
-    if (setup_focus == 4 && (c == ' ' || c == 'd' || c == 'l')) {
-        setup_light = !setup_light;
-        return;
-    }
-    if (setup_focus < 0 || setup_focus >= 4 || c < 0x20 || c > 0x7E)
-        return;
-
-    char *field = setup_focus == 0 ? setup_login :
-                  setup_focus == 1 ? setup_display :
-                  setup_focus == 2 ? setup_password : setup_confirm;
-    int cap = setup_focus == 0 ? USER_NAME_MAX :
-              setup_focus == 1 ? USER_DISPLAY_NAME_MAX : USER_PASSWORD_MAX;
-    if (setup_len[setup_focus] < cap) {
-        field[setup_len[setup_focus]++] = c;
-        field[setup_len[setup_focus]] = 0;
-        setup_error = 0;
-    }
-}
-
-static void draw_setup_field(int x, int y, const char *label,
-                             const char *value, int field, int secret)
-{
-    uint32_t text = theme_dark ? DARK_APP_TEXT : LIGHT_APP_TEXT;
-    uint32_t dim = theme_dark ? DARK_APP_DIM : LIGHT_APP_DIM;
-    uint32_t fill = theme_dark ? DARK_APP_FIELD : LIGHT_APP_FIELD;
-    ui_font_text_l(UI_SANS, UI_PX, x, y - 7, label, dim);
-    gfx_rrect(x, y, 440, 32, 8, fill, 255);
-    gfx_rring16(x * 16, y * 16, 440 * 16, 32 * 16, 8 * 16, 16,
-                setup_focus == field ? L.accent : L.win_line,
-                setup_focus == field ? 255 : 150);
-    if (value[0]) {
-        if (secret) {
-            char dots[USER_PASSWORD_MAX + 1];
-            int n = (int)strlen(value);
-            if (n > USER_PASSWORD_MAX)
-                n = USER_PASSWORD_MAX;
-            for (int i = 0; i < n; i++)
-                dots[i] = '*';
-            dots[n] = 0;
-            ui_font_text(UI_SANS, UI_PX, x + 12,
-                         ui_font_baseline_in(UI_PX, y, 32), dots, text);
-        } else {
-            ui_font_text(UI_SANS, UI_PX, x + 12,
-                         ui_font_baseline_in(UI_PX, y, 32), value, text);
-        }
-    } else {
-        const char *placeholder = field == 0 ? "Required" :
-                                  field == 1 ? "Required" : "Optional";
-        ui_font_text(UI_SANS, UI_PX, x + 12,
-                     ui_font_baseline_in(UI_PX, y, 32), placeholder, dim);
-    }
-}
-
-static void draw_setup(void)
-{
-    if (setup_try)
-        setup_submit();
-    int w = video_w(), h = video_h();
-    int x = setup_card_x(), y = setup_card_y();
-    uint32_t text = theme_dark ? DARK_APP_TEXT : LIGHT_APP_TEXT;
-    uint32_t dim = theme_dark ? DARK_APP_DIM : LIGHT_APP_DIM;
-    uint32_t fill = theme_dark ? DARK_APP_ROW : LIGHT_APP_ROW;
-    gfx_fill(0, 0, w, h, 0x000000, theme_dark ? 90 : 50);
-    gfx_shadow(x, y, 480, 438, 18, 20, theme_dark ? 170 : 100, 6);
-    gfx_rrect(x, y, 480, 438, 18, L.win_bg, 255);
-    gfx_rring16(x * 16, y * 16, 480 * 16, 438 * 16, 18 * 16, 16,
-                L.win_line, 210);
-    ui_font_text_l(UI_BOLD, 20, x + 20, y + 34, "Welcome to ThreadOS", text);
-    ui_font_text_l(UI_SANS, UI_PX, x + 20, y + 59,
-                   "Create your profile to finish setting up.", dim);
-
-    draw_setup_field(x + 20, y + 88, "Login name", setup_login, 0, 0);
-    draw_setup_field(x + 20, y + 146, "Profile name", setup_display, 1, 0);
-    draw_setup_field(x + 20, y + 204, "Password (optional)", setup_password,
-                     2, 1);
-    draw_setup_field(x + 20, y + 262, "Confirm password", setup_confirm,
-                     3, 1);
-
-    ui_font_text_l(UI_SANS, UI_PX, x + 20, y + 315, "Theme", dim);
-    const int by = y + 322;
-    const char *themes[] = { "Dark", "Light" };
-    for (int i = 0; i < 2; i++) {
-        int bx = x + 20 + i * 112;
-        int selected = setup_light == i;
-        gfx_rrect(bx, by, 100, 30, 8, selected ? L.accent : fill, 255);
-        gfx_rring16(bx * 16, by * 16, 100 * 16, 30 * 16, 8 * 16, 16,
-                    setup_focus == 4 && selected ? L.accent_text : L.win_line,
-                    180);
-        int tw = ui_font_width_l(UI_SANS, UI_PX, themes[i]);
-        ui_font_text_l(UI_SANS, UI_PX, bx + (100 - tw) / 2,
-                       ui_font_baseline_in(UI_PX, by, 30), themes[i],
-                       selected ? L.accent_text : text);
-    }
-    ui_font_text_l(UI_SANS, UI_PX, x + 252, y + 343,
-                   locale_is_polish() ? "Language: Polski"
-                                      : "Language: English", dim);
-
-    int button_x = x + 340, button_y = y + 386;
-    gfx_rrect(button_x, button_y, 120, 34, 9, L.accent, 255);
-    gfx_rring16(button_x * 16, button_y * 16, 120 * 16, 34 * 16, 9 * 16,
-                16, setup_focus == 5 ? L.accent_text : L.win_line, 200);
-    int cw = ui_font_width_l(UI_BOLD, UI_PX, "Create profile");
-    ui_font_text_l(UI_BOLD, UI_PX, button_x + (120 - cw) / 2,
-                   ui_font_baseline_in(UI_PX, button_y, 34), "Create profile",
-                   L.accent_text);
-    if (setup_error) {
-        const char *error = "Check the names and matching passwords.";
-        ui_font_text_l(UI_SANS, UI_PX, x + 20, y + 405, error,
-                       theme_dark ? DARK_APP_DANGER : LIGHT_APP_DANGER);
-    } else {
-        ui_font_text_l(UI_SANS, UI_PX, x + 20, y + 405,
-                       "Leave both password fields empty for automatic sign-in.",
-                       dim);
-    }
-}
-
 static void lock_key(char c)
 {
     if (setup_mode) {
-        setup_key(c);
+        welcome_key(c);
         return;
     }
     if (lock_mode == USER_UNLOCK_SWIPE && !lock_out) {
@@ -9481,7 +9283,12 @@ static void lock_key(char c)
 static void draw_lock(void)
 {
     if (setup_mode) {
-        draw_setup();
+        if (welcome_draw()) {
+            setup_mode = 0;
+            lock_out = 0;
+            locked = 0;
+            scene_changed();
+        }
         return;
     }
     if (lock_mode < 0)
@@ -11208,15 +11015,8 @@ static void session_begin(void)
     locked = 1;
     lock_out = !setup_mode;
     lock_wrong = 0;
-    setup_error = 0;
-    setup_focus = 0;
-    setup_light = !theme_is_dark();
-    setup_try = 0;
-    memset(setup_login, 0, sizeof(setup_login));
-    memset(setup_display, 0, sizeof(setup_display));
-    memset(setup_password, 0, sizeof(setup_password));
-    memset(setup_confirm, 0, sizeof(setup_confirm));
-    memset(setup_len, 0, sizeof(setup_len));
+    if (setup_mode)
+        welcome_begin();
     lock_user_len = 5;
     memcpy(lock_user, "admin", 6);
     lock_len = 0;

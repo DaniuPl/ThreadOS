@@ -693,6 +693,11 @@ void kmain64(uint32_t magic, uint32_t info_addr)
        reports when it is done; without the card this is one line. */
     boot_splash_note("Wi-Fi");
     iwlwifi_start();
+    /* 'wifitest': the networks 'wifi test' records, there from the
+       start - for a test of what lists them before any shell can be
+       reached: the first start's network step */
+    if (boot_word(mbi, "wifitest"))
+        iwlwifi_selftest();
 
     /* Sound. Not needed by anything and that is exactly why it is
        started here rather than on demand: a machine that cannot make a

@@ -67,8 +67,21 @@ static const struct { char key; uint8_t lo[2], up[2]; } polish[] = {
     { 'z', { 0xC5, 0xBC }, { 0xC5, 0xBB } },   /* ż Ż */
 };
 
+/* Whether Right Alt makes the Polish letters (the 'keyboard' setting:
+   pl, the programmer's layout every Polish keyboard is used with, or
+   us, where Right Alt is only Alt). Set from the settings' thread and
+   read by the keyboard's: a word, written whole. */
+static volatile int polish_keys = 1;
+
+void kbdmap_set_polish(int on)
+{
+    polish_keys = on != 0;
+}
+
 int kbdmap_polish(char letter, int shift, char out[2])
 {
+    if (!polish_keys)
+        return 0;
     if (letter >= 'A' && letter <= 'Z') {
         letter = (char)(letter - 'A' + 'a');
         shift = 1;

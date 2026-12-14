@@ -44,13 +44,9 @@ def wait_hint(q, text, timeout=20):
 
 
 def setup_title(q):
-    """The wizard's heading, at its pen in the 480x438 card centred on
-    the screen - looked for across the screen it would start in the
-    dimmed aurora beside a card narrower than the screen"""
-    w, h, at = q.screen_raw()
-    y = (h - 438) // 2
-    return q.read_ui((w - 480) // 2 + 20, y + 34, width=440, px=20,
-                     face="bold", screen=(w, h, at))
+    """The first start's heading on its first step (kernel/welcome.c),
+    or what stands there instead"""
+    return q.welcome_heading("Welcome to ThreadOS", "hero")
 
 
 def wait_setup(q, timeout=30):
@@ -68,24 +64,7 @@ def wait_setup(q, timeout=30):
 
 
 def create_profile(q, login, display, password, light=False):
-    q.type_line(login, enter=False)
-    q.sendkey("tab")
-    q.type_line(display, enter=False)
-    q.sendkey("tab")
-    if password:
-        q.type_line(password, enter=False)
-    q.sendkey("tab")
-    # The confirmation is a field of its own whether or not anything is
-    # typed into it: without this Tab an empty password left the focus
-    # there, the theme's key went into it and Enter never reached the
-    # button
-    if password:
-        q.type_line(password, enter=False)
-    q.sendkey("tab")
-    if light:
-        q.sendkey("l")
-    q.sendkey("tab")
-    q.sendkey("ret")
+    q.drive_welcome(display, login, password, light=light)
 
 
 def wait_unlocked(q, timeout=30, dark=True):
