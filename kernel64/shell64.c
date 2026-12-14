@@ -1784,7 +1784,7 @@ static void execute(const char *line)
         }
         /* Every console has a shell of its own, so nothing a command
            keeps may be static - see 'run' below */
-        char progw[16];
+        char progw[LINE_MAX];
         int pw = 0;
         while (name[pw] && name[pw] != ' ' && pw < (int)sizeof(progw) - 1) {
             progw[pw] = name[pw];
@@ -1831,8 +1831,10 @@ static void execute(const char *line)
         /* The name is the first word, the rest are arguments. On this
            thread's stack: the name is printed again once the program
            has ended, and meanwhile another console's shell may have
-           run a program of its own. */
-        char prog[16];
+           run a program of its own. It is a path as long as the line
+           can hold: a program on the disk is named by where it lies
+           (/usr/bin/python3), not by an initrd's 15 letters. */
+        char prog[LINE_MAX];
         int pn = 0;
         while (name[pn] && name[pn] != ' ' && pn < (int)sizeof(prog) - 1) {
             prog[pn] = name[pn];

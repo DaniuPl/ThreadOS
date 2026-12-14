@@ -11,6 +11,12 @@
  * Of the program headers musl wants only the one for thread-local
  * storage, so that is the one made here, from what the linker script
  * (libc/libc64.ld) says about .tdata and .tbss.
+ *
+ * The environment has one entry, TERM=dumb: ThreadOS's consoles - the
+ * kernel's and Terminal - show text and nothing else, so a program that
+ * would colour its output or move the cursor with escape sequences
+ * (Python's tracebacks and its line editor) is told not to, and does
+ * not litter the screen with them.
  */
 
 #include <features.h>
@@ -47,8 +53,10 @@ void _start_c(long argc, char **argv)
 		argc = 0;
 	if (argc > ARGS_MAX)
 		argc = ARGS_MAX;
-	/* argv, its NULL, an empty environment, then the auxiliary vector */
-	char *block[argc + 1 + 1 + 12];
+	/* argv, its NULL, the environment and its NULL, then the auxiliary
+	   vector */
+	static char term[] = "TERM=dumb";
+	char *block[argc + 1 + 2 + 12];
 	Elf64_Phdr tls = {
 		.p_type = PT_TLS,
 		.p_vaddr = (unsigned long)__tls_image,
@@ -62,7 +70,8 @@ void _start_c(long argc, char **argv)
 	for (long i = 0; i < argc; i++)
 		block[n++] = argv[i];
 	block[n++] = 0;                  /* the end of argv */
-	block[n++] = 0;                  /* and of the environment */
+	block[n++] = term;
+	block[n++] = 0;                  /* the end of the environment */
 
 	/* AT_RANDOM is what musl seeds the stack protector's canary from.
 	   The time stamp counter (on ARM64 the generic timer's, which the

@@ -111,6 +111,14 @@ SOURCES = {
         "llvm/LICENSE.TXT",
         "llvm/lib/Support/COPYRIGHT.regex",
         "llvm/lib/Support/BLAKE3/LICENSE")],
+    # LICENSE is the terms as the archive gives them; Doc/license.rst
+    # adds the notices of what CPython took in (libmpdec, expat,
+    # mimalloc, the Mersenne Twister, dtoa ...); the HACL* digests,
+    # which it does not list, carry theirs in each file
+    "python": [("python/Python-*.tar.xz", "LICENSE", "file"),
+               ("python/Python-*.tar.xz", "Doc/license.rst", "file"),
+               ("python/Python-*.tar.xz", "Modules/_hacl/Hacl_Hash_SHA2.c",
+                "comment")],
 }
 
 # Not under third_party/, so not in its table, but handed out all the same

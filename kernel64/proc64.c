@@ -412,8 +412,11 @@ int64_t proc64_exec(struct regs *r, const char *name, uint64_t len,
  * read from a file. The kernel does this at startup and the shell on
  * request - and it is exactly the same path.
  */
+/* The name is a path, as exec takes it: a program on the disk is named
+   by where it lies (/usr/bin/python3), not only by an initrd's 15
+   letters. The task's own name, which ps shows, is cut short later. */
 struct spawn_req {
-    char name[16];
+    char name[FS_PATH_MAX];
     struct args64 *args;        /* the request's own copy */
     int quiet;
     int anycore;                /* 1 = any core is allowed to run it */
@@ -422,7 +425,7 @@ struct spawn_req {
 static void spawn_thread(void *arg)
 {
     struct spawn_req *req = (struct spawn_req *)arg;
-    char name[16];
+    char name[FS_PATH_MAX];
     struct args64 *args = req->args;
     int quiet = req->quiet;
 

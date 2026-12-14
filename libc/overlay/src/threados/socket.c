@@ -82,7 +82,10 @@
 #define SOCK_BASE 512                /* above them, under FD_SETSIZE */
 #define SOCKS     32
 #define VFILE_BASE (SOCK_BASE + SOCKS)
-#define VFILES    16
+/* Made-up files and directories open at once: a walk through a tree by
+   descriptors (Python's shutil.rmtree, os.fwalk) holds one for each
+   directory between the top and where it is */
+#define VFILES    64
 
 /* unix.c */
 NET_HIDDEN int __tos_unix_owns(long fd);
@@ -92,6 +95,8 @@ NET_HIDDEN long __tos_unix(long n, long fd, long b, long c, long d, long e,
 NET_HIDDEN short __tos_unix_events(int fd, short want);
 NET_HIDDEN short __tos_pipe_events(int fd, short want, int writer);
 NET_HIDDEN void __tos_unix_wait(const int *fds, int n, long ms);
+/* syscall.c: what the file system says is at a path */
+NET_HIDDEN long __tos_stat_path(const char *path, struct kstat *st);
 NET_HIDDEN int __tos_unix_want(int fd, short events);
 
 #define K_PIPE_R 2                   /* FDK_POTOK_R, kernel64/task64.h */
@@ -163,11 +168,15 @@ static struct sk *sock_of(long fd)
    musl has getrandom() - Mbed TLS asks for it only from glibc - open
    the file instead.
    big: a file too large for data[], on the heap - the CA bundle.
-   dir: a directory's entries, as getdents64 hands them out (big). */
+   dir: a directory's entries, as getdents64 hands them out (big), and
+   path: where that directory is, whole from the root - what openat and
+   the other calls given a directory's descriptor take a name beside,
+   and what fstat on it asks the file system about. */
 static struct vf {
 	int used, random, dir;
 	char data[64];
 	char *big;
+	char *path;
 	int len, pos;
 } vfiles[VFILES];
 
@@ -581,15 +590,23 @@ static long open_font_dir(void)
 		return -ENOMEM;
 	}
 	long fd = vfile_of_buffer(buf, len);
-	if (fd >= 0)
+	if (fd >= 0) {
 		vfiles[fd - VFILE_BASE].dir = 1;
+		vfiles[fd - VFILE_BASE].path = strdup(FONT_DIR);
+	}
 	return fd;
 }
 
+/* The path is whole from the root (syscall.c makes it so): it is kept
+   for as long as the descriptor is open, and a name beside the
+   descriptor means the same after a chdir as before */
 NET_HIDDEN long __tos_open_dir(const char *path)
 {
 	if (is_font_dir(path))
 		return open_font_dir();
+	char *keep = strdup(path);
+	if (!keep)
+		return -ENOMEM;
 	char *buf = NULL;
 	int len = 0, cap = 0;
 	int bad = add_record(&buf, &len, &cap, ".", DT_DIR, 1) ||
@@ -609,22 +626,65 @@ NET_HIDDEN long __tos_open_dir(const char *path)
 	   empty one ends at once with 0 */
 	if (!bad && got < 0 && !cursor) {
 		free(buf);
+		free(keep);
 		long why = tos(T_FSERRNO, 0, 0, 0, 0);
 		return why > 0 && why < 4096 ? -why : -ENOTDIR;
 	}
 	if (bad) {
 		free(buf);
+		free(keep);
 		return -ENOMEM;
 	}
 	long fd = vfile_new(0);
 	if (fd < 0) {
 		free(buf);
+		free(keep);
 		return fd;
 	}
 	struct vf *v = &vfiles[fd - VFILE_BASE];
 	v->dir = 1;
 	v->big = buf;
 	v->len = len;
+	v->path = keep;
+	return fd;
+}
+
+/* The directory a descriptor stands for, or 0 when it is none of these */
+NET_HIDDEN const char *__tos_dir_path(long fd)
+{
+	struct vf *v = vfile_of(fd);
+	return v && v->dir ? v->path : 0;
+}
+
+/* A second descriptor for the same thing (F_DUPFD): a copy, with its
+   own position - which is what readdir on a copy of a directory's
+   descriptor wants (Python's scandir on a descriptor duplicates it
+   and lists the copy). Nothing here is written through a descriptor,
+   so the copy cannot say anything the first would not. */
+static long vfile_dup(const struct vf *v)
+{
+	char *big = 0, *path = 0;
+	if (v->big && !(big = malloc(v->len ? v->len : 1)))
+		return -ENOMEM;
+	if (v->big)
+		memcpy(big, v->big, v->len);
+	if (v->path && !(path = strdup(v->path))) {
+		free(big);
+		return -ENOMEM;
+	}
+	long fd = vfile_new(v->random);
+	if (fd < 0) {
+		free(big);
+		free(path);
+		return fd;
+	}
+	struct vf *c = &vfiles[fd - VFILE_BASE];
+	c->dir = v->dir;
+	memcpy(c->data, v->data, sizeof(c->data));
+	c->big = big;
+	c->path = path;
+	c->len = v->len;
+	c->pos = v->pos;
 	return fd;
 }
 
@@ -1392,12 +1452,20 @@ static long vfile_call(struct vf *v, long n, long a, long b, long c)
 	case SYS_close:
 		lock();
 		free(v->big);
+		free(v->path);
 		v->big = 0;
+		v->path = 0;
 		v->used = 0;
 		unlock();
 		return 0;
 	case SYS_fstat: {
 		struct kstat *st = (void *)b;
+		/* A directory is what the file system says it is: the same
+		   inode as a stat of its path gives, which is how a program
+		   that walks a tree by descriptors (Python's shutil.rmtree)
+		   knows the directory it opened is the one it looked at */
+		if (v->dir && v->path)
+			return __tos_stat_path(v->path, st);
 		touch(st, sizeof(*st));
 		memset(st, 0, sizeof(*st));
 		st->st_mode = v->dir ? S_IFDIR | 0755 :
@@ -1407,7 +1475,14 @@ static long vfile_call(struct vf *v, long n, long a, long b, long c)
 		return 0;
 	}
 	case SYS_fcntl:
-		return c == F_GETFL ? O_RDONLY : 0;
+		switch (b) {
+		case F_GETFL:
+			return O_RDONLY;
+		case F_DUPFD:
+		case F_DUPFD_CLOEXEC:
+			return vfile_dup(v);
+		}
+		return 0;
 	}
 	return -EBADF;
 }

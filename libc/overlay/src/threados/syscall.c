@@ -71,6 +71,8 @@ long __tos_open_virtual(const char *path);
 __attribute__((__visibility__("hidden")))
 long __tos_open_dir(const char *path);
 __attribute__((__visibility__("hidden")))
+const char *__tos_dir_path(long fd);
+__attribute__((__visibility__("hidden")))
 long __tos_stat_virtual(const char *path, struct kstat *st);
 
 /* src/threados/unix.c: Unix socket pairs, which are kernel descriptors */
@@ -547,6 +549,33 @@ static int is_dir(const char *p)
 	return kstat_path(p, &ks) == 0 && ks.type == T_DT_DIR;
 }
 
+static long do_getcwd(char *buf, size_t size);
+
+/* A directory's descriptor (socket.c) keeps where the directory is,
+   whole from the root: a name given beside it later (openat, unlinkat)
+   has to mean the same after a chdir as before */
+static long open_dir(const char *path)
+{
+	if (path[0] == '/')
+		return __tos_open_dir(path);
+	char cwd[T_PATH], whole[T_PATH];
+	long n = do_getcwd(cwd, sizeof(cwd));
+	if (n <= 0)
+		return -ENOENT;
+	n--;                             /* without its zero */
+	size_t pn = slen(path);
+	if (!strcmp(path, ".") || !pn)
+		return __tos_open_dir(cwd);
+	if ((size_t)n + 1 + pn + 1 > sizeof(whole))
+		return -ENAMETOOLONG;
+	memcpy(whole, cwd, n);
+	if (n == 1)                      /* the root: no second slash */
+		n = 0;
+	whole[n] = '/';
+	memcpy(whole + n + 1, path, pn + 1);
+	return __tos_open_dir(whole);
+}
+
 static long do_open(const char *path, int flags, unsigned mode)
 {
 	char buf[T_PATH];
@@ -573,7 +602,7 @@ static long do_open(const char *path, int flags, unsigned mode)
 	if ((flags & O_TMPFILE) == O_TMPFILE)
 		return -EOPNOTSUPP;
 	if (flags & O_DIRECTORY)
-		return acc != O_RDONLY ? -EISDIR : __tos_open_dir(path);
+		return acc != O_RDONLY ? -EISDIR : open_dir(path);
 	if ((flags & O_CREAT) && (flags & O_EXCL)) {
 		long fd = tos(T_OPEN, (long)path, slen(path), 0, 0);
 		if (fd >= 0) {
@@ -600,7 +629,7 @@ static long do_open(const char *path, int flags, unsigned mode)
 	long fd2 = tos(T_OPEN2, (long)path, slen(path), how2, mode & 07777);
 	if (fd2 != -ENOSYS) {
 		if (fd2 == -EISDIR && acc == O_RDONLY)
-			return __tos_open_dir(path);
+			return open_dir(path);
 		/* a file the system makes up when the disk has none
 		   (/etc/resolv.conf, /dev/urandom: socket.c) */
 		if (fd2 < 0 && acc == O_RDONLY && !(flags & O_CREAT)) {
@@ -627,7 +656,7 @@ static long do_open(const char *path, int flags, unsigned mode)
 		return -EACCES;
 	if (fd < 0) {
 		if (is_dir(path))
-			return acc == O_RDONLY ? __tos_open_dir(path) : -EISDIR;
+			return acc == O_RDONLY ? open_dir(path) : -EISDIR;
 		/* a file the system makes up when the disk has none
 		   (/etc/resolv.conf, socket.c) */
 		if (acc == O_RDONLY && !(flags & O_CREAT)) {
@@ -697,6 +726,11 @@ static long do_fstat(int fd, struct kstat *st)
 {
 	struct fdinfo fi;
 	touch(st, sizeof(*st));
+	/* 2 unassigned is wherever 1 goes - a pipe, when a parent took the
+	   child's output (Python's subprocess): it is that pipe that fstat
+	   describes, as writes go there. Python checks its standard
+	   streams so as it starts, and ended at once with EBADF. */
+	fd = out_fd(fd);
 	if (fd < 0 || fd >= T_FDS || fdinfo(fd, &fi) < 0)
 		return -EBADF;
 	switch (fi.kind) {
@@ -774,6 +808,14 @@ static long do_stat_how(const char *path, struct kstat *st, int nofollow)
 }
 
 static long do_stat(const char *path, struct kstat *st)
+{
+	return do_stat_how(path, st, 0);
+}
+
+/* For socket.c: fstat on a directory's descriptor is a stat of where
+   the directory is */
+__attribute__((__visibility__("hidden")))
+long __tos_stat_path(const char *path, struct kstat *st)
 {
 	return do_stat_how(path, st, 0);
 }
@@ -885,6 +927,17 @@ static long do_ioctl(int fd, unsigned long req, void *arg)
 		return -EBADF;
 	if (!tty && kind_of(fd) == K_USOCK)
 		return __tos_unix(SYS_ioctl, fd, req, (long)arg, 0, 0, 0);
+	/* Non-blocking by ioctl rather than fcntl: Python's
+	   os.set_blocking() asks so, for the pipes subprocess writes a
+	   child's input into */
+	if (req == FIONBIO) {
+		if (kind_of(fd) < 0 && !tty)
+			return -EBADF;
+		touch(arg, sizeof(int));
+		int on = *(int *)arg;
+		set_flags(fd, (flags_of(fd) & ~O_NONBLOCK) | (on ? O_NONBLOCK : 0));
+		return 0;
+	}
 	if (!tty)
 		return -ENOTTY;
 	if (req == TIOCGWINSZ) {
@@ -1047,6 +1100,37 @@ static long do_getcwd(char *buf, size_t size)
 	if ((size_t)r + 1 >= size && size < 256)
 		return -ERANGE;
 	return r + 1;                    /* Linux counts the zero */
+}
+
+/* A name given beside a directory's descriptor - openat, unlinkat and
+   the rest - as the path the kernel takes: the directory the descriptor
+   was opened on, then the name. A name from the root, or one beside
+   AT_FDCWD, is taken as it is. *name is changed to point into buf.
+   These calls used to take a relative name from the working directory
+   whatever descriptor came with it, so unlinkat(dir, "x") removed the
+   working directory's x. */
+static long at_name(long dirfd, const char **name, char *buf)
+{
+	const char *p = *name;
+	int e = path_ok(p);
+	if (e)
+		return e;
+	if (dirfd == AT_FDCWD || p[0] == '/')
+		return 0;
+	touch(p, slen(p) + 1);
+	const char *dir = __tos_dir_path(dirfd);
+	if (!dir)
+		return kind_of(dirfd) > K_NONE ? -ENOTDIR : -EBADF;
+	size_t dn = slen(dir), pn = slen(p);
+	if (dn + 1 + pn + 1 > T_PATH)
+		return -ENAMETOOLONG;
+	memcpy(buf, dir, dn);
+	if (dn == 1)                     /* the root: no second slash */
+		dn = 0;
+	buf[dn] = '/';
+	memcpy(buf + dn + 1, p, pn + 1);
+	*name = buf;
+	return 0;
 }
 
 /* --- Memory -------------------------------------------------------- */
@@ -1795,26 +1879,33 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 		do_lseek(a, at, SEEK_SET);
 		return r;
 	}
-	case SYS_openat:
-		if (a != AT_FDCWD && ((const char *)b)[0] != '/')
-			return -ENOSYS;
-		return do_open((const char *)b, c, d);
+	case SYS_openat: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : do_open(name, c, d);
+	}
 	case SYS_close:      return do_close(a);
 	case SYS_lseek:      return do_lseek(a, b, c);
 	case SYS_fstat:      return do_fstat(a, (struct kstat *)b);
-	case SYS_newfstatat:
-		if ((d & AT_EMPTY) && !*(const char *)b)
-			return do_fstat(a, (struct kstat *)c);
-		if (a != AT_FDCWD && ((const char *)b)[0] != '/')
-			return -ENOSYS;
-		return do_stat_how((const char *)b, (struct kstat *)c,
-		                   (d & AT_SYMLINK_NOFOLLOW) != 0);
+	case SYS_newfstatat: {
+		if ((d & AT_EMPTY) && b && !*(const char *)b)
+			return a >= T_FDS ? __tos_net(SYS_fstat, a, c, 0, 0, 0, 0)
+			                  : do_fstat(a, (struct kstat *)c);
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : do_stat_how(name, (struct kstat *)c,
+		                           (d & AT_SYMLINK_NOFOLLOW) != 0);
+	}
 	case SYS_statx:      return -ENOSYS;   /* musl falls back to fstatat */
 	case SYS_faccessat:
-	case SYS_faccessat2:
-		if (a != AT_FDCWD && ((const char *)b)[0] != '/')
-			return -ENOSYS;
-		return do_access((const char *)b, c);
+	case SYS_faccessat2: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : do_access(name, c);
+	}
 	case SYS_ioctl:      return do_ioctl(a, b, (void *)c);
 	case SYS_fcntl:      return do_fcntl(a, b, c);
 	case SYS_dup:        return do_dupfd(a, 3);
@@ -1875,13 +1966,39 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 	}
 	case SYS_getcwd:     return do_getcwd((char *)a, b);
 	case SYS_chdir:      return name_call(T_CHDIR, (const char *)a);
-	case SYS_mkdirat:    return do_mkdir((const char *)b, c);
-	case SYS_unlinkat:
-		return do_remove((const char *)b, (c & AT_REMOVEDIR) != 0);
+	case SYS_fchdir: {
+		const char *dir = __tos_dir_path(a);
+		if (!dir)
+			return kind_of(a) > K_NONE ? -ENOTDIR : -EBADF;
+		return name_call(T_CHDIR, dir);
+	}
+	case SYS_mkdirat: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : do_mkdir(name, c);
+	}
+	case SYS_unlinkat: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : do_remove(name, (c & AT_REMOVEDIR) != 0);
+	}
 	case SYS_renameat:
-	case SYS_renameat2:  return do_rename((const char *)b, (const char *)d);
-	case SYS_readlinkat:
-		return do_readlink((const char *)b, (char *)c, d);
+	case SYS_renameat2: {
+		char at1[T_PATH], at2[T_PATH];
+		const char *from = (const char *)b, *to = (const char *)d;
+		long e = at_name(a, &from, at1);
+		if (!e)
+			e = at_name(c, &to, at2);
+		return e ? e : do_rename(from, to);
+	}
+	case SYS_readlinkat: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : do_readlink(name, (char *)c, d);
+	}
 	case SYS_umask: {
 		long old = tos(T_UMASK, a & 0777, 0, 0, 0);
 		return old < 0 ? 022 : old;
@@ -1895,31 +2012,43 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 		long r = tos(T_CHMOD, a, 0, b & 07777, 0);
 		return r == -ENOSYS ? 0 : r;
 	}
-	case SYS_fchmodat:
-		if (a != AT_FDCWD && ((const char *)b)[0] != '/')
-			return -ENOSYS;
-		return path_call(T_CHMOD, (const char *)b, c & 07777, 0, 0);
-	case SYS_fchownat:
-		if (a != AT_FDCWD && ((const char *)b)[0] != '/')
-			return -ENOSYS;
-		return path_call(T_CHOWN, (const char *)b, (int)c, (int)d, 0);
+	case SYS_fchmodat: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : path_call(T_CHMOD, name, c & 07777, 0, 0);
+	}
+	case SYS_fchownat: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = at_name(a, &name, at);
+		return e ? e : path_call(T_CHOWN, name, (int)c, (int)d, 0);
+	}
 	case SYS_fchown: {
 		long r = tos(T_CHOWN, a, 0, (int)b, (int)c);
 		return r == -ENOSYS ? 0 : r;
 	}
-	case SYS_utimensat:
-		if (b && a != AT_FDCWD && ((const char *)b)[0] != '/')
-			return -ENOSYS;
-		return do_utimens(a, (const char *)b, (const struct timespec *)c);
-	case SYS_linkat:
-		if ((a != AT_FDCWD && ((const char *)b)[0] != '/') ||
-		    (c != AT_FDCWD && ((const char *)d)[0] != '/'))
-			return -ENOSYS;
-		return do_link((const char *)b, (const char *)d, T_LINK);
-	case SYS_symlinkat:
-		if (b != AT_FDCWD && ((const char *)c)[0] != '/')
-			return -ENOSYS;
-		return do_link((const char *)a, (const char *)c, T_SYMLINK);
+	case SYS_utimensat: {
+		char at[T_PATH];
+		const char *name = (const char *)b;
+		long e = name ? at_name(a, &name, at) : 0;
+		return e ? e : do_utimens(a, name, (const struct timespec *)c);
+	}
+	case SYS_linkat: {
+		char at1[T_PATH], at2[T_PATH];
+		const char *from = (const char *)b, *to = (const char *)d;
+		long e = at_name(a, &from, at1);
+		if (!e)
+			e = at_name(c, &to, at2);
+		return e ? e : do_link(from, to, T_LINK);
+	}
+	case SYS_symlinkat: {
+		/* the target is what the link says, never resolved here */
+		char at[T_PATH];
+		const char *name = (const char *)c;
+		long e = at_name(b, &name, at);
+		return e ? e : do_link((const char *)a, name, T_SYMLINK);
+	}
 
 	case SYS_brk:        return do_brk(a);
 	case SYS_mmap:       return do_mmap(a, b, c, d, e, f);

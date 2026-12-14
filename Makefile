@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python
 
 all: kernel64
 
@@ -2300,6 +2300,115 @@ $(CLANG_SDK)/done.stamp: $(LLVM_OBJ)/bin/llvm.stripped $(LLVM_RT_LIB) \
 	touch $@
 
 clang: $(CLANG_SDK)/done.stamp
+
+# Python: CPython from its release archive, built twice. Once for this
+# machine, because building CPython for another one runs the same
+# version of Python here (freezing the modules the interpreter starts
+# with, compiling the standard library to bytecode) - and the tests
+# compare what a script prints on ThreadOS with what it prints on it.
+# Then for ThreadOS, static like every program: the C modules are built
+# into the interpreter (MODULE_BUILDTYPE=static), there being no shared
+# objects to load, with the libraries' OpenSSL, SQLite, libffi and zlib;
+# decimal's libmpdec, expat and the HACL* digests come with CPython.
+# Not built: what needs a library ThreadOS lacks (curses, readline,
+# Tk, the dbm databases, bz2, lzma, zstd, uuid) and the test suite.
+#
+# It is not in the default build: `make python` lays out the files it
+# runs with (BUILD/python-sdk, as they lie on a ThreadOS disk), which
+# t_python copies onto the disk it boots from.
+#
+# CPython's makefiles have a VERSION of their own (3.15), and a make
+# hands its command line to the makes under it - the release build's
+# VERSION=<update number> would win there - so each is given it.
+PY_VER     := 3.15.3
+PY_MAJMIN  := $(basename $(PY_VER))
+PY_SHA256  := 56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8
+PY_TAR     := third_party/python/Python-$(PY_VER).tar.xz
+PY_DIR     := $(BUILD)/python
+PY_SRC     := $(PY_DIR)/Python-$(PY_VER)
+PY_HOST    := $(PY_DIR)/host
+PY_OBJ     := $(PY_DIR)/$(TCPU)
+PY_SDK     := $(BUILD)/python-sdk
+PY_MAKE    := $(MAKE) VERSION=$(PY_MAJMIN)
+# Left out of the standard library: IDLE, turtle and their Tk, which
+# ThreadOS does not have, and ensurepip, which carries pip's own
+# archive - a program of other people's, with the libraries it vendors
+PY_TRIM    := idlelib tkinter turtledemo turtle.py ensurepip
+
+$(PY_SRC)/unpacked.stamp: $(PY_TAR)
+	sha256sum $< | grep -q '^$(PY_SHA256) ' || \
+	    { echo "$<: not CPython $(PY_VER)'s archive"; exit 1; }
+	rm -rf $(PY_SRC) && mkdir -p $(PY_DIR)
+	tar -xJf $< -C $(PY_DIR)
+	touch $@
+
+# This machine's Python, with the libmpdec in CPython's archive rather
+# than one the machine may not have: decimal in C, as on ThreadOS
+$(PY_HOST)/python: $(PY_SRC)/unpacked.stamp
+	rm -rf $(PY_HOST) && mkdir -p $(PY_HOST)
+	cd $(PY_HOST) && $(abspath $(PY_SRC))/configure --without-ensurepip \
+	    --with-system-libmpdec=no --disable-test-modules \
+	    > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+	$(PY_MAKE) -C $(PY_HOST) > $(PY_HOST)/make.log 2>&1 || \
+	    { tail -40 $(PY_HOST)/make.log; exit 1; }
+
+# configure cannot look at a ThreadOS machine's files, and will not
+# guess whether it has /dev/ptmx: config.site answers (it has not).
+# It also asks the compiler for its multiarch name and stops when that
+# is not the triplet it works out for the host - the machine's gcc
+# names its own C library's, x86_64-linux-gnu - so the compiler it is
+# given answers for musl and is threados-cc otherwise.
+$(PY_OBJ)/Makefile: $(PY_SRC)/unpacked.stamp $(PY_HOST)/python $(TOS_CC) \
+                    $(OPENSSL_A) $(LIBFFI_A) $(LIBS64_SQLITE) $(LIBS64_ZLIB)
+	rm -rf $(PY_OBJ) && mkdir -p $(PY_OBJ)
+	printf 'ac_cv_file__dev_ptmx=no\nac_cv_file__dev_ptc=no\n' \
+	    > $(PY_OBJ)/config.site
+	printf '#!/bin/sh\ncase "$$1" in --print-multiarch|-print-multiarch) echo %s-linux-musl; exit 0 ;; esac\nexec %s "$$@"\n' \
+	    $(TCPU) $(abspath $(TOS_CC)) > $(PY_OBJ)/cc
+	chmod +x $(PY_OBJ)/cc
+	cd $(PY_OBJ) && CONFIG_SITE=$(abspath $(PY_OBJ))/config.site \
+	    $(LIBS64_PC) MODULE_BUILDTYPE=static \
+	    $(abspath $(PY_SRC))/configure --host=$(THOST) \
+	    --build=x86_64-pc-linux-gnu \
+	    --with-build-python=$(abspath $(PY_HOST))/python --prefix=/usr \
+	    --disable-shared --disable-ipv6 --without-ensurepip \
+	    --disable-test-modules --with-system-libmpdec=no \
+	    --with-openssl=$(abspath $(LIBS64)) CC=$(abspath $(PY_OBJ))/cc \
+	    CXX=false AR=$(AR) > configure.log 2>&1 || \
+	    { tail -40 configure.log; exit 1; }
+
+# make knows which of CPython's files changed; the C library it cannot
+# see, so the interpreter is linked again every time this runs
+$(PY_OBJ)/python: $(PY_OBJ)/Makefile $(LIBC64)
+	rm -f $@
+	$(PY_MAKE) -C $(PY_OBJ) > $(PY_OBJ)/make.log 2>&1 || \
+	    { tail -40 $(PY_OBJ)/make.log; exit 1; }
+
+# The interpreter as /usr/bin/python3.15, with python3 and python
+# pointing at it, and the standard library under /usr/lib/python3.15,
+# compiled to bytecode once, unoptimised (-O and -OO are hardly used,
+# and their copies would double it) - where CPython looks for it,
+# beside the program
+$(PY_SDK)/done.stamp: $(PY_OBJ)/python
+	rm -rf $(PY_SDK) $(PY_DIR)/inst
+	$(PY_MAKE) -C $(PY_OBJ) libinstall DESTDIR=$(abspath $(PY_DIR))/inst \
+	    > $(PY_OBJ)/install.log 2>&1 || \
+	    { tail -40 $(PY_OBJ)/install.log; exit 1; }
+	mkdir -p $(PY_SDK)/usr/bin $(PY_SDK)/usr/lib
+	$(STRIP) -o $(PY_SDK)/usr/bin/python$(PY_MAJMIN) $(PY_OBJ)/python
+	ln -s python$(PY_MAJMIN) $(PY_SDK)/usr/bin/python3
+	ln -s python$(PY_MAJMIN) $(PY_SDK)/usr/bin/python
+	mv $(PY_DIR)/inst/usr/lib/python$(PY_MAJMIN) $(PY_SDK)/usr/lib/
+	cd $(PY_SDK)/usr/lib/python$(PY_MAJMIN) && rm -rf $(PY_TRIM)
+	# empty - every module is inside the program - but CPython looks
+	# for it to know where it is installed, and warns on every start
+	# without it
+	mkdir -p $(PY_SDK)/usr/lib/python$(PY_MAJMIN)/lib-dynload
+	find $(PY_SDK)/usr/lib/python$(PY_MAJMIN) -name '*.opt-[12].pyc' -delete
+	rm -rf $(PY_DIR)/inst
+	touch $@
+
+python: $(PY_SDK)/done.stamp
 
 # VERSION orders signed updates monotonically. VERSION_LABEL is the
 # SemVer-style version shown to people; releases stay in the 0.x

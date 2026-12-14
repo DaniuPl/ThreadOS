@@ -14933,3 +14933,51 @@ works and is checked by `make test`.
       hw/input/ps2.c), not one caught in the act. The groups that click
       the most (ginstal, freshinstall, welcome, files, login) pass
       with it.
+- [x] **Python: CPython 3.15.3 runs on ThreadOS** (Makefile `make
+      python`, third_party/python/, kernel64/shell64.c,
+      kernel64/proc64.c, libc/overlay/crt/crt1.c,
+      libc/overlay/src/threados/socket.c and syscall.c,
+      scripts/tests/t_python.py)
+      CPython's release archive is built twice by the Makefile: for
+      this machine, because building it for another one runs the same
+      version here, and for ThreadOS against musl, static, with every C
+      module of the standard library inside the one program and the
+      libraries' OpenSSL, SQLite, libffi and zlib. `make python` lays it
+      out as it lies on a disk: /usr/bin/python3.15 with python3 and
+      python pointing at it, the standard library in
+      /usr/lib/python3.15 (without IDLE, turtle, Tk and ensurepip),
+      and an empty lib-dynload beside it: CPython finds its prefix by
+      that directory and, without it, warned on every start that it
+      could not find its platform libraries. It is not in the default
+      build. Getting it to run found bugs below
+      it. The kernel shell's `run` and the kernel's spawn kept 15
+      letters of a program's name, so /usr/bin/python3 became
+      /usr/bin/python; they now take a path. The overlay's directory
+      descriptors forgot their path: fstat on one gave inode 0,
+      fstatat and the *at() calls took a name from the working
+      directory whatever descriptor came with it (unlinkat(dir, "x")
+      removed the working directory's x), fchdir was missing, and
+      F_DUPFD on one returned 0 - shutil.rmtree, which walks a tree by
+      descriptors, refused to remove anything. They now keep the
+      directory's whole path, and the calls name files beside it.
+      ioctl(FIONBIO) was refused (subprocess sets a child's input pipe
+      non-blocking with it), and fstat(2) failed in a child whose 2
+      follows a piped 1 (Python checks its standard streams as it
+      starts). Every program now starts with TERM=dumb in its
+      environment: the consoles show text only, and Python coloured
+      its tracebacks with escape sequences. t_python boots a disk with
+      the files on it and runs, in the kernel's shell, `--version`, a
+      line given with -c (which has to start without a warning about
+      its files) and scripts/tests/python/pyprog.py - numbers
+      to the last digit, decimal, re, unicodedata, json, hashes, zlib,
+      random with a seed, datetime, tomllib, csv, pickle, sqlite, eight
+      threads and a pool, files and directories, child processes with
+      pipes, TCP and TLS to servers on the host, asyncio and ctypes -
+      whose 49 lines must be the lines the same release prints on the
+      host's Linux, as must the file it writes, read off the disk
+      afterwards; and a script that fails, whose traceback must name
+      the file and lines, the exception and exit code 1. Without each
+      fix the test fails: the program is not found, rmtree and the
+      pipes fail, the traceback is in colour, the start warns. The
+      licence of CPython (LICENSE, and Doc/license.rst with the notices
+      of what it carries inside) is in LICENSES.txt.
