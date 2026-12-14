@@ -193,7 +193,10 @@ static int win;
 static int cw = 760, ch = 520;
 static struct install_info side;  /* the look beside the other system */
 static struct install_info whole; /* the look at the whole disk */
-static int chosen = -1;           /* INST_ALONGSIDE, INST_WHOLE, or none */
+static struct install_info fresh; /* beside, ThreadOS's partition emptied */
+static int chosen = -1;           /* INST_ALONGSIDE, INST_FRESH, INST_WHOLE,
+                                     or none */
+static int afresh;                /* beside, and start ThreadOS afresh */
 static int disk = -1;             /* which one; -1 the one in use */
 static int step;                  /* the next step to take */
 static int failed_at = -1;
@@ -212,9 +215,14 @@ static int polish;                /* the language this boot speaks */
 static char version[48];
 static uint32_t ram_kib;
 
+static struct install_info *plan_of(int mode)
+{
+    return mode == INST_WHOLE ? &whole : mode == INST_FRESH ? &fresh : &side;
+}
+
 static const struct install_info *plan(void)
 {
-    return chosen == INST_WHOLE ? &whole : &side;
+    return plan_of(chosen);
 }
 
 /* --- small things ------------------------------------------------------ */
@@ -341,6 +349,7 @@ static void centre_d(int base, const char *s, uint32_t c, int font, int px)
 #define H_KEEP     12
 #define H_AGAIN    13
 #define H_GIVE_UP  14
+#define H_FRESH    15
 
 #define HOT_MAX 16
 static struct { int x, y, w, h, id; } hot[HOT_MAX];
@@ -659,7 +668,13 @@ static void disk_bar(const struct install_info *in, int x, int y, int total,
             ud_round(win, x, y, w[i], h, 4, esp ? C_PART_ESP : C_PART);
             part_name(pt, a);
             int at = add(a, len(a), " · ");
-            if (after && esp) {
+            if (after && chosen == INST_FRESH &&
+                s[i].part == (int)fresh.ours_index - 1) {
+                /* ours from before: the same place, nothing left in it */
+                ud_fill(win, x, y + h - 3, w[i], 3, C_DANGER);
+                add(a, at, L("emptied", "wyczyszczona"));
+                seg_text(x, y, w[i], h, a, C_DANGER_TEXT, UD_BOLD);
+            } else if (after && esp) {
                 ud_fill(win, x, y + h - 3, w[i], 3, C_ACCENT);
                 seg_text(x, y, w[i], h, "EFI + ThreadOS", C_PART_TEXT, UD_BOLD);
             } else if (after) {
@@ -859,7 +874,9 @@ static const char *problem_hint(uint32_t why)
 static void mode_card(int x, int y, int w, int h, int mode)
 {
     const struct install_info *in = mode == INST_WHOLE ? &whole : &side;
-    int on = chosen == mode, danger = mode == INST_WHOLE;
+    int on = chosen == mode ||
+             (mode == INST_ALONGSIDE && chosen == INST_FRESH);
+    int danger = mode == INST_WHOLE;
     uint32_t c = danger ? C_DANGER : C_ACCENT;
     int pad = big ? 20 : 14, ring = big ? 18 : 16;
     int tpx = big ? 18 : 15, bpx = M(BODY_PX), line = M(BODY_LINE);
@@ -914,6 +931,9 @@ static void disk_line(int base, int px, int with_mode)
     if (with_mode)
         at = add(line, add(line, 0, chosen == INST_WHOLE
                                         ? L("The whole disk", "Cały dysk")
+                                        : chosen == INST_FRESH
+                                        ? L("ThreadOS afresh",
+                                            "ThreadOS od nowa")
                                         : L("Beside the other system",
                                             "Obok innego systemu")),
                  " · ");
@@ -938,6 +958,52 @@ static void disk_line(int base, int px, int with_mode)
     }
 }
 
+/* Under the cards, when this disk has a partition of ours from an
+   earlier installation: beside the other system as the card says, and
+   that partition emptied as well - the one way to see the Welcome
+   again without taking the other system's disk. Installed beside, the
+   old partition keeps its accounts, and the new system starts at their
+   lock screen. Returns how tall it is, 0 when it is not there. */
+static int fresh_row(int x, int y, int w)
+{
+    if (!fresh.ok)
+        return 0;
+    int on = chosen == INST_FRESH, h = big ? 60 : 46, pad = big ? 18 : 12;
+    int tpx = big ? 15 : 13, bpx = M(SMALL_PX), box = big ? 20 : 16;
+    ud_round(win, x, y, w, h, 14, on ? C_DANGER : C_CARD_LINE);
+    ud_round(win, x + 2, y + 2, w - 4, h - 4, 12, on ? 0x1E1215 : C_CARD);
+    int bx = x + pad, by = y + (h - box) / 2;
+    ud_round(win, bx, by, box, box, 5, on ? C_DANGER : C_RING_OFF);
+    if (on) {
+        /* a tick, as the done screen's, in sixteenths of a pixel */
+        ud_line(win, bx + box * 5 / 20, by + box * 10 / 20,
+                bx + box * 9 / 20, by + box * 14 / 20, 2 * 16, 0xFFFFFF);
+        ud_line(win, bx + box * 9 / 20, by + box * 14 / 20,
+                bx + box * 15 / 20, by + box * 6 / 20, 2 * 16, 0xFFFFFF);
+    } else {
+        ud_round(win, bx + 2, by + 2, box - 4, box - 4, 3, C_CARD);
+    }
+    int tx = bx + box + 14, top = y + (h - (tpx + 6 + bpx)) / 2;
+    text_l(tx, top + tpx, "Start ThreadOS afresh",
+           on ? C_DANGER_TEXT : C_TEXT, UD_BOLD, tpx);
+    /* which partition, at the right: it is the one thing on the disk
+       this changes beyond the card's way */
+    char which[48];
+    int at = add(which, 0, "ThreadOS · #");
+    at = addnum(which, at, fresh.ours_index);
+    add_size_mib(which, add(which, at, " · "), fresh.ours_mib);
+    int ww = ud_width(which, UD_MONO, bpx);
+    text_d(x + w - pad - ww, top + tpx, which, on ? C_DANGER_TEXT : C_DIM,
+           UD_MONO, bpx);
+    ud_clip(win, tx, y, x + w - pad - tx, h);
+    text_l(tx, top + tpx + 6 + bpx,
+           "Its partition is emptied: accounts, settings and files. It starts again at the Welcome.",
+           on ? C_DANGER_TEXT : C_QUIET, UD_SANS, bpx);
+    ud_unclip(win);
+    hot_add(x, y, w, h, H_FRESH);
+    return h;
+}
+
 static void draw_where(void)
 {
     char line[96];
@@ -956,6 +1022,9 @@ static void draw_where(void)
     /* the disk, now and after: one bar each, the same scale */
     int pw = WIDE < cw - 2 * M(EDGE) ? WIDE : cw - 2 * M(EDGE);
     int px = (cw - pw) / 2, py = my + mh + (big ? 30 : 14);
+    int fr = fresh_row(px, my + mh + (big ? 12 : 10), pw);
+    if (fr)
+        py = my + mh + (big ? 12 : 10) + fr + (big ? 16 : 12);
     int pad = big ? 22 : 14, lpx = M(SMALL_PX), bh = M(BAR_H);
     int ph = 2 * pad + 2 * (lpx + 6 + bh) + (big ? 18 : 10) + M(BODY_LINE) + 6;
     ud_round(win, px, py, pw, ph, 16, C_PANEL_LINE);
@@ -978,7 +1047,12 @@ static void draw_where(void)
         ud_unclip(win);
     } else {
         disk_bar(&side, x, y, w, 1);
-        if (chosen == INST_WHOLE) {
+        if (chosen == INST_FRESH) {
+            ud_disc(win, x, base - bpx / 2 - 3, 8, C_DANGER);
+            text_l(x + 16, base,
+                   "ThreadOS's partition is emptied; the other system still starts.",
+                   C_DANGER_TEXT, UD_BOLD, bpx);
+        } else if (chosen == INST_WHOLE) {
             /* the count only when there is a table to count in: a disk
                of one file system has no partitions, and "0" would say
                there is nothing to lose */
@@ -1000,7 +1074,7 @@ static void draw_where(void)
     struct button b[2] = {
         { "Back", H_BACK, B_SECOND },
         { "See what will be written", H_NEXT,
-          chosen < 0 ? B_NOT : chosen == INST_WHOLE ? B_DANGER : B_GO }
+          chosen < 0 ? B_NOT : chosen == INST_ALONGSIDE ? B_GO : B_DANGER }
     };
     bottom_buttons(b, 2);
 }
@@ -1061,6 +1135,16 @@ static void make_lists(void)
         it = new_item(wr, &nwr, "The ThreadOS partition (TFS4)", 0);
         add_size_mib(it->where, 0, in->disk_mib - esp);
     } else {
+        if (chosen == INST_FRESH) {
+            it = new_item(wr, &nwr, "ThreadOS's partition is emptied", 0);
+            at = add(it->where, 0, "#");
+            at = addnum(it->where, at, in->ours_index);
+            at = add(it->where, at, " · ");
+            at = add_size_mib(it->where, at, in->ours_mib);
+            add(it->where, at, L(" · its accounts, settings and files",
+                                 " · konta, ustawienia i pliki"));
+            it->red = 1;
+        }
         it = new_item(wr, &nwr, "threadboot, the loader", 0);
         at = add(it->where, 0, "#");
         at = addnum(it->where, at, in->esp_index);
@@ -1094,7 +1178,8 @@ static void make_lists(void)
         int shown = 0;
         for (int i = 0; i < (int)in->listed && shown < 2; i++) {
             const struct install_part *p = &in->part[i];
-            if (is_esp(p) || !p->size_mib)
+            if (is_esp(p) || !p->size_mib ||
+                (chosen == INST_FRESH && i == (int)in->ours_index - 1))
                 continue;
             it = new_item(kp, &nkp, 0, "Not read, not moved, not resized");
             part_name(p, it->what_d);
@@ -1180,7 +1265,7 @@ static void field(int x, int y, int w, int h, const char *s, uint32_t line,
 
 static const char *the_word(void)
 {
-    return chosen == INST_WHOLE ? "ERASE" : "YES";
+    return chosen == INST_ALONGSIDE ? "YES" : "ERASE";
 }
 
 static int word_typed(void)
@@ -1241,6 +1326,8 @@ static void draw_check(void)
         int ok = word_typed();
         title = chosen == INST_WHOLE
                     ? "Type ERASE, in capitals, to erase the disk and install"
+                    : chosen == INST_FRESH
+                    ? "Type ERASE, in capitals, to empty ThreadOS's partition and install"
                     : "Type YES, in capitals, to install";
         sub = "A word instead of a click: clicks are how disks get written over.";
         line = ok ? C_GOOD : tlen ? C_SAFFRON : C_ACCENT;
@@ -1260,8 +1347,8 @@ static void draw_check(void)
     }
     struct button b[2] = {
         { "Back", H_BACK, B_SECOND },
-        { chosen == INST_WHOLE ? "Erase and install" : "Install", H_GO,
-          !word_typed() ? B_NOT : chosen == INST_WHOLE ? B_DANGER : B_GO }
+        { chosen == INST_ALONGSIDE ? "Install" : "Erase and install", H_GO,
+          !word_typed() ? B_NOT : chosen == INST_ALONGSIDE ? B_GO : B_DANGER }
     };
     bottom_buttons(b, 2);
 }
@@ -1290,6 +1377,11 @@ static const char *step_what(int n)
         if (n < 3)
             return first[n < 0 ? 0 : n];
         n -= 3;
+    }
+    if (chosen == INST_FRESH) {
+        if (n == 0)
+            return "The ThreadOS partition, emptied";
+        n -= 1;
     }
     return besides[n >= 0 && n < INST_STEPS ? n : 0];
 }
@@ -1542,14 +1634,19 @@ static void draw(void)
 static void look_both(void)
 {
     sys_install_look(INST_WHOLE, disk, &whole);
+    sys_install_look(INST_FRESH, disk, &fresh);
     sys_install_look(INST_ALONGSIDE, disk, &side);
     disk = (int)side.disk;
-    if (chosen == INST_ALONGSIDE && !side.ok)
+    if (!fresh.ok)
+        afresh = 0;
+    if ((chosen == INST_ALONGSIDE || chosen == INST_FRESH) && !side.ok)
         chosen = -1;
     if (chosen == INST_WHOLE && !whole.ok)
         chosen = -1;
     if (chosen < 0 && side.ok)
         chosen = INST_ALONGSIDE;
+    if (chosen == INST_ALONGSIDE || chosen == INST_FRESH)
+        chosen = afresh ? INST_FRESH : INST_ALONGSIDE;
 }
 
 static void forget_word(void)
@@ -1572,7 +1669,7 @@ static void to_where(void)
    asked again for the way chosen, right before the first step */
 static void begin(void)
 {
-    struct install_info *in = chosen == INST_WHOLE ? &whole : &side;
+    struct install_info *in = plan_of(chosen);
     sys_install_look(chosen, disk, in);
     if (!in->ok) {
         state = S_WHERE;
@@ -1710,7 +1807,14 @@ static void press(int id)
             to_where();
         break;
     case H_BESIDE:
-        chosen = INST_ALONGSIDE;
+        chosen = afresh ? INST_FRESH : INST_ALONGSIDE;
+        break;
+    case H_FRESH:
+        /* the row is the beside way's: ticking it picks that card */
+        if (fresh.ok) {
+            afresh = !(chosen == INST_FRESH);
+            chosen = afresh ? INST_FRESH : INST_ALONGSIDE;
+        }
         break;
     case H_WHOLE:
         chosen = INST_WHOLE;
@@ -1749,8 +1853,8 @@ static void key(char c)
                 begin();
             } else {
                 forget_word();
-                note = chosen == INST_WHOLE ? "that is not the word ERASE"
-                                            : "that is not the word YES";
+                note = chosen == INST_ALONGSIDE ? "that is not the word YES"
+                                                : "that is not the word ERASE";
             }
         } else if (c == 27) {
             to_where();

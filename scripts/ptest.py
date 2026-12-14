@@ -183,10 +183,13 @@ HUGE_PAGE = (b"<p>ThreadOS TFS4: an indirect block, then a doubly indirect "
 BIG_PAGE = b"<p>ThreadOS TFS4: block after block.</p>\n" * 3000
 
 
-def make_gpt_disk(path, mib=800, esp_mib=100, third_type=None):
+def make_gpt_disk(path, mib=800, esp_mib=100, third_type=None,
+                  third_name=None):
     """A disk image with a GPT partition table on it: an EFI system
     partition, a Windows one and a Linux one - or, with third_type (the
-    sixteen raw bytes of a type GUID), a third partition of that type.
+    sixteen raw bytes of a type GUID), a third partition of that type,
+    and with third_name, of that name (the one the installer gives its
+    own: "ThreadOS").
 
     This is what a laptop's disk looks like, and the reason the test
     needs one is not the table itself - it is what must NOT happen to
@@ -208,7 +211,7 @@ def make_gpt_disk(path, mib=800, esp_mib=100, third_type=None):
         ("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", 2048 + esp,
          2048 + esp + 409600 - 1, "Windows"),
         ("0FC63DAF-8483-4772-8E79-3D69D8477DE4", 2048 + esp + 409600,
-         total - 34, "linux-root"),
+         total - 34, third_name or "linux-root"),
     ]
     ent = bytearray(128 * 128)
     for i, (t, a, b, name) in enumerate(parts):

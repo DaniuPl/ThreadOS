@@ -432,7 +432,34 @@ def mode_rect(which, screen=(SW, SH)):
     return x, my, mw, L.b(128, 100)
 
 
-def read_where(q):
+def fresh_rect(screen=(SW, SH)):
+    """The row under the cards that starts ThreadOS afresh, there when
+    the disk has a partition of ours (fresh_row): x, y, w, h"""
+    L = lay(screen)
+    x, y, w, h = mode_rect("beside", screen)
+    pw = min(gi("WIDE"), L.w - 2 * L.m("EDGE"))
+    return (L.w - pw) // 2, y + h + L.b(12, 10), pw, L.b(60, 46)
+
+
+def read_fresh(q, screen=None):
+    """That row: its name, the partition at the right (smaller, in the
+    mono face, on the name's baseline), and the line under them"""
+    screen = screen or raw(q)
+    L = lay(screen)
+    x, y, w, h = fresh_rect(screen)
+    tpx, bpx = L.b(15, 13), L.m("SMALL_PX")
+    pad, box = L.b(18, 12), L.b(20, 16)
+    top = y + (h - (tpx + 6 + bpx)) // 2
+    tx = x + pad + box + 14
+    return read_lines(q, [(top + tpx, tpx, tx, x + w // 2),
+                          (top + tpx, bpx, x + w // 2, x + w - pad, MONO),
+                          (top + tpx + 6 + bpx, bpx, tx, x + w - pad)],
+                      screen)
+
+
+def read_where(q, fresh=False):
+    """The Where screen; 'fresh' when the row that starts ThreadOS
+    afresh stands between the cards and the panel of the disk"""
     screen = raw(q)
     L = lay(screen)
     x, y, w, h = mode_rect("beside", screen)
@@ -445,6 +472,8 @@ def read_where(q):
               for i in range(3)]
     # the panel of the disk: NOW, its bar, AFTER, its bar, the line under
     py = y + h + L.b(30, 14) + L.b(22, 14)
+    if fresh:
+        py = fresh_rect(screen)[1] + L.b(60, 46) + L.b(16, 12) + L.b(22, 14)
     now = py + lpx + 6
     after = now + bar + L.b(18, 10) + lpx + 6
     x = (L.w - min(gi("WIDE"), L.w - 2 * L.m("EDGE"))) // 2 + L.b(22, 14) + 2

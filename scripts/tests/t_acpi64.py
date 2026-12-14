@@ -51,12 +51,12 @@ def main():
             # Only what 'help' printed counts: the boot already said
             # 'poweroff' (the ACPI line above), and the first console's
             # greeting is the same listing. The wait is for its last line.
-            listing = q.command("help", "'install text [whole]' - here)",
+            listing = q.command("help", "'install text [whole|fresh]' - here)",
                                 timeout=20)
             check("'help' lists the commands, 'poweroff' among them",
                   "Commands: help," in listing
                   and "reboot, poweroff" in listing
-                  and "'install text [whole]' - here)" in listing)
+                  and "'install text [whole|fresh]' - here)" in listing)
             q.type_line("poweroff")
             check("'poweroff' really switches the machine off",
                   q.wait_exit(timeout=25))

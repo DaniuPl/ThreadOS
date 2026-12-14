@@ -166,7 +166,8 @@ static void cmd_help(void)
     printk("          mic [record <s> <file>] - the microphone\n");
     printk("          format [N] - the whole disk, or partition N, as TFS4\n");
     printk("          install - ThreadOS onto this machine's disk\n");
-    printk("            (the whole screen; 'install text [whole]' - here)\n");
+    printk("            (the whole screen; 'install text [whole|fresh]' - "
+           "here)\n");
 }
 
 static void cmd_mem(void)
@@ -1247,9 +1248,10 @@ static void cmd_install_text(int mode, int disk)
                    i == (disk < 0 ? blk_current() : disk) ? "  <-" : "");
     if (!install_plan(mode, disk))
         return;
-    /* A different word for the way that destroys things. YES is what
-       one says to a question; ERASE is what one says to this. */
-    const char *word = mode == INST_WHOLE ? "ERASE" : "YES";
+    /* A different word for the ways that destroy things. YES is what
+       one says to a question; ERASE is what one says to this - to a
+       whole disk, or to ThreadOS's own accounts and files. */
+    const char *word = mode == INST_ALONGSIDE ? "YES" : "ERASE";
     printk("\nType %s (in capitals) to do it: ", word);
     read_word(answer, (int)sizeof(answer));
     if (strcmp(answer, word) != 0) {
@@ -1646,6 +1648,11 @@ static void execute(const char *line)
         cmd_install_text(INST_ALONGSIDE, -1);
     } else if (!strcmp(line, "install text whole")) {
         cmd_install_text(INST_WHOLE, -1);
+    } else if (!strcmp(line, "install text fresh")) {
+        cmd_install_text(INST_FRESH, -1);
+    } else if (starts_with(line, "install text fresh ")) {
+        cmd_install_text(INST_FRESH,
+                         (int)text_num(line + sizeof("install text fresh ") - 1) - 1);
     } else if (starts_with(line, "install text whole ")) {
         cmd_install_text(INST_WHOLE,
                          (int)text_num(line + sizeof("install text whole ") - 1) - 1);

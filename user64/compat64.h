@@ -245,15 +245,19 @@ static inline int32_t sys_snd_beep(uint32_t hz, uint32_t ms)
 #define INST_NOT_FAT   5
 #define INST_NO_ROOM   6
 #define INST_TOO_SMALL 7
+#define INST_NO_OURS   8
 
-/* Two ways, and the difference between them is everything: alongside
-   writes three files and touches nothing else; the whole disk makes a
-   new table and everything that was there is gone. */
+/* The ways, and the difference between them is everything: alongside
+   writes three files and touches nothing else; fresh does the same and
+   formats ThreadOS's own partition first; the whole disk makes a new
+   table and everything that was there is gone. */
 #define INST_ALONGSIDE 0
 #define INST_WHOLE     1
+#define INST_FRESH     2
 
 #define INST_STEPS       7
 #define INST_STEPS_WHOLE 10
+#define INST_STEPS_FRESH 8
 
 /* kernel/include/install.h's: the disk's partitions, for a picture */
 #define INST_PARTS 8
@@ -288,6 +292,8 @@ struct install_info {
     uint32_t apps;
     uint32_t listed;
     struct install_part part[INST_PARTS];
+    uint32_t ours_index;
+    uint32_t ours_mib;
 };
 
 static inline int32_t sys_install_look(int32_t mode, int32_t disk,

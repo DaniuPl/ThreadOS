@@ -209,8 +209,10 @@ static int look(int mode, int disk, struct install_info *out)
        thread draws. */
     plan.owner = task_current_group();
     in->problem = INST_OK;
-    in->mode = (uint32_t)(mode == INST_WHOLE ? INST_WHOLE : INST_ALONGSIDE);
-    in->steps = in->mode == INST_WHOLE ? INST_STEPS_WHOLE : INST_STEPS;
+    in->mode = (uint32_t)(mode == INST_WHOLE ? INST_WHOLE :
+                          mode == INST_FRESH ? INST_FRESH : INST_ALONGSIDE);
+    in->steps = in->mode == INST_WHOLE ? INST_STEPS_WHOLE :
+                in->mode == INST_FRESH ? INST_STEPS_FRESH : INST_STEPS;
 
     if (!blk_present())
         return no(out, INST_NO_DISK);
@@ -264,6 +266,18 @@ static int look(int mode, int disk, struct install_info *out)
         say(p->kind, pt.kind, INST_NAME);
         say(p->label, pt.label, INST_NAME);
     }
+    /* Ours from an earlier installation: the first partition of
+       ThreadOS's GPT type - the one fs_init would mount, and so the
+       one whose accounts the installed system would start with */
+    for (int i = 0; i < np; i++) {
+        if (!part_get(i, &pt))
+            break;
+        if (!strcmp(pt.kind, "ThreadOS")) {
+            in->ours_index = (uint32_t)(i + 1);
+            in->ours_mib = (uint32_t)(pt.sectors / 2048);
+            break;
+        }
+    }
 
     if (in->mode == INST_WHOLE) {
         /* Nothing to look at on the disk: what matters is whether
@@ -316,6 +330,8 @@ static int look(int mode, int disk, struct install_info *out)
                     + (in->fallback_free ? in->loader_size : 0)) / 1024 + 4;
     if (in->free_kib < in->need_kib)
         return no(out, INST_NO_ROOM);
+    if (in->mode == INST_FRESH && !in->ours_index)
+        return no(out, INST_NO_OURS);
     /* The image only where it leaves the partition room to breathe:
        an update writes the system a second time beside the first
        (install_update_file), and a partition the image filled to the
@@ -347,6 +363,11 @@ const char *install_step_name(int n)
         case 2: return "ThreadOS partition (TFS4)";
         default: n -= 3; break;
         }
+    }
+    if (plan.info.mode == INST_FRESH) {
+        if (n == 0)
+            return "ThreadOS partition (TFS4), emptied";
+        n -= 1;
     }
     switch (n) {
     case 0: return DIR_OURS;
@@ -428,6 +449,22 @@ static int step_wipe(int n)
     }
 }
 
+/* Starting afresh: ThreadOS's own partition formatted where it lies -
+   the same format as the whole disk's, on the partition the look found,
+   and nothing around it. In front of the files, as the whole disk's
+   steps are: a machine stopped between the two has an empty partition
+   and the system that was there, which starts at the Welcome as well. */
+static int step_empty(void)
+{
+    part_done = 0;
+    part_total = 0;
+    tfs4_format_progress = formatting;
+    int ok = fs_format_now((int)plan.info.ours_index);
+    tfs4_format_progress = 0;
+    part_total = 0;
+    return ok ? 0 : -1;
+}
+
 /* The firmware's boot menu: an entry "ThreadOS" for our loader,
    through the UEFI runtime services (kernel64/efirt.c). Taking the
    whole disk puts it first - nothing else is left to boot; installing
@@ -470,6 +507,11 @@ static int one_step(int n)
         if (n < 3)
             return step_wipe(n);
         n -= 3;
+    }
+    if (plan.info.mode == INST_FRESH) {
+        if (n == 0)
+            return step_empty();
+        n -= 1;
     }
     /* The EFI partition, mounted again: each step lets it go, as
        looking does, so that nothing is left holding a volume on a disk
@@ -556,9 +598,11 @@ static int step(int n)
         blk_use((int)plan.info.disk) < 0)
         return -1;
     int rc = one_step(n);
-    /* Taking the whole disk moves the system's own files onto it, and
-       from then on that disk is the one the machine runs from */
-    if (plan.info.mode == INST_WHOLE && n == 2 && rc == 0)
+    /* Taking the whole disk, or ThreadOS's partition afresh, moves the
+       system's own files onto it, and from then on that disk is the
+       one the machine runs from */
+    if (rc == 0 && ((plan.info.mode == INST_WHOLE && n == 2) ||
+                    (plan.info.mode == INST_FRESH && n == 0)))
         plan.was = (int)plan.info.disk;
     /* And back again, after every step, whatever came of it. Left
        pointed at the disk just installed onto, the machine would have
@@ -612,6 +656,13 @@ static void complain(uint32_t why, const struct install_info *in)
         printk("install: this disk has %u MiB - too little for a partition "
                "table of our own.\n", in->disk_mib);
         break;
+    case INST_NO_OURS:
+        printk("install: there is no ThreadOS partition on this disk to "
+               "start afresh.\n");
+        printk("         'install text' puts ThreadOS beside what is "
+               "there; 'install text whole'\n");
+        printk("         gives it the whole disk.\n");
+        break;
     default:
         printk("install: I do not know what is wrong\n");
         break;
@@ -642,6 +693,11 @@ int install_plan(int mode, int disk)
         printk("EFI partition: number %u, sector %u, %s%s%s, free %u KiB\n",
                in.esp_index, in.esp_lba, in.kind, in.label[0] ? ", " : "",
                in.label, in.free_kib);
+    if (in.mode == INST_FRESH)
+        printk("\nTHE ThreadOS PARTITION (number %u, %u MiB) WILL BE "
+               "EMPTIED:\n  its accounts, its settings and every file on "
+               "it are erased,\n  and ThreadOS starts at its Welcome again.\n",
+               in.ours_index, in.ours_mib);
     printk("\nI will write:\n");
     printk("  %s  %u B\n", PATH_LOADER, in.loader_size);
     printk("  %s  %u B\n", PATH_KERNEL, in.kernel_size);
@@ -661,8 +717,9 @@ int install_plan(int mode, int disk)
         printk("  %s IS TAKEN ALREADY - I am not touching it.\n", PATH_FALLBACK);
 
     if (in.mode != INST_WHOLE)
-        printk("\nI do NOT touch: the partition table, other partitions or "
-               "any file\nthat is on the EFI partition already.\n");
+        printk("\nI do NOT touch: the partition table, %spartitions or "
+               "any file\nthat is on the EFI partition already.\n",
+               in.mode == INST_FRESH ? "the other " : "other ");
     if (!in.fallback_free)
         printk("To start ThreadOS you will have to add an entry to the "
                "firmware's boot menu\nand point it at %s -\n"

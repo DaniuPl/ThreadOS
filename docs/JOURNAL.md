@@ -14860,3 +14860,35 @@ works and is checked by `make test`.
       on a second boot); then the Welcome at 800x600 again. ptest's
       wait_desktop and t_login go through the new steps. Against the
       old first start the test fails.
+- [x] **Installing beside, with ThreadOS started afresh**
+      (kernel/install.c, kernel/include/install.h, kernel64/shell64.c,
+      kernel64/syscall64.h, user64/compat64.h, user/ginstal.c,
+      kernel/locale.c, scripts/ptest.py, scripts/tests/t_ginstal.py,
+      scripts/tests/t_freshinstall.py, scripts/tests/t_acpi64.py)
+      A disk that had ThreadOS on it keeps that partition when the new
+      one is installed beside the other system: its accounts, settings
+      and files stay, and the new system starts at their lock screen,
+      never at the Welcome. The only other way, the whole disk, takes
+      Windows with it. The installer now has a third way, INST_FRESH:
+      beside the other system, as before, with ThreadOS's own partition
+      formatted first (fs_format_now on the partition the look found,
+      the same format the whole disk's install does) and nothing else
+      on the disk touched. The look finds the first partition of ours
+      and says which (ours_index, ours_mib); a disk without one is
+      refused with INST_NO_OURS. On the installer's Where screen a row
+      under the cards, shown only when there is such a partition,
+      turns it on: the disk after shows that partition 'emptied' in
+      madder, the list of what is written begins with it, and the word
+      is ERASE, as for the whole disk. In the console it is 'install
+      text fresh [N]', whose plan names the partition. The test starts
+      the stick's installer over a laptop's disk with Windows and an
+      earlier ThreadOS (an account's settings and a file in its home,
+      made by mke2fs), switches it to Polish, reads the row, ticks and
+      unticks it, reads the bars, the list and the word, refuses YES
+      and types ERASE; then reads the disk on the host: the same table,
+      Windows' partition and loader byte for byte, the new files over
+      the old kernel, the old file and settings gone and a new file
+      system the size of the whole partition, clean under e2fsck. The
+      disk booted on its own begins with the Welcome. In the console a
+      disk with no partition of ours is refused, and on one with it
+      YES writes nothing. Against the previous kernel it fails.

@@ -47,22 +47,32 @@
 #define INST_NOT_FAT   5
 #define INST_NO_ROOM   6
 #define INST_TOO_SMALL 7   /* the disk is too small for a table of its own */
+#define INST_NO_OURS   8   /* no partition of ThreadOS's to start afresh */
 
-/* Two ways to do it, and the difference between them is everything.
+/* The ways to do it, and the difference between them is everything.
  *
  * ALONGSIDE writes three files into the EFI partition that is already
  * there and touches nothing else: the table stays, the other
  * partitions stay, every file that was on that EFI partition stays.
+ * On a disk where ThreadOS was installed before, its partition stays
+ * too - with its accounts, settings and files - so the new system
+ * starts where the old one left off, at its lock screen.
+ *
+ * FRESH is ALONGSIDE plus one more step, in front: ThreadOS's own
+ * partition (of our GPT type, which nobody else's is) is formatted, so
+ * the new system starts as on the first day, with the Welcome. Nothing
+ * else on the disk changes. A disk with no partition of ours has
+ * nothing to start afresh, and says so (INST_NO_OURS).
  *
  * WHOLE makes the disk ours: a new partition table, a new EFI
  * partition, a partition for ThreadOS - and everything that was on
- * that disk is gone. There is no third mode, and there is no mode
- * that resizes somebody's partition to make room; moving another
- * system's data is not a thing to do on the strength of a guess about
- * what it is.
+ * that disk is gone. There is no mode that resizes somebody's
+ * partition to make room; moving another system's data is not a thing
+ * to do on the strength of a guess about what it is.
  */
 #define INST_ALONGSIDE 0
 #define INST_WHOLE     1
+#define INST_FRESH     2
 
 /* Update writes are allowed only after an explicit installed-boot marker;
    a missing or Live marker leaves them disabled. */
@@ -105,6 +115,11 @@ struct install_info {
        is somebody else's before anything is written next to it */
     uint32_t listed;             /* how many of part[] are filled */
     struct install_part part[INST_PARTS];
+    /* ThreadOS's own partition on this disk, counted from one, or 0 -
+       whichever way was asked about, so that a picture of the disk can
+       say which part of it is ours from an earlier installation */
+    uint32_t ours_index;
+    uint32_t ours_mib;
 };
 
 /* Reads a disk and fills the shape above for the way of installing
@@ -117,6 +132,7 @@ int install_look(int mode, int disk, struct install_info *out);
    person watching a bar move wants to know what is moving. */
 #define INST_STEPS       7   /* alongside */
 #define INST_STEPS_WHOLE 10  /* the whole disk */
+#define INST_STEPS_FRESH 8   /* alongside, ThreadOS's partition emptied first */
 const char *install_step_name(int n);
 
 /* One step (0 .. steps-1) of the way install_look() was last asked
