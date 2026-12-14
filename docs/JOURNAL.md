@@ -15055,3 +15055,14 @@ works and is checked by `make test`.
       The SSE4 BLAKE2s stays (SSE's registers are on); what is left
       beyond the first x86-64 in the program is OpenSSL's, which asks
       the processor and XGETBV first.
+- [x] **A fresh build links pkg after zlib** (Makefile)
+      The first release with packages stopped at pkg.elf: "cannot find
+      build/zlib/libz.a". Its rule stood above the line that gives
+      $(ZLIB_A) its value, and make reads a rule's prerequisites where
+      the rule is, so on a machine without libz.a nothing made it
+      first; the build here had one from before. The rule now stands
+      under zlib's, as the Camera's does for the same reason. FFmpeg's
+      configure (--enable-zlib) had the same empty prerequisite and is
+      given zlib there too. A scan of the Makefile for prerequisites
+      named before their variables are set finds no other; both
+      targets were built in an empty build directory.

@@ -421,8 +421,7 @@ FFMPEG_STAMP := $(FFMPEG_TREE)/threados-libs.stamp
 FFMPEG_COMMA := ,
 
 # zlib for PNG: the pictures a music file carries, frames of a PNG video
-$(FFMPEG_CONFIG): third_party/ffmpeg-9.0.tar.xz Makefile $(MUSL_HEADERS) \
-                  $(ZLIB_A)
+$(FFMPEG_CONFIG): third_party/ffmpeg-9.0.tar.xz Makefile $(MUSL_HEADERS)
 	rm -rf $(FFMPEG_TREE) && mkdir -p $(FFMPEG_TREE)
 	tar -xf $< -C $(FFMPEG_TREE) --strip-components=1
 	cd $(FFMPEG_TREE) && ./configure --prefix=/ --arch=x86_64 \
@@ -506,17 +505,6 @@ $(BUILD)/user64/gmarket.elf: user64/gmarket.c user/umarket.h user/usched.h \
 	$(CC) $(LIBC64_CFLAGS) -Iuser -D_GNU_SOURCE -DTHREADOS_LIBC \
 	    -Wall -Wextra -c $< -o $(BUILD)/libc64/gmarket.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/gmarket.o) -o $@
-
-# pkg: packages of files - an interpreter and its library - put into
-# /usr (user/upkg.h); musl for its files, zlib to unpack them
-$(BUILD)/user64/pkg.elf: user64/pkg.c user/upkg.h user/uhttp.h user/utls.h \
-                         user/ucert.h user/usignkey.h user/uecdsa.h \
-                         user/usha256.h user/uapi.h user64/usys64.h \
-                         user64/compat64.h $(ZLIB_A) $(LIBC64) libc/libc64.ld \
-                         | $(BUILD)/user64 $(BUILD)/libc64
-	$(CC) $(LIBC64_CFLAGS) -Iuser -I$(ZLIB_TREE) -D_GNU_SOURCE \
-	    -DTHREADOS_LIBC -Wall -Wextra -c $< -o $(BUILD)/libc64/pkg.o
-	$(call LIBC64_LINK,$(BUILD)/libc64/pkg.o $(ZLIB_A)) -o $@
 
 # schedule: the programs the desktop starts at a time (user/usched.h)
 $(BUILD)/user64/schedule.elf: user64/schedule.c user/usched.h user/uapi.h \
@@ -771,6 +759,23 @@ $(BUILD)/user64/gcamera.elf: user64/gcamera.c user/uapi.h user/udraw.h \
 	$(CC) $(LIBC64_CFLAGS) -Iuser -I$(ZLIB_TREE) -D_GNU_SOURCE \
 	    -DTHREADOS_LIBC -Wall -Wextra -c $< -o $(BUILD)/libc64/gcamera.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/gcamera.o $(ZLIB_A)) -o $@
+
+# pkg: packages of files - an interpreter and its library - put into
+# /usr (user/upkg.h); musl for its files, zlib to unpack them (here,
+# under zlib, for the reason the Camera's rule gives: above, $(ZLIB_A)
+# was still empty, and a fresh build linked pkg before libz.a was made)
+$(BUILD)/user64/pkg.elf: user64/pkg.c user/upkg.h user/uhttp.h user/utls.h \
+                         user/ucert.h user/usignkey.h user/uecdsa.h \
+                         user/usha256.h user/uapi.h user64/usys64.h \
+                         user64/compat64.h $(ZLIB_A) $(LIBC64) libc/libc64.ld \
+                         | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Iuser -I$(ZLIB_TREE) -D_GNU_SOURCE \
+	    -DTHREADOS_LIBC -Wall -Wextra -c $< -o $(BUILD)/libc64/pkg.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/pkg.o $(ZLIB_A)) -o $@
+
+# FFmpeg's configure looks for zlib (--enable-zlib); its rule, above,
+# comes before $(ZLIB_A) has a value, so the library is named here
+$(FFMPEG_CONFIG): $(ZLIB_A)
 
 # --- Mbed TLS -----------------------------------------------------------
 # TLS 1.2 and 1.3, X.509 and the cryptography under them. The release
