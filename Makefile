@@ -2372,14 +2372,20 @@ $(PY_HOST)/python: $(PY_SRC)/unpacked.stamp
 
 # configure cannot look at a ThreadOS machine's files, and will not
 # guess whether it has /dev/ptmx: config.site answers (it has not).
-# It also asks the compiler for its multiarch name and stops when that
-# is not the triplet it works out for the host - the machine's gcc
-# names its own C library's, x86_64-linux-gnu - so the compiler it is
-# given answers for musl and is threados-cc otherwise.
+# It also says the compiler takes no -mavx2, which leaves out the AVX2
+# BLAKE2 of HACL*: CPython picks that code by CPUID alone
+# (Modules/blake2module.c, hmacmodule.c), without asking whether the
+# system saves the AVX registers - ThreadOS's kernel does not turn
+# them on - and hashlib.blake2b() died of Invalid Opcode on any
+# processor with AVX2. The SSE4 one stays: SSE's registers are on.
+# configure also asks the compiler for its multiarch name and stops
+# when that is not the triplet it works out for the host - the
+# machine's gcc names its own C library's, x86_64-linux-gnu - so the
+# compiler it is given answers for musl and is threados-cc otherwise.
 $(PY_OBJ)/Makefile: $(PY_SRC)/unpacked.stamp $(PY_HOST)/python $(TOS_CC) \
                     $(OPENSSL_A) $(LIBFFI_A) $(LIBS64_SQLITE) $(LIBS64_ZLIB)
 	rm -rf $(PY_OBJ) && mkdir -p $(PY_OBJ)
-	printf 'ac_cv_file__dev_ptmx=no\nac_cv_file__dev_ptc=no\n' \
+	printf 'ac_cv_file__dev_ptmx=no\nac_cv_file__dev_ptc=no\nax_cv_check_cflags__Werror__mavx2=no\n' \
 	    > $(PY_OBJ)/config.site
 	printf '#!/bin/sh\ncase "$$1" in --print-multiarch|-print-multiarch) echo %s-linux-musl; exit 0 ;; esac\nexec %s "$$@"\n' \
 	    $(TCPU) $(abspath $(TOS_CC)) > $(PY_OBJ)/cc

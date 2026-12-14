@@ -1,0 +1,16 @@
+{
+  "packages": [
+    {
+      "id": "python",
+      "version": 1,
+      "label": "3.15.3",
+      "arch": "x86_64",
+      "summary": "The Python programming language",
+      "about": "CPython 3.15.3 built for ThreadOS: python3 in /usr/bin and the standard library in /usr/lib/python3.15, with sqlite3, ssl, ctypes, zlib and decimal inside the one program.",
+      "licence": "PSF-2.0",
+      "source": "https://www.python.org/",
+      "depends": [],
+      "tree": "../build/packages/python"
+    }
+  ]
+}

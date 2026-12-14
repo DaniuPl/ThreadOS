@@ -190,8 +190,13 @@ def main():
             want_file = f.read()
 
         img = make_disk(work, ca)
+        # A processor with AVX2 ("max"), as most machines have: CPython
+        # chooses its hash code by what CPUID offers, and its AVX2
+        # BLAKE2 died of Invalid Opcode on ThreadOS, which does not
+        # turn AVX on - QEMU's default processor offers no AVX
         q = Qemu(KERNEL, INITRD, img, sata=True, append=TEXT_MODE,
-                 ram_mib=2048, serial=os.path.join(work, "s.log"))
+                 cpu_model="max", ram_mib=2048,
+                 serial=os.path.join(work, "s.log"))
         try:
             q.wait_serial(PROMPT, timeout=120)
 

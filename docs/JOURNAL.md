@@ -15029,3 +15029,29 @@ works and is checked by `make test`.
       (pkgcat, pkgtar) and compared with Python's reading of the same
       bytes, tarfile's for the archives. Until a release carries
       packages.txt, pkg on a real machine says the list cannot be had.
+- [x] **Releases carry pkg's packages; Python's BLAKE2 no longer dies of
+      Invalid Opcode** (.github/workflows/release.yml,
+      scripts/packages.json, scripts/mkpkg.py, Makefile,
+      scripts/tests/t_python.py, scripts/tests/t_pkg.py)
+      pkg reads packages.txt from the latest release, so the release
+      workflow now builds `make python`, copies its tree with the
+      files' times, and has mkpkg.py make and sign packages.txt and
+      Python's .tpkg with the update key; both are published with the
+      release. mkpkg.py takes the release's number as every package's
+      version: a package is built again for each release, and pkg
+      upgrade takes only a higher version, so a rebuild that mends
+      something reaches the systems that have it (t_pkg checks the
+      names and the catalogue it makes). Making the package showed
+      AVX instructions in CPython outside OpenSSL: HACL*'s AVX2
+      BLAKE2b, which Modules/blake2module.c picks by CPUID alone,
+      without asking whether the system turned AVX on - ThreadOS's
+      kernel does not. On a processor with AVX2, as most are,
+      hashlib.blake2b() ended the program with Invalid Opcode in
+      malloc_raw (vpxor). QEMU's default processor offers no AVX, so
+      t_python never saw it; it now boots on "max", which does, and
+      without the fix fails there at pyprog.py's blake2 line. The fix
+      is the config.site the build already hands configure: the
+      compiler is said to take no -mavx2, so that code is not built.
+      The SSE4 BLAKE2s stays (SSE's registers are on); what is left
+      beyond the first x86-64 in the program is OpenSSL's, which asks
+      the processor and XGETBV first.

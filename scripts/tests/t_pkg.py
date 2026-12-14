@@ -109,14 +109,15 @@ def evil_archive(work):
     return path
 
 
-def catalogue(work, key, name, packages):
+def catalogue(work, key, name, packages, version=None):
     """mkpkg.py run on the packages: {file name: bytes} of what it made"""
     src = os.path.join(work, name + ".json")
     with open(src, "w") as f:
         json.dump({"packages": packages}, f)
     out = os.path.join(work, name)
     subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "mkpkg.py"),
-                    out, key, src], check=True, capture_output=True)
+                    out, key, src] + ([str(version)] if version else []),
+                   check=True, capture_output=True)
     return {n: open(os.path.join(out, n), "rb").read()
             for n in os.listdir(out)}
 
@@ -254,6 +255,19 @@ def main():
         check("mkpkg.py makes the same archive from the same tree twice",
               catalogue(work, key, "again", [desc("hello", v1)])
               ["hello-1.0-1-x86_64.tpkg"] == made1["hello-1.0-1-x86_64.tpkg"])
+        # A release gives every package its number as the version
+        numbered = catalogue(work, key, "numbered",
+                             [desc("hello", v1), desc("base", base)],
+                             version=95)
+        listed = numbered.get("packages.txt", b"").decode()
+        check("given a release's number, mkpkg.py makes it every "
+              "package's version",
+              sorted(numbered) == ["base-1.0-95-x86_64.tpkg",
+                                   "hello-1.0-95-x86_64.tpkg",
+                                   "packages.txt"] and
+              re.findall(r"^version (\d+)$", listed, re.M) == ["95", "95"]
+              and numbered["hello-1.0-95-x86_64.tpkg"] ==
+              made1["hello-1.0-1-x86_64.tpkg"])
         with tarfile.open(fileobj=io.BytesIO(made1["hello-1.0-1-x86_64.tpkg"]),
                           mode="r:gz") as t:
             names = sorted(m.name for m in t)

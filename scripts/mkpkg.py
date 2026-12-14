@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes pkg's packages and their signed catalogue, packages.txt.
 
-    mkpkg.py OUTDIR KEY.pem PACKAGES.json
+    mkpkg.py OUTDIR KEY.pem PACKAGES.json [VERSION]
 
 PACKAGES.json names each package and the tree it is made of:
 
@@ -20,6 +20,12 @@ with the size and SHA-256 of each, then a signature by KEY.pem - the
 format user/upkg.h reads, signed as update.txt and market.txt are
 (mkupdate.py). An entry with "package" in place of "tree" names a
 .tpkg made already; it is copied as it is.
+
+VERSION, when given, is every package's version in place of the one
+PACKAGES.json says: a release's number (.github/workflows/release.yml).
+A package is built again for each release, against that release's C
+library and kernel, and pkg upgrade takes only a higher version - so a
+rebuild that mended something reaches the systems that have it.
 
 The archive is the same bytes each time it is made from the same
 tree: names in order, owners zero, gzip without a date. A file keeps
@@ -135,12 +141,15 @@ def signed(body, key):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         print(__doc__)
         return 2
-    out, key, src = sys.argv[1:]
+    out, key, src = sys.argv[1:4]
     base = os.path.dirname(os.path.abspath(src))
     desc = json.load(open(src))
+    if len(sys.argv) == 5:
+        for p in desc["packages"]:
+            p["version"] = int(sys.argv[4])
     os.makedirs(out, exist_ok=True)
     made = []
     for p in desc["packages"]:

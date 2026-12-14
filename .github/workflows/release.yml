@@ -15,6 +15,13 @@
 # out with the binaries (docs/LICENSING.md). GitHub's "Source code"
 # archive of the release's tag is the source those licences ask for.
 #
+# It also carries pkg's packages (user64/pkg.c): packages.txt, which
+# scripts/mkpkg.py makes from scripts/packages.json and signs with the
+# same key, and the .tpkg archives it names - Python's, from make
+# python. pkg reads them from the latest release, so every release
+# has them; each package's version is the release's number, so pkg
+# upgrade brings the one built against the newest system.
+#
 # The signature is made with the private key in the repository secret
 # THREADOS_UPDATE_KEY (a P-256 key in PEM - Settings -> Secrets and
 # variables -> Actions). Its public half is built into user/update.c,
@@ -71,6 +78,16 @@ jobs:
             VERSION_LABEL="$VERSION_LABEL" iso64 stick
           xz -T0 -9 -k build/threados-stick.img
 
+      # pkg's packages: what each is made of, as it lies on the disk -
+      # a tree with usr/ and nothing else, copied with its files' times
+      # (Python holds its bytecode against them)
+      - name: Packages
+        run: |
+          make -j$(nproc) VERSION=$CODE \
+            VERSION_LABEL="0.1.0-alpha.$CODE" python
+          rm -rf build/packages && mkdir -p build/packages/python
+          cp -a build/python-sdk/usr build/packages/python/
+
       # Nothing is published that the first x86-64 processor cannot run
       # (scripts/tests/t_isa.py says why)
       - name: Only the first x86-64's instructions
@@ -89,8 +106,10 @@ jobs:
           python3 scripts/mkupdate.py build/update.txt "$CODE" \
             "$RUNNER_TEMP/key.pem" \
             build/threados64.bin build/initrd64.img build/BOOTX64.EFI
+          python3 scripts/mkpkg.py build/pkg "$RUNNER_TEMP/key.pem" \
+            scripts/packages.json "$CODE"
           rm -f "$RUNNER_TEMP/key.pem"
-          cat build/update.txt
+          cat build/update.txt build/pkg/packages.txt
 
       - name: Publish
         env:
@@ -102,4 +121,4 @@ jobs:
             --latest \
             build/update.txt build/threados64.bin build/initrd64.img \
             build/BOOTX64.EFI build/threados64.iso build/threados-stick.img.xz \
-            build/LICENSES.txt
+            build/LICENSES.txt build/pkg/packages.txt build/pkg/*.tpkg
