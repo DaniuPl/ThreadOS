@@ -14678,3 +14678,26 @@ works and is checked by `make test`.
       finds the partition clean. With the desktop's reads as before,
       the row stops at its first few percent (6, 7) and the big number
       stands at 20.
+- [x] **Wi-Fi on 5 GHz**
+      (kernel/wlan.c, kernel/iwlwifi.c, tests/hw/iwl/)
+      On the laptop the network did not join: "the network's beacon
+      was not heard whole: no channel or beacon interval". It is a
+      5 GHz network. hostapd puts the DS parameter set, the element
+      the channel was read from, only in 2.4 GHz beacons. On 5 GHz the
+      channel is in the HT operation element, and the scan list had it
+      only from the receive header. The beacon reader now takes the
+      DS parameter set, else HT operation's primary channel, else the
+      channel the firmware heard the frame on. It also reads elements
+      up to one that runs past the frame, instead of throwing the
+      whole beacon away. The join had a second 2.4 GHz assumption:
+      management frames and the rate table went at 1 Mb/s CCK, and the
+      MAC context acked CCK rates. 5 GHz has no CCK, so the access
+      point would not have heard the authentication. On 5 GHz these
+      now use 6 Mb/s OFDM, with no CCK in the ack rates (as
+      iwl_mvm_ack_rates). The card model has a new scenario, join-5ghz:
+      ThreadOS-Home on channel 36, beaconing as hostapd does there (no
+      DS element, OFDM rates, HT operation). The model now refuses CCK
+      on 5 GHz in TX commands, the rate table and the ack rates, and
+      expects the PHY context on band 5, channel 36. The driver before
+      fails it with the laptop's own words. With the channel fix alone,
+      it breaks the new CCK rules.

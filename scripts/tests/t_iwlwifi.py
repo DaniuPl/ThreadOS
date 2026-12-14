@@ -56,6 +56,8 @@ SCENARIOS = (
     ("nofile", "no firmware file on the system", 4),
     ("join", "joining a WPA2 network and passing data", 17),
     ("join-badpass", "joining with a wrong password", 6),
+    ("join-5ghz", "joining a WPA2 network on 5 GHz, as hostapd beacons "
+     "there", 17),
 )
 
 

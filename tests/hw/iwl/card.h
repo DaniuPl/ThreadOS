@@ -43,8 +43,12 @@
 #define EVLOG_PTR  0x00812800u
 
 enum scenario { SC_OK, SC_NOFW_ACK, SC_ASSERT, SC_RFKILL, SC_SCAN,
-                SC_NOFILE, SC_JOIN, SC_BADPASS };
+                SC_NOFILE, SC_JOIN, SC_BADPASS, SC_JOIN5 };
 extern int scenario;
+/* The channel ThreadOS-Home is on: 6, or 36 for join-5ghz, where its
+   beacon is a 5 GHz one as hostapd sends it - no DS parameter set, no
+   CCK rates, the channel in the HT operation element */
+extern int home_channel;
 
 /* --- time: nanoseconds of card time; it moves only when the driver
        calls into the machine (MMIO, io_wait, pit_ticks, task_sleep) */

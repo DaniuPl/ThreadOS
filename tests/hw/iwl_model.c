@@ -636,8 +636,9 @@ static void scenario_join(int rc)
     check("join: it joined ThreadOS-Home, the link up",
           r == IWL_OK && iwlwifi_link_state() == IWLWIFI_LINK_UP &&
           iwlwifi_link() == 1);
-    check("join: the MAC added, bound to PHY context 0 moved to channel 6, "
-          "its power table before the quota, station 0 added and modified",
+    check("join: the MAC added, bound to PHY context 0 moved to the "
+          "network's channel, its power table before the quota, station 0 "
+          "added and modified",
           fj.mac_added && fj.bound && fj.phy_moved && fj.power_sent &&
           fj.quota && fj.sta && fj.sta_modified);
     check("join: the four AC queues on their FIFOs", fj.q_on[0] &&
@@ -1007,8 +1008,8 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, (char *)0, _IONBF, 0);
     if (argc < 3) {
-        fprintf(stderr, "usage: %s ok|nofw-ack|assert|rfkill|scan|nofile|join|join-badpass "
-                "<ucode>\n",
+        fprintf(stderr, "usage: %s ok|nofw-ack|assert|rfkill|scan|nofile|join|join-badpass|"
+                "join-5ghz <ucode>\n",
                 argv[0]);
         return 2;
     }
@@ -1028,6 +1029,10 @@ int main(int argc, char **argv)
         scenario = SC_JOIN;
     else if (!strcmp(argv[1], "join-badpass"))
         scenario = SC_BADPASS;
+    else if (!strcmp(argv[1], "join-5ghz")) {
+        scenario = SC_JOIN5;
+        home_channel = 36;
+    }
     else {
         fprintf(stderr, "unknown scenario %s\n", argv[1]);
         return 2;
@@ -1111,6 +1116,7 @@ int main(int argc, char **argv)
         scenario_nofile(rc);
         break;
     case SC_JOIN:
+    case SC_JOIN5:
         scenario_join(rc);
         break;
     case SC_BADPASS:

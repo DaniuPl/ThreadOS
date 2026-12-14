@@ -23,6 +23,7 @@
 #define IE_DS        3
 #define IE_TIM       5
 #define IE_RSN       48
+#define IE_HT_OP     61
 #define IE_EXT_RATES 50
 #define IE_VENDOR    221
 
@@ -70,11 +71,16 @@ int wlan_parse_beacon(const uint8_t *f, uint32_t n, struct wlan_bss_info *b)
         b->tsf = (b->tsf << 8) | f[24 + i];
     b->beacon_int = (uint16_t)le16(f + 32);
     b->capability = (uint16_t)le16(f + 34);
+    uint8_t ht_primary = 0;
     for (uint32_t i = 36; i + 2 <= n;) {
         uint8_t id = f[i], len = f[i + 1];
         const uint8_t *v = f + i + 2;
+        /* An element running past the frame ends what can be read, not
+           what was read before it: some access points put a short
+           vendor element last, and a beacon thrown away whole leaves
+           the network with no channel and no beacon interval */
         if (i + 2 + len > n)
-            return -1;
+            break;
         if (id == IE_SSID && len <= 32) {
             memcpy(b->ssid, v, len);
             b->ssid_len = len;
@@ -83,6 +89,8 @@ int wlan_parse_beacon(const uint8_t *f, uint32_t n, struct wlan_bss_info *b)
                 b->rates[b->n_rates++] = v[k];
         } else if (id == IE_DS && len == 1) {
             b->channel = v[0];
+        } else if (id == IE_HT_OP && len >= 1) {
+            ht_primary = v[0];
         } else if (id == IE_TIM && len >= 4) {
             b->has_tim = 1;
             b->dtim_count = v[0];
@@ -96,6 +104,10 @@ int wlan_parse_beacon(const uint8_t *f, uint32_t n, struct wlan_bss_info *b)
         }
         i += 2u + len;
     }
+    /* No DS parameter set on 5 GHz, where it is optional and hostapd
+       leaves it out: the HT operation element names the channel */
+    if (!b->channel)
+        b->channel = ht_primary;
     return 0;
 }
 

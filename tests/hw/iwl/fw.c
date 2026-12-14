@@ -929,6 +929,8 @@ struct scan_ap {
     int bad_crc;                /* heard damaged: the firmware says so */
 };
 
+int home_channel = 6;
+
 #define SCAN_APS 7
 static const struct scan_ap scan_aps[SCAN_APS] = {
     { { 0x02, 0x7A, 0x00, 0x00, 0x00, 0x01 }, "ThreadOS-Home", 6, -48,
@@ -949,6 +951,12 @@ static const struct scan_ap scan_aps[SCAN_APS] = {
 static uint8_t scan_ch[64];
 static int scan_nch, scan_on;
 
+/* Where an access point is: ThreadOS-Home where the scenario puts it */
+static uint8_t chan_of(const struct scan_ap *a)
+{
+    return a == &scan_aps[0] ? (uint8_t)home_channel : a->channel;
+}
+
 static int scan_frame(uint8_t *f, const struct scan_ap *a)
 {
     memset(f, 0, 24);
@@ -968,11 +976,20 @@ static int scan_frame(uint8_t *f, const struct scan_ap *a)
     n += (int)sl;
     static const uint8_t rates[] = { 1, 8, 0x82, 0x84, 0x8B, 0x96, 0x0C,
                                      0x12, 0x18, 0x24 };
-    memcpy(f + n, rates, sizeof(rates));
+    /* 5 GHz as hostapd sends it: OFDM rates only, the basic ones 6, 12
+       and 24, and no DS parameter set (it puts one only on 2.4 GHz,
+       ieee80211_eid_ds_params) - the channel is in HT operation */
+    static const uint8_t rates5[] = { 1, 8, 0x8C, 0x12, 0x98, 0x24, 0xB0,
+                                      0x48, 0x60, 0x6C };
+    uint8_t ch = chan_of(a);
+    int five = ch > 14 && a == &scan_aps[0];
+    memcpy(f + n, five ? rates5 : rates, sizeof(rates));
     n += sizeof(rates);
-    f[n++] = 3;
-    f[n++] = 1;
-    f[n++] = a->channel;
+    if (!five) {
+        f[n++] = 3;
+        f[n++] = 1;
+        f[n++] = ch;
+    }
     if (!a->probe_resp) {
         /* the TIM: one beacon to the next DTIM, one every two */
         static const uint8_t tim[] = { 5, 4, 1, 2, 0, 0 };
@@ -996,6 +1013,13 @@ static int scan_frame(uint8_t *f, const struct scan_ap *a)
         memcpy(f + n, wpa, sizeof(wpa));
         n += sizeof(wpa);
     }
+    if (five) {
+        f[n++] = 61;                        /* HT operation, 9.4.2.56 */
+        f[n++] = 22;
+        f[n++] = ch;                        /* primary channel */
+        memset(f + n, 0, 21);
+        n += 21;
+    }
     return n;
 }
 
@@ -1007,7 +1031,7 @@ static void scan_heard(const struct scan_ap *a, int as_data)
     wr32(phy + 4, (uint32_t)(now_ns / 1000));   /* GP2, us */
     if (!memcmp(a->bssid, ap_bssid, 6) && !as_data)
         fj.beacon_ts = (uint32_t)(now_ns / 1000);
-    wr16(phy + 22, a->channel);
+    wr16(phy + 22, chan_of(a));
     wr32(phy + 24 + 4, (uint32_t)(-a->rssi) & 0xFF);
     batch_add(0xC0, 0x8000, phy, sizeof(phy), 0);
     uint8_t m[4 + 300 + 4];
@@ -1031,9 +1055,9 @@ static void scan_dwell(uint32_t arg)
         return;
     batch_begin();
     for (int k = 0; k < SCAN_APS; k++)
-        if (scan_aps[k].channel == scan_ch[i])
+        if (chan_of(&scan_aps[k]) == scan_ch[i])
             scan_heard(&scan_aps[k], 0);
-    if (scan_ch[i] == 6)                    /* and somebody's data */
+    if (scan_ch[i] == home_channel)         /* and somebody's data */
         scan_heard(&scan_aps[0], 1);
     if ((int)i == scan_nch - 1) {
         uint8_t done[12];
@@ -1271,10 +1295,13 @@ static void mac_context_cmd(const struct cmd *c)
     if (!(rd32(p + 52) & 0x04))
         violation("MAC_CONTEXT_CMD without MAC_FILTER_ACCEPT_GRP: no "
                   "broadcast would reach the host");
-    if (rd32(p + 32) != 0x0F || rd32(p + 36) != 0x15)
-        violation("MAC_CONTEXT_CMD ACK rates 0x%x/0x%x, not 0xF/0x15 "
-                  "(iwl_mvm_ack_rates for 1-11 Mb/s basic)", rd32(p + 32),
-                  rd32(p + 36));
+    /* the network's band from the first: on 5 GHz no CCK to ack */
+    uint32_t cck = home_channel > 14 ? 0 : 0x0F;
+    if (rd32(p + 32) != cck || rd32(p + 36) != 0x15)
+        violation("MAC_CONTEXT_CMD ACK rates 0x%x/0x%x, not 0x%x/0x15 "
+                  "(iwl_mvm_ack_rates for %s basic)", rd32(p + 32),
+                  rd32(p + 36), cck,
+                  cck ? "1-11 Mb/s" : "6, 12 and 24 Mb/s on 5 GHz");
     for (int f = 0; f < 4; f++)
         if (p[60 + 8 * f + 5] != (1u << f))
             violation("MAC_CONTEXT_CMD ac[%d].fifos_mask 0x%x, not 0x%x", f,
@@ -1310,11 +1337,12 @@ static void mac_context_cmd(const struct cmd *c)
 static void phy_context_modify(const struct cmd *c)
 {
     const uint8_t *p = c->data;
-    if (rd32(p) != 0 || p[16] != 1 || p[17] != 6 || p[18] != 0 ||
-        rd32(p + 20) != valid_tx() || rd32(p + 24) != 0x1402)
-        violation("PHY_CONTEXT_CMD MODIFY: context 0 to 2.4 GHz channel 6 "
+    uint8_t band = home_channel > 14 ? 0 : 1;   /* PHY_BAND_5 is 0 */
+    if (rd32(p) != 0 || p[16] != band || p[17] != home_channel ||
+        p[18] != 0 || rd32(p + 20) != valid_tx() || rd32(p + 24) != 0x1402)
+        violation("PHY_CONTEXT_CMD MODIFY: context 0 to band %u channel %d "
                   "(the network's), 20 MHz, the init's chains - it is %u, band "
-                  "%u, channel %u", rd32(p), p[16], p[17]);
+                  "%u, channel %u", band, home_channel, rd32(p), p[16], p[17]);
     else
         fj.phy_moved = 1;
     answer_status(c, 0);
@@ -1427,6 +1455,9 @@ static void lq_cmd(const struct cmd *c)
         /* a legacy rate on antenna A: CCK 1/2/5.5/11 or OFDM's PLCPs */
         if (!(r & 0x4000) || (r & ~0x420Fu & ~0x00FFu))
             ok = 0;
+        if (home_channel > 14 && (r & 0x200))
+            violation("LQ_CMD rate %d: CCK (0x%x) on 5 GHz, where there is "
+                      "no CCK (802.11 15, 16)", i, r);
     }
     if (!ok)
         violation("LQ_CMD: station 0, antenna A, sixteen legacy rates on "
@@ -1503,6 +1534,9 @@ void fw_tx(int q, uint32_t idx, const uint8_t *b, uint32_t len)
                       "its rate table (LQ_CMD)");
     } else if (!(rd32(tx + 12) & 0x4000)) {
         violation("TX_CMD rate_n_flags 0x%x without antenna A", rd32(tx + 12));
+    } else if (home_channel > 14 && (rd32(tx + 12) & 0x200)) {
+        violation("TX_CMD rate_n_flags 0x%x: CCK on 5 GHz - the access "
+                  "point never hears it (802.11 15, 16)", rd32(tx + 12));
     }
     int status = 0x01;                      /* TX_STATUS_SUCCESS */
     uint32_t n = flen;
@@ -1555,7 +1589,7 @@ void fw_air_rx(const uint8_t *f, uint32_t n, int decrypted)
     memset(phy, 0, sizeof(phy));
     phy[0] = 8;
     wr32(phy + 4, (uint32_t)(now_ns / 1000));
-    wr16(phy + 22, 6);
+    wr16(phy + 22, home_channel);
     wr32(phy + 28, 48);                     /* -48 dBm */
     uint32_t status = 0x3;                  /* CRC, no overrun */
     if (f[1] & 0x40) {

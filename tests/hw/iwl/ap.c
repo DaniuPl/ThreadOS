@@ -95,7 +95,9 @@ static int assoc_ok(const uint8_t *f, uint32_t n, uint8_t *sta_ie, int *sta_ie_l
                 uint8_t r = v[k] & 0x7F;
                 static const uint8_t ours[] = { 2, 4, 11, 22, 12, 18, 24,
                                                 36, 48, 72, 96, 108 };
-                if (!memchr(ours, r, sizeof(ours)))
+                /* on 5 GHz the network names no CCK rate (fw.c) */
+                int from = home_channel > 14 ? 4 : 0;
+                if (!memchr(ours + from, r, sizeof(ours) - (size_t)from))
                     violation("the association request offers rate %u "
                               "(x500 kb/s), which the network never named",
                               r);

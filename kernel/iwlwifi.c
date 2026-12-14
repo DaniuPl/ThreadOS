@@ -3112,6 +3112,10 @@ static void rx_mpdu(uint32_t id, const uint8_t *p, uint32_t len, uint16_t seq)
     struct wlan_bss_info info;
     if (wlan_parse_beacon(f, n, &info) == 0) {
         int k = (int)(b - bss);
+        /* the channel the firmware heard it on, where the frame names
+           none (a 5 GHz beacon with no HT operation element) */
+        if (!info.channel)
+            info.channel = (uint8_t)rx_channel;
         /* a probe response has no TIM: the beacon's DTIM stays */
         if (!info.has_tim && bss_info[k].has_tim) {
             info.has_tim = 1;
@@ -3423,6 +3427,7 @@ int iwlwifi_scan(void)
 #define TX_FLG_SEQ_CTL         0x00002000u
 #define TX_SEC_CCM             2
 #define TX_RATE_1M_CCK_ANT_A   0x0000420Au
+#define TX_RATE_6M_ANT_A       0x0000400Du
 #define TID_NON_QOS            8
 #define PM_FRAME_MGMT          2
 #define PM_FRAME_ASSOC         3
@@ -3514,6 +3519,20 @@ static uint32_t reciprocal(uint32_t v)
     return v ? 0xFFFFFFFFu / v : 0;
 }
 
+/* The lowest rate on the network's band, the one management frames
+   and the first data frames go at: 1 Mb/s CCK on 2.4 GHz; 5 GHz has no
+   CCK at all (802.11 15, 16: DSSS is a 2.4 GHz PHY), and a frame sent
+   there at 1 Mb/s never reaches the access point */
+static int on_5ghz(void)
+{
+    return link.info.channel > 14;
+}
+
+static uint32_t lowest_rate(void)
+{
+    return on_5ghz() ? TX_RATE_6M_ANT_A : TX_RATE_1M_CCK_ANT_A;
+}
+
 /* MAC_CONTEXT_API_S_VER_1, 148 bytes: phase 0 = added, 1 = told the
    BSSID, 2 = associated */
 static int mac_context(uint32_t action, int phase)
@@ -3525,8 +3544,9 @@ static int mac_context(uint32_t action, int phase)
     memcpy(b + 16, st.mac, 6);
     if (phase >= 1)
         memcpy(b + 24, link.info.bssid, 6);
-    /* the rates frames are acknowledged at: CCK 1-11, OFDM 6, 12, 24 */
-    put32(b + 32, 0x0F);
+    /* the rates frames are acknowledged at: CCK 1-11 (on 2.4 GHz
+       only, as iwl_mvm_ack_rates), OFDM 6, 12, 24 */
+    put32(b + 32, on_5ghz() ? 0 : 0x0F);
     put32(b + 36, 0x15);
     uint16_t cap = link.info.capability;
     if (phase == 2) {
@@ -3646,7 +3666,8 @@ static int remove_station(void)
 }
 
 /* Every data frame to the access point goes at the rates of its table:
-   1 Mb/s on the one antenna, as iwlmvm's rate scaling starts it */
+   the band's lowest on the one antenna, as iwlmvm's rate scaling
+   starts it */
 static int rate_table(void)
 {
     uint8_t b[88];
@@ -3658,7 +3679,7 @@ static int rate_table(void)
     b[14] = 3;
     b[15] = 63;
     for (int i = 0; i < 16; i++)
-        put32(b + 20 + 4 * i, TX_RATE_1M_CCK_ANT_A);
+        put32(b + 20 + 4 * i, lowest_rate());
     return iwl_send_cmd_pdu(LQ_CMD, b, sizeof(b), 0);
 }
 
@@ -3753,15 +3774,15 @@ static void tx_status(uint32_t id, const uint8_t *p, uint32_t len, uint16_t seq)
         link.tx_status = (int)(get16(p + 36) & 0xFF);
 }
 
-/* A management frame to the access point: 1 Mb/s, acknowledged, the
-   firmware numbering it */
+/* A management frame to the access point: at the band's lowest rate,
+   acknowledged, the firmware numbering it */
 static int send_mgmt(const uint8_t *f, uint32_t n, int pm)
 {
     uint8_t tx[56];
     memset(tx, 0, sizeof(tx));
     put16(tx, n);
     put32(tx + 4, TX_FLG_ACK | TX_FLG_BT_PRIO_3 | TX_FLG_SEQ_CTL);
-    put32(tx + 12, TX_RATE_1M_CCK_ANT_A);
+    put32(tx + 12, lowest_rate());
     tx[16] = AP_STA_ID;
     put32(tx + 40, 0xFFFFFFFFu);            /* no life time limit */
     tx[49] = 60;

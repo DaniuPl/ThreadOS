@@ -56,7 +56,8 @@ struct wlan_bss_info {
 };
 
 /* A beacon or a probe response (from the frame control on). 0, or -1
-   if it is neither or does not hold together */
+   if it is neither or too short for its fixed fields; the elements are
+   read up to one that runs past the frame */
 int wlan_parse_beacon(const uint8_t *f, uint32_t n, struct wlan_bss_info *b);
 
 /* Open system authentication, sequence 1 - the frame and its length */
