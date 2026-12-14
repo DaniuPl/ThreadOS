@@ -2662,9 +2662,20 @@ class Qemu:
         self.mx, self.my = 0, 0
 
     def mouse_button(self, down, button="left"):
-        self.cmd({"execute": "input-send-event", "arguments": {"events": [
-            {"type": "btn", "data": {"button": button, "down": down}}]}})
+        """Says the button's state twice, the second time once the hold
+        is over. QEMU's PS/2 mouse puts a packet in a queue of sixteen
+        bytes only when there is room in it: when the guest has not
+        read the last moves yet - a busy host leaves it waiting - the
+        press makes no packet, the release that follows clears the
+        state, and the click never happened. Said again, the state
+        goes out with the first packet there is room for (the system
+        counts a press by its change, so a second 'down' is not a
+        second click)."""
+        event = {"execute": "input-send-event", "arguments": {"events": [
+            {"type": "btn", "data": {"button": button, "down": down}}]}}
+        self.cmd(event)
         time.sleep(0.2)
+        self.cmd(event)
 
     def mouse_wheel(self, notches=1):
         """Turns the wheel. Positive is away from the person, which is

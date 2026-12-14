@@ -14916,3 +14916,20 @@ works and is checked by `make test`.
       account the Welcome made, no second Welcome, and the file kept
       on the first start read back. With the previous loader both
       fail.
+- [x] **A click on a busy host is not lost** (scripts/ptest.py)
+      t_freshinstall failed once in a run of thirteen installer groups
+      two at a time: the click on the installer's language chip was
+      not seen, and everything after it read the wrong language. The
+      pointer had arrived; the press had not. QEMU's PS/2 mouse puts a
+      packet in its queue of sixteen bytes only when there is room, so
+      a guest that has not yet read the moves before - left waiting by
+      a busy host - gets no packet for the press, and the release
+      0.2 s later clears the state before one is made. mouse_button
+      now says the state again at the end of the hold, which goes out
+      with the first packet there is room for; the kernel counts a
+      press by its change, so the second 'down' is no second click.
+      The failure did not come back in seven runs of four machines at
+      once, so this is the mechanism that fits what was seen (QEMU's
+      hw/input/ps2.c), not one caught in the act. The groups that click
+      the most (ginstal, freshinstall, welcome, files, login) pass
+      with it.
