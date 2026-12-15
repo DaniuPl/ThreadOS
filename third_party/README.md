@@ -46,6 +46,7 @@ as code of our own around it (`apps/js`).
 | `brotli-rfc7932/` | Brotli's fixed data - the static dictionary, the word transforms and the context tables of RFC 7932 - for ThreadOS's own WOFF2 decoder (`user/ubrotli.h`) | libbrotlicommon 1.1.0 | MIT (`README.md`) | Debian's libbrotli1 1.1.0, dumped unchanged (the static dictionary's SHA-256 in `README.md`) |
 | `llvm/` | The LLVM project: clang, a C and C++ compiler, lld, a linker, the binary tools beside them (`llvm-ar`, `nm`, `objdump`, `objcopy`, `size`, `readelf`) and compiler-rt's builtins - a compiler that runs on ThreadOS (`llvm-project-23.1.6.src.tar.xz`, in four parts `.0` to `.3`) | 23.1.6 | Apache-2.0 with LLVM Exceptions (`llvm/LICENSE.TXT`; the regular expressions in `llvm/lib/Support/` BSD-style, `COPYRIGHT.regex`; BLAKE3 CC0-1.0 or Apache-2.0, `llvm/lib/Support/BLAKE3/LICENSE`) | https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz (SHA-256 `d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da` of the whole, computed on download; its signature, `llvm-project-23.1.6.src.tar.xz.sig` on the release page, checked against LLVM's release keys, https://releases.llvm.org/release-keys.asc: a good signature by Tobias Hieta, key `D574BD5D1D0E98895E3BF90044F2485E45D59042`) |
 | `python/` | CPython, the Python language's interpreter and its standard library (`Python-3.15.3.tar.xz`), with what it carries inside: libmpdec (`decimal`), expat (XML), mimalloc and the HACL* digests | 3.15.3 | PSF-2.0 (`LICENSE`; `Doc/license.rst` repeats it and adds the notices of the software inside - libmpdec BSD-2-Clause, expat MIT, mimalloc MIT and others; HACL* MIT, the header of each `Modules/_hacl/` file) | https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz (SHA-256 `56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8`, computed on download; its Sigstore bundle, `Python-3.15.3.tar.xz.sigstore` beside it, verified with `sigstore verify identity` as signed by hugo@python.org through https://github.com/login/oauth - the release manager and issuer python.org lists for 3.15) |
+| `openjdk/` | OpenJDK, the Java Development Kit: the HotSpot virtual machine, the class library and the tools (`openjdk-25_25.0.5.1+2.orig.tar.xz`, the jdk25u release's sources as Debian and Ubuntu package them), with the libraries it carries (libjpeg, Little CMS, FreeType and HarfBuzz, java.desktop's, which is not built; their notices in each module's `legal/`) - Debian's archive leaves out its zlib, giflib and libpng, and the JDK is built on ThreadOS's own zlib (`zlib-1.4`) | 25.0.5.1+2 | GPL-2.0 with the Classpath Exception (`LICENSE`, `ASSEMBLY_EXCEPTION`; `ADDITIONAL_LICENSE_INFO` says where the notices of the code inside are) - a separate package (`pkg install openjdk`), never linked into ThreadOS's own programs | https://archive.ubuntu.com/ubuntu/pool/main/o/openjdk-25/openjdk-25_25.0.5.1+2.orig.tar.xz (SHA-256 `a2c962c5270baaace9bc214f69d98dd0125b69ccd475d0ecb2364d887b284409`, the one the source package's PGP-signed `openjdk-25_25.0.5.1+2-1.dsc` names for it) |
 
 Trimmed, not modified:
 
@@ -243,6 +244,16 @@ Trimmed, not modified:
   extra clang tools and every test suite. clang and lld are built by
   LLVM's own CMake, static, as one program (`llvm`) with the X86 and
   AArch64 back ends only, without zlib, zstd, libxml2 or plugins.
+- **OpenJDK**: the archive is kept intact; its test suite is not
+  unpacked. One change, in `apps/java/patches/`: the module image is
+  read, not mapped. What ThreadOS cannot use is not built - java.desktop
+  and the modules that need it (AWT, Swing, sound, printing), SCTP,
+  smart cards, JVMCI and Graal - and the virtual machine is built
+  without CDS, JFR, ZGC and Shenandoah. JFR's modules are built but
+  left out of the image. Debian and Ubuntu take the JDK's copies of
+  zlib, giflib and libpng out of the archive (their package links the
+  system's): the JDK is configured with `--with-zlib=system` and links
+  ThreadOS's zlib; the other two are java.desktop's.
 - **CPython**: the archive is kept intact. On the disk it puts
   `/usr/lib/python3.15` without IDLE, turtle and Tk (ThreadOS has no
   Tk), ensurepip (it carries pip's archive, with the libraries pip

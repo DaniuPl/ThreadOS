@@ -75,6 +75,10 @@ const char *__tos_dir_path(long fd);
 __attribute__((__visibility__("hidden")))
 long __tos_stat_virtual(const char *path, struct kstat *st);
 
+/* src/threados/self.c: the file the program was started from */
+__attribute__((__visibility__("hidden")))
+const char *__tos_self_path(void);
+
 /* src/threados/unix.c: Unix socket pairs, which are kernel descriptors */
 __attribute__((__visibility__("hidden")))
 long __tos_unix(long n, long fd, long b, long c, long d, long e, long f);
@@ -150,6 +154,11 @@ void __tos_crash_kill(long target, int thread, void *frame, void *from);
 #define T_UMASK    129
 #define T_FSERRNO  130               /* why the last file call failed */
 #define T_SYNC     138               /* the file system onto its disk */
+#define T_PROTECT  142               /* (at, len, PROT_*): 0, -2 not the
+                                        mapping area's, -3 no room;
+                                        -1 a kernel without it */
+#define T_PREAD    143               /* (fd, buf, n, where): -2 no file,
+                                        -3 failed; -1 a kernel without it */
 #define T_STAT_NOFOLLOW 1
 #define T_OPEN_EXCL  4
 #define T_OPEN_WRITE 8
@@ -417,10 +426,55 @@ static long do_read(int fd, void *buf, size_t n)
 	   wait reads the way a socket does) */
 	if (k == K_USOCK || (k == K_PIPE_R && (flags_of(fd) & O_NONBLOCK)))
 		return __tos_unix(SYS_read, fd, (long)buf, n, 0, 0, 0);
+	/* A file gives all that was asked for, to its end, as Linux's do:
+	   the kernel moves T_CHUNK bytes a call, and a program that reads a
+	   record in one call - Java's module image, a class at a time -
+	   takes a short count for the end of the file */
+	if (k == K_FILE) {
+		size_t done = 0;
+		while (done < n) {
+			size_t want = n - done > T_CHUNK ? T_CHUNK : n - done;
+			long r = tos(T_READ, fd, (long)buf + done, want, 0);
+			if (r < 0)
+				return done ? (long)done : -EIO;
+			done += r;
+			if ((size_t)r < want)
+				break;
+		}
+		return done;
+	}
 	if (n > T_CHUNK)
 		n = T_CHUNK;
 	long r = tos(T_READ, fd, (long)buf, n, 0);
 	return r < 0 ? (k == K_PIPE_R ? -EINTR : -EIO) : r;
+}
+
+/* A file read at a place of the program's, its descriptor's position
+   untouched: threads that read parts of one file at once each get
+   theirs. A kernel without the call has the position moved there and
+   back, which is right for one thread at a time. */
+static long do_pread(int fd, void *buf, size_t n, long at)
+{
+	if (at < 0)
+		return -EINVAL;
+	if (!n)
+		return 0;
+	if (fd < 0 || fd >= T_FDS)
+		return -EBADF;
+	touch(buf, n);
+	size_t done = 0;
+	while (done < n) {
+		size_t want = n - done > T_CHUNK ? T_CHUNK : n - done;
+		long r = tos(T_PREAD, fd, (long)buf + done, want, at + done);
+		if (r == -1 && !done)
+			return -ENOSYS;
+		if (r < 0)
+			return done ? (long)done : r == -2 ? -ESPIPE : -EIO;
+		done += r;
+		if ((size_t)r < want)
+			break;
+	}
+	return done;
 }
 
 static long do_write(int fd, const void *buf, size_t n)
@@ -1031,6 +1085,18 @@ static long do_readlink(const char *path, char *buf, long size)
 	if (size <= 0)
 		return -EINVAL;
 	touch(buf, size);
+	/* There is no /proc, but this one link of it is how a program finds
+	   its own file (self.c) - cut short, with no zero, as Linux's is */
+	if (!strcmp(path, "/proc/self/exe")) {
+		const char *self = __tos_self_path();
+		if (!self)
+			return -ENOENT;
+		size_t n = strlen(self);
+		if (n > (size_t)size)
+			n = (size_t)size;
+		memcpy(buf, self, n);
+		return (long)n;
+	}
 	return path_call(T_READLINK, path, (long)buf, size, -EINVAL);
 }
 
@@ -1167,6 +1233,38 @@ static void scrub(unsigned long at, unsigned long len)
 		memset((void *)at, 0, len);
 }
 
+/* What a range of the mapping area may be used for - mprotect and
+   mmap's PROT_*, kept by the kernel (kernel64/vprot64.c) and true of
+   the pages: a PROT_NONE page faults on any touch, a read-only one on a
+   write, as on Linux. Java's virtual machine is built on it (guard
+   zones under every thread's stack, a page it makes unreadable to stop
+   every thread at once, reservations it commits piece by piece). Once
+   anything has been said, a range given back is made ordinary again
+   before it is filed for reuse; a program that never says anything
+   pays nothing for it. -ENOSYS is a kernel that keeps no word (the
+   ARM64 one, so far), where memory stays readable and writable whatever
+   is said, as it always was there. */
+static int prot_said;
+
+static long protect(unsigned long at, unsigned long len, int prot)
+{
+	long r = tos(T_PROTECT, at, len, prot & (PROT_READ | PROT_WRITE | PROT_EXEC), 0);
+	if (r == -1)
+		return -ENOSYS;
+	prot_said = 1;
+	return r == 0 ? 0 : r == -2 ? -EINVAL : -ENOMEM;
+}
+
+/* Back to what the area gives memory nobody said anything about (and,
+   in the window for code, the right to run) - for a range on its way
+   into the holes */
+static void protect_reset(unsigned long at, unsigned long len, int is_code)
+{
+	if (prot_said)
+		tos(T_PROTECT, at, len,
+		    PROT_READ | PROT_WRITE | (is_code ? PROT_EXEC : 0), 0);
+}
+
 static void hole_add(unsigned long at, unsigned long len)
 {
 	for (int i = 0; i < nholes; i++) {
@@ -1194,6 +1292,58 @@ static void hole_add(unsigned long at, unsigned long len)
 	/* (with no room left the range is simply forgotten) */
 }
 
+/* [at, at + len) out of the holes - mapped over with MAP_FIXED, or
+   given where a hint asked - so that no later mmap hands it out too */
+static void hole_cut(unsigned long at, unsigned long len)
+{
+	unsigned long end = at + len;
+	for (int i = 0; i < nholes; ) {
+		unsigned long s = holes[i].at, e = s + holes[i].len;
+		if (end <= s || at >= e) {
+			i++;
+		} else if (at <= s && end >= e) {
+			holes[i] = holes[--nholes];  /* look at what moved here */
+		} else if (at <= s) {
+			holes[i].at = end;
+			holes[i].len = e - end;
+			i++;
+		} else {
+			holes[i].len = at - s;
+			if (end < e && nholes < HOLES) {
+				holes[nholes].at = end;
+				holes[nholes].len = e - end;
+				nholes++;
+			}
+			/* (with no room the tail is forgotten) */
+			i++;
+		}
+	}
+}
+
+static int hole_holds(unsigned long at, unsigned long len)
+{
+	for (int i = 0; i < nholes; i++)
+		if (at >= holes[i].at && at - holes[i].at + len <= holes[i].len)
+			return 1;
+	return 0;
+}
+
+/* A range from the holes, cleared for its next owner. A big one is
+   given back to the system rather than written over: it is most often
+   a reservation (Java's heap, a JIT's pool) whose pages were mostly
+   never touched, and a memset would bring every one of them in. A
+   small one has been used, and clearing it here costs less than taking
+   its pages away and faulting them in again. */
+#define CLEAR_BY_HAND (1UL << 20)
+
+static void clear_reused(unsigned long at, unsigned long len)
+{
+	if (len >= CLEAR_BY_HAND)
+		scrub(at, len);
+	else
+		memset((void *)at, 0, len);
+}
+
 /* The stacks of detached threads that ended themselves (__unmapself):
    each is free once its thread is gone, and not a moment sooner, since
    the thread stands on it while it files it */
@@ -1207,6 +1357,8 @@ static void collect_later(void)
 		/* -3 = still running; a thread leaves no exit record, so
 		   anything else means it is gone */
 		if (tos(T_TRYWAIT, later[i].tid, 0, 0, 0) != -3) {
+			/* (its guard page, PROT_NONE, would stay one) */
+			protect_reset(later[i].at, later[i].len, 0);
 			hole_add(later[i].at, later[i].len);
 			later[i] = later[--nlater];
 		} else {
@@ -1244,7 +1396,7 @@ static long do_mmap_locked(unsigned long len)
 		holes[best].len -= len;
 		if (!holes[best].len)
 			holes[best] = holes[--nholes];
-		memset((void *)at, 0, len);
+		clear_reused(at, len);
 		return at;
 	}
 	long at = tos(T_MMAP, len, 0, 0, 0);
@@ -1300,6 +1452,7 @@ static long map_memfd(int fd, unsigned long len, int flags, long off)
 }
 
 static long do_munmap(unsigned long addr, unsigned long len);
+static void unmap_shared(unsigned long at, unsigned long end);
 
 /* Memory asked for executable (PROT_EXEC) - a JIT's, for code it
    writes and runs. The kernel hands it out from a window of its own
@@ -1345,8 +1498,11 @@ static long map_code(unsigned long len)
    checks a font is usable by mapping it, and with every map of a file
    refused it took no font of the system's for its own and drew all
    text with fallbacks: right letters, but metrics of nought, and so
-   list markers with no height. A shared mapping of a file is still
-   refused; there is no page cache here to share. */
+   list markers with no height. A shared mapping the program cannot
+   write through is one too, for the same reason - Java's virtual
+   machine maps the index of its module image so, for reading. A
+   writable shared mapping of a file is still refused: there is no page
+   cache here to share. */
 static long map_copy(int fd, unsigned long len, long off)
 {
 	if (off < 0 || (off & 4095))
@@ -1383,25 +1539,95 @@ static long map_copy(int fd, unsigned long len, long off)
 	return at;
 }
 
+/* mmap(MAP_FIXED) of anonymous memory over addresses the program has
+   from the mapping area: Java's virtual machine commits what it
+   reserved this way, and takes pages back by mapping PROT_NONE over
+   them. Whatever was there goes - the range reads as zeros afterwards,
+   with the protection asked for. Addresses the area has not handed out
+   cannot be given (the kernel hands out only its next ones), and
+   neither can any outside it: musl's guard page above the brk heap is
+   one, and it does without. */
+static long map_fixed(unsigned long at, unsigned long len, int prot)
+{
+	if (at & 4095)
+		return -EINVAL;
+	lock();
+	/* writable first, for a clearing that falls back to memset */
+	long r = protect(at, len, PROT_READ | PROT_WRITE);
+	if (r) {
+		unlock();
+		return r == -EINVAL || r == -ENOSYS ? -ENOMEM : r;
+	}
+	hole_cut(at, len);
+	if (nshared)
+		unmap_shared(at, at + len);
+	scrub(at, len);
+	if ((prot & 7) != (PROT_READ | PROT_WRITE))
+		r = protect(at, len, prot);
+	unlock();
+	return r ? r : (long)at;
+}
+
 static long do_mmap(unsigned long addr, unsigned long len, int prot,
                     int flags, int fd, long off)
 {
-	(void)addr;
 	if (!len)
 		return -EINVAL;
-	if (flags & MAP_FIXED)
-		return -ENOMEM;
 	len = (len + 4095) & ~4095UL;
+	if (flags & MAP_FIXED) {
+		if (!(flags & MAP_ANONYMOUS))
+			return -ENOMEM;
+		return map_fixed(addr, len, prot);
+	}
 	if (!(flags & MAP_ANONYMOUS)) {
 		if (kind_of(fd) == K_MEMFD)
 			return map_memfd(fd, len, flags, off);
-		return (flags & 3) == MAP_PRIVATE ? map_copy(fd, len, off)
-		                                  : -ENODEV;
+		if ((flags & 3) != MAP_PRIVATE && (prot & PROT_WRITE))
+			return -ENODEV;
+		long at = map_copy(fd, len, off);
+		/* and then only as the program said: a copy made to be read
+		   is not one it can write by mistake */
+		if (at >= 0 && (prot & 7) != (PROT_READ | PROT_WRITE)) {
+			long e = protect(at, len, prot);
+			if (e && e != -ENOSYS) {
+				do_munmap(at, len);
+				return e;
+			}
+		}
+		return at;
 	}
-	if (prot & PROT_EXEC)
-		return map_code(len);
+	long r;
+	if (prot & PROT_EXEC) {
+		r = map_code(len);
+		if (r >= 0 && (prot & 7) != 7) {
+			long e = protect(r, len, prot);
+			if (e && e != -ENOSYS) {
+				do_munmap(r, len);
+				return e;
+			}
+		}
+		return r;
+	}
 	lock();
-	long r = do_mmap_locked(len);
+	/* An address asked for is given when it is free in the holes -
+	   Java's virtual machine asks for its heap and its classes at
+	   addresses of its choosing, and takes a reservation elsewhere as
+	   a no. (MAP_FIXED_NOREPLACE is the same ask, said firmly; Linux
+	   before 4.17 takes it as a hint too, so callers check.) */
+	if (addr && !(addr & 4095) && hole_holds(addr, len)) {
+		hole_cut(addr, len);
+		clear_reused(addr, len);
+		r = addr;
+	} else {
+		r = do_mmap_locked(len);
+	}
+	if (r >= 0 && (prot & 7) != (PROT_READ | PROT_WRITE)) {
+		long e = protect(r, len, prot);
+		if (e && e != -ENOSYS) {
+			hole_add(r, len);
+			r = e;
+		}
+	}
 	unlock();
 	return r;
 }
@@ -1448,12 +1674,14 @@ static long do_munmap(unsigned long addr, unsigned long len)
 		lock();
 		if (in_code(addr, len)) {
 			/* its pages go back; the addresses stay code's */
+			protect_reset(addr, len, 1);
 			unlock();
 			scrub(addr, len);
 			return 0;
 		}
 		if (nshared)
 			unmap_shared(addr, addr + len);
+		protect_reset(addr, len, 0);
 		hole_add(addr, len);
 		unlock();
 	}
@@ -1868,6 +2096,11 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_writev:     return do_writev(a, (const struct iovec *)b, c);
 	case SYS_pread64:
 	case SYS_pwrite64: {
+		if (n == SYS_pread64 && kind_of(a) == K_FILE) {
+			long r = do_pread(a, (void *)b, c, d);
+			if (r != -ENOSYS)
+				return r;
+		}
 		long at = do_lseek(a, 0, SEEK_CUR);
 		if (at < 0)
 			return at;
@@ -2072,15 +2305,25 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 			scrub(a, (b + 4095) & ~4095UL);
 		return 0;
 	case SYS_mprotect: {
-		/* Pages are readable and writable as they are, and the ones
-		   asked for executable are executable as well: only making
-		   other memory executable cannot be done, and saying so lets
-		   a program fall back instead of dying on its first jump */
+		/* The mapping area's memory is what the program says it is
+		   (protect). The rest - the program's image, its brk heap,
+		   the main thread's stack - stays readable and writable as it
+		   is: saying so there is taken and not done, and only asking
+		   it to run code is refused, so that a program can fall back
+		   instead of dying on its first jump. */
+		if (a & 4095)
+			return -EINVAL;
+		unsigned long len = (b + 4095) & ~4095UL;
+		if (!len)
+			return 0;
+		long r = protect(a, len, c);
+		if (r != -EINVAL && r != -ENOSYS)
+			return r;
 		if (!(c & PROT_EXEC))
 			return 0;
-		unsigned long at = a & ~4095UL, len = ((a & 4095) + b + 4095) & ~4095UL;
+		/* (a kernel without the word still runs its window for code) */
 		lock();
-		int ok = in_code(at, len);
+		int ok = r == -ENOSYS && in_code(a, len);
 		unlock();
 		return ok ? 0 : -EACCES;
 	}

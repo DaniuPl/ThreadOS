@@ -18,6 +18,7 @@
 #include "isr64.h"
 #include "../kernel/include/random.h"
 #include "paging64.h"
+#include "vprot64.h"
 #include "signal64.h"
 #include "../kernel/include/pmm.h"
 #include "../kernel/include/string.h"
@@ -87,16 +88,36 @@ static void isr64_dispatch(struct regs *r);
  *
  * Returns 1 when it dealt with the fault.
  */
-/* The rights of a fresh page of a program's: writable, and executable
-   only in the window for code (USER64_EXEC_BASE), which the program
-   asked for as such */
+/* The rights of a fresh page of a program's: what the program said of
+   it (mprotect, kernel64/vprot64.c), and where it said nothing,
+   writable, and executable only in the window for code
+   (USER64_EXEC_BASE), which the program asked for as such */
 static uint64_t data_or_code(uint64_t addr)
 {
+    int prot = vprot64_get(paging64_current_space(), addr);
+    if (prot >= 0) {
+        uint64_t right = PG_USER;
+        if (prot & VPROT_WRITE)
+            right |= PG_WRITE;
+        if (!(prot & VPROT_EXEC))
+            right |= PG_NX;
+        return right;
+    }
     return task64_in_exec(addr) ? PG_USER | PG_WRITE
                                 : PG_USER | PG_WRITE | PG_NX;
 }
 
-static int demand_page_nolock(uint64_t addr)
+/* May the program's access bring this page in? Not where it said the
+   page is not to be touched, and not for a write where it said only
+   reading. (A page brought in for reading where only reading is
+   allowed comes without write permission: data_or_code.) */
+static int access_allowed(uint64_t addr, int write)
+{
+    int prot = vprot64_get(paging64_current_space(), addr);
+    return prot < 0 || (prot && (!write || (prot & VPROT_WRITE)));
+}
+
+static int demand_page_nolock(uint64_t addr, int store)
 {
     uint64_t page = addr & ~0xFFFULL;
     uint32_t first = 0, remaining = 0, write = 0;
@@ -107,6 +128,8 @@ static int demand_page_nolock(uint64_t addr)
                    addr >= USER64_STACK_TOP - USER64_STACK_MAX;
     if (!in_heap && !in_mmap && !in_stack)
         return 0;
+    if (in_mmap && !access_allowed(addr, store))
+        return 0;                   /* the program's own word: a fault */
     if (in_mmap && task64_mmap_find(addr, &first, &remaining, &write))
         return 0;                   /* a file - that one reaches for the disk */
     /* The processor found nothing here, yet the page is there now:
@@ -173,6 +196,13 @@ static int fresh_page(uint64_t page, uint32_t *count)
 int isr64_page_in(uint64_t addr)
 {
     uint64_t page = addr & ~0xFFFULL;
+
+    /* Nothing of a range the program made untouchable comes in, from
+       the disk or fresh - by its own access, or by a system call's
+       look at a buffer in it (that one then fails with EFAULT, as on
+       Linux) */
+    if (task64_in_mmap(addr) && !access_allowed(addr, 0))
+        return 0;
 
     /* A page that went out to disk. We fetch it back - as far as the
        program is concerned nothing happened beyond a moment's delay. */
@@ -294,7 +324,8 @@ void isr64_handler(struct regs *r)
         uint64_t cr2 = read_cr2();
         if (((r->err_code & 0x02) &&
              paging64_handle_cow(cr2, (int)(r->err_code & 0x01))) ||
-            (z_ring3 && !(r->err_code & 0x01) && demand_page_nolock(cr2))) {
+            (z_ring3 && !(r->err_code & 0x01) &&
+             demand_page_nolock(cr2, (r->err_code & 0x02) != 0))) {
             count_nolock();
             /* A thread that only touches new memory still takes a
                signal sent to it on its way back */
@@ -393,9 +424,20 @@ static void isr64_dispatch(struct regs *r)
                    that way - or, as far as the program is concerned,
                    nothing: the kernel's own pages are no more its than
                    pages that are not there */
-                sig = SIG_SEGV;
                 where = read_cr2();
-                code = (r->err_code & 0x01) && paging64_user_range(where, 1)
+                /* A page another thread has just opened (mprotect)
+                   between the processor's look and this one: the
+                   access is repeated, not punished */
+                if (paging64_access_ok(where, (r->err_code & 0x02) != 0,
+                                       (r->err_code & 0x10) != 0))
+                    return;
+                sig = SIG_SEGV;
+                /* A range the program closed itself (mprotect) is
+                   there, only not to be used so - ACCERR, as Linux
+                   says of a mapping without the right */
+                code = (task64_in_mmap(where) &&
+                        vprot64_get(paging64_current_space(), where) >= 0) ||
+                       ((r->err_code & 0x01) && paging64_user_range(where, 1))
                        ? SEGV_ACCERR : SEGV_MAPERR;
                 break;
             case 13:

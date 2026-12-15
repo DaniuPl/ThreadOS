@@ -1,0 +1,22 @@
+#!/bin/sh
+# C++ for OpenJDK on ThreadOS (apps/java/jdk-cxx.in)
+#
+# Compiling goes to threados-c++, as WebKit's C++ does. A link goes to
+# threados-cc, which links C, with what C++ needs besides: the runtime
+# support of libc/cxx/cxxrt.cpp and the compiler's libstdc++. -pie is
+# dropped, as by jdk-cc. The Makefile writes the paths in
+# (@TOOLCHAIN@, @CXXRT@, @LIBSTDCXX@).
+for a; do
+    shift
+    case "$a" in -pie) ;; *) set -- "$@" "$a" ;; esac
+done
+for a in "$@"; do
+    case "$a" in
+    # configure's look for precompiled headers gives no -c: without it
+    # threados-c++ would link, and read libgcc.a as a header.
+    c++-header) exec @TOOLCHAIN@/threados-c++ -c "$@" ;;
+    -c|-S|-E|-M|-MM|--version|-v|-dumpversion|-dumpmachine|-dumpfullversion|-print-*|--print-*)
+        exec @TOOLCHAIN@/threados-c++ "$@" ;;
+    esac
+done
+exec @TOOLCHAIN@/threados-cc "$@" @CXXRT@ @LIBSTDCXX@

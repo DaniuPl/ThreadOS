@@ -29,6 +29,7 @@
 #include "gdt64.h"
 #include "task64.h"
 #include "paging64.h"
+#include "vprot64.h"
 #include "../kernel/include/pmm.h"
 #include "../kernel/include/string.h"
 #include "../kernel/include/printk.h"
@@ -399,6 +400,29 @@ static void again(struct regs *r, uint64_t nr)
     r->rax = nr;
 }
 
+/* A file read from *pos, which moves on by what was read (read and
+   pread). Without the big kernel lock into a buffer of ours, and handed
+   over once it is ours again: the program's page may have gone out to
+   the swap file meanwhile, and the look below brings it back. With no
+   memory for a buffer, straight into the program's page. */
+static int file_read_away(int slot, uint64_t *pos, uint64_t to, uint32_t n)
+{
+    void *copy = kmalloc(n);
+    if (!copy) {
+        int k = fs_read_at(slot, *pos, (void *)(uintptr_t)to, n);
+        if (k > 0)
+            *pos += (uint32_t)k;
+        return k;
+    }
+    int k = fs_read_away(slot, pos, copy, n);
+    if (k > 0 && !paging64_user_writable(to, (uint64_t)k))
+        k = -1;
+    if (k > 0)
+        memcpy((void *)(uintptr_t)to, copy, (uint32_t)k);
+    kfree(copy);
+    return k;
+}
+
 /* Sockets belong to a program, not to one of its threads: a C library
    opens a connection in one thread and reads it in another. The kernel
    closes those of a program that has ended. */
@@ -691,20 +715,10 @@ static void handle(struct regs *r)
             return;
         }
         int slot = task64_fd_slot((int)a1);
-        /* Read without the big kernel lock into a buffer of ours, and
-           handed over once it is ours again: the program's page may
-           have gone out to the swap file meanwhile, and the look below
-           brings it back */
         uint64_t *pos = task64_fd_pos_at((int)a1);
-        void *copy = pos && a3 ? kmalloc((uint32_t)a3) : 0;
-        if (copy) {
-            int n = fs_read_away(slot, pos, copy, (uint32_t)a3);
-            if (n > 0 && !paging64_user_writable(a2, (uint64_t)n))
-                n = -1;
-            if (n > 0)
-                memcpy((void *)(uintptr_t)a2, copy, (uint32_t)n);
-            kfree(copy);
-            r->rax = (uint64_t)(int64_t)n;
+        if (pos && a3) {
+            r->rax = (uint64_t)(int64_t)file_read_away(slot, pos, a2,
+                                                       (uint32_t)a3);
             return;
         }
         int n = fs_read_at(slot, task64_fd_pos((int)a1),
@@ -712,6 +726,24 @@ static void handle(struct regs *r)
         if (n > 0)
             task64_fd_advance((int)a1, (uint32_t)n);
         r->rax = (uint64_t)(int64_t)n;
+        return;
+    }
+    case SYS64_PREAD: {
+        if (a3 > 4096)
+            a3 = 4096;
+        if (task64_fd_kind((int)a1) != FDK_FILE) {
+            r->rax = (uint64_t)(int64_t)-2;
+            return;
+        }
+        if (!paging64_user_writable(a2, a3)) {
+            r->rax = (uint64_t)(int64_t)-3;
+            return;
+        }
+        /* a place of its own, which the read moves and nobody else sees */
+        uint64_t at = a4;
+        int n = a3 ? file_read_away(task64_fd_slot((int)a1), &at, a2,
+                                    (uint32_t)a3) : 0;
+        r->rax = (uint64_t)(int64_t)(n < 0 ? -3 : n);
         return;
     }
     case SYS64_OPEN: {
@@ -1579,6 +1611,31 @@ static void handle(struct regs *r)
                      ? (uint64_t)(int64_t)paging64_discard(a1, a2)
                      : (uint64_t)(int64_t)-1;
         return;
+    case SYS64_PROTECT: {
+        /* Only memory of the mapping area the program has been given,
+           and all of it on one side of the window for code - which is
+           where a range nobody said anything about may run code */
+        uint64_t end = a1 + a2;
+        int prot = (int)(a3 & VPROT_ALL);
+        if ((a1 & 0xFFF) || !a2 || (a2 & 0xFFF) || end < a1 ||
+            !task64_in_mmap(a1) || !task64_in_mmap(end - 1) ||
+            task64_in_exec(a1) != task64_in_exec(end - 1)) {
+            r->rax = (uint64_t)(int64_t)-2;
+            return;
+        }
+        /* x86 cannot have a page written or run without it being read */
+        if (prot)
+            prot |= VPROT_READ;
+        int dflt = task64_in_exec(a1) ? VPROT_ALL : VPROT_READ | VPROT_WRITE;
+        if (vprot64_set(paging64_current_space(), a1, end, prot,
+                        prot == dflt) < 0) {
+            r->rax = (uint64_t)(int64_t)-3;
+            return;
+        }
+        paging64_reprotect(a1, a2, prot);
+        r->rax = 0;
+        return;
+    }
     case SYS64_THREAD:
         /* A thread starts in ring 3, so its entry point has to be the
            program's own code - and the program is the only one that

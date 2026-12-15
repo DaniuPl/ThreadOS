@@ -1424,8 +1424,28 @@ static const struct tpl templates[] = {
           "inline std::string greet(const std::string &who)\n{\n"
           "    return \"Hello from \" + who;\n}\n" },
         { "README.md", "# %s\n\nA C++ project for ThreadOS.\n" } } },
+    /* Run from its source, as Java has done since 11 and with every
+       file it uses since 22: one virtual machine compiles and runs it,
+       where javac and then java would start two - and a start is most
+       of what a small program costs */
+    { "Java", "A Java program, run with 'java src/Main.java'.",
+      "java src/Main.java",
+      { { "src/Main.java",
+          "// %s\n\npublic class Main {\n"
+          "    public static void main(String[] args) {\n"
+          "        System.out.println(Greeter.greet(\"ThreadOS\"));\n"
+          "    }\n}\n" },
+        { "src/Greeter.java",
+          "public class Greeter {\n"
+          "    static String greet(String who) {\n"
+          "        return \"Hello, \" + who + \"!\";\n    }\n}\n" },
+        { "README.md",
+          "# %s\n\nRun it with the green triangle, or Ctrl+R: Java "
+          "compiles src/Main.java, and the files it uses, and runs it. "
+          "Java itself is a package: 'sudo pkg install openjdk' in "
+          "Terminal puts it on the disk.\n" } } },
 };
-#define TPL_N 5
+#define TPL_N 6
 
 static void left_reset(void);
 
@@ -1729,6 +1749,66 @@ static int py_file(const char *path, int n, char *rel_out)
     return 0;
 }
 
+/* The project's file a Java stack frame names, and the line: "at
+   com.x.Util.f(Util.java:9)", perhaps with a module first
+   ("java.base/java.util..."). The frame gives only the file's last
+   part, but the class's package says the folders it lies in - so the
+   JDK's own List.java is never taken for the project's src/List.java,
+   nor one package's Util.java for another's */
+static int java_frame(const char *at, char *rel_out, int *line_out)
+{
+    const char *open = strchr(at, '(');
+    const char *colon = open ? strchr(open, ':') : NULL;
+    if (!colon || colon - open < 7 || strncmp(colon - 5, ".java", 5) ||
+        colon[1] < '0' || colon[1] > '9')
+        return 0;
+    const char *q = at;                  /* the class, past any module */
+    for (const char *p = at; p < open; p++)
+        if (*p == '/')
+            q = p + 1;
+    const char *m = NULL, *c = NULL;     /* the last two dots: method, class */
+    for (const char *p = q; p < open; p++)
+        if (*p == '.') {
+            c = m;
+            m = p;
+        }
+    char want[200];
+    int n = 0;
+    for (const char *p = q; c && p < c && n < (int)sizeof(want) - 2; p++)
+        want[n++] = *p == '.' ? '/' : *p;
+    if (n)
+        want[n++] = '/';
+    int fl = (int)(colon - open - 1);
+    if (!m || n + fl >= (int)sizeof(want))
+        return 0;
+    memcpy(want + n, open + 1, (size_t)fl);
+    want[n + fl] = 0;
+    size_t wl = strlen(want);
+    for (int i = 0; i < ent_n; i++) {
+        const char *r = ents[i].rel;
+        size_t rl = strlen(r);
+        if (!ents[i].is_dir && rl >= wl && !strcmp(r + rl - wl, want) &&
+            (rl == wl || r[rl - wl - 1] == '/')) {
+            scopy(rel_out, r, 200);
+            *line_out = atoi(colon + 1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* What a Java exception says, without the thread it ended: the
+   exception's own name and message is the problem */
+static const char *java_exception(const char *s)
+{
+    if (!strncmp(s, "Exception in thread \"", 21)) {
+        const char *q = strchr(s + 21, '"');
+        if (q && q[1] == ' ')
+            return q + 2;
+    }
+    return s;
+}
+
 /* After a run: every "file:line" in what it printed that names a project
    file. A compiler says "main.c:12:5: error: ..." - the words after the
    place are the message; a stack trace says "at f (main.js:3)" under the
@@ -1776,6 +1856,20 @@ static void find_problems(void)
             continue;
         }
         int is_trace = !strncmp(t, "at ", 3);
+        /* Java: "at pkg.Cls.method(Cls.java:9)" under the exception,
+           innermost first already. A frame outside the project is no
+           problem of its own, whatever its file's last part */
+        if (is_trace && strstr(t, ".java:")) {
+            char rel[200];
+            int line;
+            if (java_frame(t + 3, rel, &line)) {
+                struct problem *pr = &probs[prob_n++];
+                scopy(pr->rel, rel, sizeof(pr->rel));
+                pr->line = line;
+                trim_copy(pr->msg, java_exception(last_msg), sizeof(pr->msg));
+            }
+            continue;
+        }
         int found = 0;
         for (const char *p = s; *p && !found; p++) {
             if (*p != ':' || p[1] < '0' || p[1] > '9')
@@ -1845,6 +1939,13 @@ static int is_python(const char *prog)
            !strncmp(b, "python3.", 8);
 }
 
+static int is_java(const char *prog)
+{
+    const char *b = base_name(prog);
+    return !strcmp(b, "java") || !strcmp(b, "javac") ||
+           !strcmp(b, "jshell") || !strcmp(b, "jar");
+}
+
 /* Python writes into a file a block at a time, and the Run window
    reads a file: a program that printed and went on working would show
    nothing until it ended. The JetBrains IDEs run Python unbuffered
@@ -1888,7 +1989,7 @@ static void run_finished(int code)
     proc_read(&run);
     /* A program the kernel could not find leaves only the code the
        forked half gives up with, which says nothing to a person: say
-       what was missing - and for Python, where it comes from */
+       what was missing - and for Python and Java, where they come from */
     char prog[128];
     if (code == 127 && step_prog(steps[step_i], prog, sizeof(prog)) &&
         !prog_found(prog)) {
@@ -1898,6 +1999,11 @@ static void run_finished(int code)
             out_say(&run.o, "Python comes as a package - in Terminal:", 1);
             out_say(&run.o, "sudo pkg install python", 1);
             say("Python is not installed");
+        }
+        if (is_java(prog)) {
+            out_say(&run.o, "Java comes as a package - in Terminal:", 1);
+            out_say(&run.o, "sudo pkg install openjdk", 1);
+            say("Java is not installed");
         }
     }
     snprintf(b, sizeof(b), "Process finished with exit code %d", code);

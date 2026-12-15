@@ -27,6 +27,7 @@
 #include "../kernel/include/shm.h"
 #include "../kernel/include/biglock.h"
 #include "task64.h"
+#include "vprot64.h"
 
 #define PTE_PRESENT 0x001
 #define PTE_WRITE   0x002
@@ -528,8 +529,12 @@ int paging64_discard(uint64_t virt, uint64_t len)
         uint64_t *pte = page_entry(va);
         if (pte) {
             uint64_t e = *pte;
-            if ((e & PTE_PRESENT) && (e & PG_USER) &&
-                !(e & (PG_COW | PG_FILE))) {
+            /* (a page without the USER bit is one the program made
+               untouchable - PROT_NONE, paging64_reprotect - and is its
+               own as much as any other) */
+            if ((e & PTE_PRESENT) && !(e & (PG_COW | PG_FILE)) &&
+                ((e & PG_USER) ||
+                 vprot64_get(paging64_current_space(), va) == 0)) {
                 uint32_t f = (uint32_t)(e & ADDR_MASK);
                 if (!shm_is_shared(f) && pmm_frame_refs(f) == 1) {
                     *pte = 0;
@@ -558,6 +563,88 @@ int paging64_discard(uint64_t virt, uint64_t len)
         }
     }
     return kept;
+}
+
+/* The entries already in place in [virt, virt + len) of the current
+   space, made to say what the program now says of them (vprot64.c -
+   the record itself is changed first, so a page that comes in from
+   here on is made by it). A present page keeps its frame, and so its
+   contents, whatever is said: PROT_NONE takes the USER bit away, which
+   makes every access of ring 3 fault while the page stays where it is
+   for the day it is opened again, as on Linux. A page shared after a
+   fork keeps its copy-on-write marker and gets write permission from
+   its split, not from here. A page on the swap disk carries its rights
+   in its entry (swap_pte), and gets the new ones there. A file's own
+   pages (PG_FILE) are the file's, and stay as they are. */
+void paging64_reprotect(uint64_t virt, uint64_t len, int prot)
+{
+    uint64_t end = virt + len;
+    int nx = paging64_nx_enabled();
+    for (uint64_t va = virt & ~0xFFFULL; va < end && va >= virt; ) {
+        int changed = 0;
+        tables_lock();
+        uint64_t *pte = page_entry(va);
+        if (!pte) {
+            tables_unlock();
+            /* no table under these 2 MiB: no page in them to change */
+            va = (va | (HUGE_SIZE - 1)) + 1;
+            continue;
+        }
+        uint64_t e = __atomic_load_n(pte, __ATOMIC_ACQUIRE);
+        for (;;) {
+            int present = (e & PTE_PRESENT) != 0;
+            if (!(present && !(e & PG_FILE)) && !is_swapped(e))
+                break;
+            uint64_t n = e;
+            if (!prot) {
+                n &= ~(uint64_t)PG_USER;
+            } else {
+                n |= PG_USER;
+                if (!(prot & VPROT_WRITE))
+                    n &= ~(uint64_t)PG_WRITE;
+                else if (!present || !(e & PG_COW))
+                    n |= PG_WRITE;
+                if (nx)
+                    n = (prot & VPROT_EXEC) ? n & ~PG_NX : n | PG_NX;
+            }
+            if (n == e)
+                break;
+            /* (an exchange: the processor sets the accessed and dirty
+               bits in a present entry without the lock) */
+            if (__atomic_compare_exchange_n(pte, &e, n, 0, __ATOMIC_SEQ_CST,
+                                            __ATOMIC_SEQ_CST)) {
+                changed = present;
+                break;
+            }
+        }
+        tables_unlock();
+        if (changed)
+            invalidate(va);
+        va += 4096;
+    }
+}
+
+/* Would ring 3 get through with this access to the page now? For a
+   fault that was already answered: another thread opened the page
+   (mprotect) between the processor's look and this one, and the
+   access is to be repeated rather than punished. Every level has to
+   let it, as the processor checks. */
+int paging64_access_ok(uint64_t virt, int write, int fetch)
+{
+    uint64_t *t = root_now();
+    if (!t)
+        return 0;
+    uint64_t nx = 0;
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t e = t[(virt >> shift) & 0x1FF];
+        if (!(e & PTE_PRESENT) || !(e & PG_USER) || (write && !(e & PG_WRITE)))
+            return 0;
+        nx |= e & PG_NX;
+        if (shift > 12 && (e & PTE_HUGE))
+            return !(fetch && nx);
+        t = table_at(e);
+    }
+    return !(fetch && nx);
 }
 
 /* The entry that gives ring 3 this page, or 0 when ring 3 cannot reach
@@ -779,6 +866,12 @@ uint64_t paging64_clone_space(uint64_t src)
     uint64_t dst = paging64_new_space();
     if (!dst)
         return 0;
+    /* What the parent said about its memory holds for the child's copy
+       of it - a guard page stays a guard page */
+    if (vprot64_copy(src, dst) < 0) {
+        paging64_free_space(dst);
+        return 0;
+    }
 
     uint64_t *stop = (uint64_t *)(uintptr_t)src;
     uint64_t *dtop = (uint64_t *)(uintptr_t)dst;
@@ -850,6 +943,12 @@ int paging64_handle_cow(uint64_t virt, int present)
     uint64_t *top = root_now();
     if (!top)
         return 0;
+    /* A page the program has said may not be written (mprotect) keeps
+       its copy-on-write marker and stays read-only: the write is the
+       program's error, which a split would quietly allow */
+    int prot = vprot64_get((uint64_t)(uintptr_t)top & ADDR_MASK, virt);
+    if (prot >= 0 && !(prot & VPROT_WRITE))
+        return 0;
 
     /* One core at a time from here to the end of the split: two of them
        faulting on the same shared page would otherwise both make a copy,
@@ -876,6 +975,11 @@ int paging64_handle_cow(uint64_t virt, int present)
 
         pt = table_at(e);
         i = (int)((virt >> 12) & 0x1FF);
+        /* Present without the USER bit: a page the program made
+           untouchable (PROT_NONE, paging64_reprotect). Its fault is no
+           write to be let through - "done" here was a retry for ever */
+        if ((pt[i] & PTE_PRESENT) && !(pt[i] & PG_USER))
+            goto not_ours;
         if (!(pt[i] & PTE_PRESENT) || !(pt[i] & PG_COW)) {
             /* Somebody split it a moment ago - which is an answer too:
                the instruction may be repeated and will go through. So
@@ -959,6 +1063,7 @@ void paging64_free_space(uint64_t space)
 {
     if (!space || space == (uint64_t)(uintptr_t)pml4)
         return;
+    vprot64_drop(space);
 
     uint64_t *top = (uint64_t *)(uintptr_t)space;
     uint64_t *pdpt = table_at(top[0]);

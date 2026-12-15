@@ -171,10 +171,13 @@ def jit(q):
         options = tagged(got, "~options ")
         # Without a JIT jsc says a million, so that tests waiting for a
         # compile end
-        counts = {}
+        counts, later = {}, {}
         for name in ("sumSquares", "mix32", "harmonic", "walk", "deopt"):
             n = tagged(got, f"~dfg compiles of {name}: ")
             counts[name] = int(n) if n and n.isdigit() else None
+            # (the calls jit.js made past the second waiting for the
+            # compile thread: told, not judged)
+            later[name] = tagged(got, f"~calls past the second for {name}: ")
         final = tagged(got, "~final tier: ")
         if label != "with the JIT":
             # What the checks below tell apart: the same lines from the
@@ -189,7 +192,8 @@ def jit(q):
         check(f"jsc's JITs are on: baseline, DFG and the regular "
               f"expressions' ({options})",
               options == "useJIT 1 useDFGJIT 1 useFTLJIT 0 useRegExpJIT 1")
-        check(f"DFG compiled each hot function ({counts})",
+        check(f"DFG compiled each hot function ({counts}; calls past the "
+              f"second {later})",
               all(c is not None and 1 <= c < 1000000
                   for c in counts.values()))
         check(f"and code of the last tier, the DFG's, ran ({final})",

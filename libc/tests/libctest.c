@@ -24,7 +24,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netinet/in.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
@@ -255,6 +257,70 @@ static void files(void)
 		fclose(f);
 	unlink("libc_dir/inner.txt");
 	rmdir("libc_dir");
+}
+
+/* Reads of a file in one call, and at a place of the program's: Java's
+   virtual machine reads its module image a class at a time, at the
+   class's offset, from several threads, with read and pread - and
+   takes a short count for the end of the file */
+static unsigned char pos_byte(long i)
+{
+	return (unsigned char)(i * 7 + i / 256);
+}
+
+static int pos_same(const unsigned char *b, long at, long n)
+{
+	for (long i = 0; i < n; i++)
+		if (b[i] != pos_byte(at + i))
+			return 0;
+	return 1;
+}
+
+static void positional(void)
+{
+	const char *name = "libc_pos.bin";
+	static unsigned char buf[20000];
+	for (long i = 0; i < 20000; i++)
+		buf[i] = pos_byte(i);
+	int fd = open(name, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+	if (fd < 0 || write(fd, buf, sizeof(buf)) != (ssize_t)sizeof(buf)) {
+		printf("positional: %s\n", strerror(errno));
+		return;
+	}
+	close(fd);
+	memset(buf, 0, sizeof(buf));
+	fd = open(name, O_RDONLY);
+	ssize_t n = read(fd, buf, 12000);
+	printf("a read of 12000 bytes in one call: %zd, %s\n", n,
+	       pos_same(buf, 0, 12000) ? "as written" : "not as written");
+	lseek(fd, 100, SEEK_SET);
+	memset(buf, 0, sizeof(buf));
+	n = pread(fd, buf, 9000, 5000);
+	off_t at = lseek(fd, 0, SEEK_CUR);
+	printf("pread of 9000 at 5000: %zd, %s; the position still %lld\n", n,
+	       pos_same(buf, 5000, 9000) ? "as written" : "not as written",
+	       (long long)at);
+	n = pread(fd, buf, 5000, 19000);
+	ssize_t past = pread(fd, buf + 5000, 100, 25000);
+	printf("pread to the end: %zd (%s), past it: %zd\n", n,
+	       pos_same(buf, 19000, 1000) ? "as written" : "not as written",
+	       past);
+	n = read(fd, buf, 50);
+	printf("and read goes on from the position: %s\n",
+	       n == 50 && pos_same(buf, 100, 50) ? "100" : "elsewhere");
+	close(fd);
+	unlink(name);
+	int p[2];
+	if (pipe(p)) {
+		printf("pipe: %s\n", strerror(errno));
+		return;
+	}
+	errno = 0;
+	n = pread(p[0], buf, 10, 0);
+	printf("pread on a pipe: %zd %s\n", n,
+	       errno == ESPIPE ? "ESPIPE" : strerror(errno));
+	close(p[0]);
+	close(p[1]);
 }
 
 /* ftruncate cuts a file back and grows it with zeros: a database
@@ -492,6 +558,42 @@ static void processes(void)
 	printf("getpid: positive %d\n", getpid() > 0);
 }
 
+static void sockets(void)
+{
+	/* A server socket bound to port 0, as Java's ServerSocket(0) makes
+	   one: getsockname names the port it was given before listen; the
+	   port is the socket's alone - a second socket bound to port 0 is
+	   given another, and a third cannot take it by its number - and
+	   listen works on it */
+	int a = socket(AF_INET, SOCK_STREAM, 0);
+	int b = socket(AF_INET, SOCK_STREAM, 0);
+	int c = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in any = { .sin_family = AF_INET };
+	struct sockaddr_in pa = { 0 }, pb = { 0 };
+	socklen_t la = sizeof(pa), lb = sizeof(pb);
+	int ok = a >= 0 && b >= 0 && c >= 0 &&
+	         !bind(a, (struct sockaddr *)&any, sizeof(any)) &&
+	         !bind(b, (struct sockaddr *)&any, sizeof(any)) &&
+	         !getsockname(a, (struct sockaddr *)&pa, &la) &&
+	         !getsockname(b, (struct sockaddr *)&pb, &lb);
+	printf("a socket bound to port 0: %s, a second one: %s\n",
+	       !ok ? strerror(errno) :
+	       pa.sin_port ? "a port of its own" : "still port 0",
+	       !ok ? "-" : pb.sin_port && pb.sin_port != pa.sin_port ?
+	       "another" : "the same");
+	struct sockaddr_in same = { .sin_family = AF_INET,
+	                            .sin_port = pa.sin_port };
+	errno = 0;
+	int took = !bind(c, (struct sockaddr *)&same, sizeof(same)) &&
+	           !listen(c, 1);
+	printf("its port taken by number: %s\n", took ? "taken" :
+	       errno == EADDRINUSE ? "EADDRINUSE" : strerror(errno));
+	printf("listen on it: %d\n", listen(a, 4));
+	close(a);
+	close(b);
+	close(c);
+}
+
 static void timing(void)
 {
 	struct timespec a, b;
@@ -564,9 +666,11 @@ int main(int argc, char **argv)
 		spawning(argv[0]);
 	} else {
 		files();
+		positional();
 		truncation();
 		unlinked();
 		mappings();
+		sockets();
 		fflush(stdout);
 		processes();
 	}

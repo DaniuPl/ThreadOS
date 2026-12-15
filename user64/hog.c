@@ -6,7 +6,13 @@
  * of them, so they are really there, and then spins - with nothing
  * else to do, it takes whatever processor it is given.
  *
- * Usage: run hog <MiB>
+ * With 'idle' it sleeps instead, and touches nothing more: the swap
+ * tests count the pages the kernel writes out for one request, and a
+ * spinning program whose code or stack page was among them brings it
+ * straight back - on a full machine at the cost of another batch of
+ * the swapper's, which is that page's, not the request's.
+ *
+ * Usage: run hog <MiB> [idle]
  */
 
 #include "usys64.h"
@@ -37,9 +43,15 @@ void _start(int argc, char **argv)
     for (int i = 0; i < k; i++)
         n[i] = rev[k - 1 - i];
     n[k] = 0;
+    const char *how = argc > 2 ? argv[2] : "";
+    int idle = how[0] == 'i' && how[1] == 'd' && how[2] == 'l' &&
+               how[3] == 'e' && !how[4];
     print("[hog] holding ");
     print(n);
-    print(" MiB, spinning\n");
+    print(idle ? " MiB, idle\n" : " MiB, spinning\n");
+    if (idle)
+        for (;;)
+            sys_sleep(3600u * 1000);
     for (volatile uint64_t spun = 0;; spun++)
         ;
 }

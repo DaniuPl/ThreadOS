@@ -11,6 +11,18 @@
       "source": "https://www.python.org/",
       "depends": [],
       "tree": "../build/packages/python"
+    },
+    {
+      "id": "openjdk",
+      "version": 1,
+      "label": "25.0.5.1",
+      "arch": "x86_64",
+      "summary": "The Java Development Kit (OpenJDK 25)",
+      "about": "OpenJDK 25.0.5.1 built for ThreadOS: java, javac and jar in /usr/bin and the JDK in /usr/lib/jvm/jdk-25, without the desktop modules (AWT and Swing).",
+      "licence": "GPL-2.0-only WITH Classpath-exception-2.0",
+      "source": "https://openjdk.org/",
+      "depends": [],
+      "tree": "../build/packages/openjdk"
     }
   ]
 }

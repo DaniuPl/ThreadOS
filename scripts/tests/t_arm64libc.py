@@ -335,7 +335,8 @@ def main():
             got, code, pages, back, ready = arm_run("jitmem", [], cores)
             got = [l for l in got if not l.startswith(
                    ("[proc] ", "[notify] ", "[crash] "))]
-            check_jitmem(f"ARM64, {cores} core(s)", got, code, want)
+            check_jitmem(f"ARM64, {cores} core(s)", got, code, want,
+                         "Permission denied")
             check(f"{cores} core(s): every page jitmem had is free again "
                   f"({pages})", back and ready)
 

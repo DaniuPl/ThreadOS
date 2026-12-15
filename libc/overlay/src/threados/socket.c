@@ -969,6 +969,10 @@ static long do_connect(struct sk *s, const void *addr, socklen_t len)
 	}
 	if (s->state != S_NEW)
 		return -EINVAL;
+	if (s->kid >= 0) {        /* bound to port 0, connecting after all */
+		tos(T_TCP_CLOSE, s->kid, 0, 0, 0);
+		s->kid = -1;
+	}
 	struct t_udp info = { -1, ip, port, 0, 0 };
 	long k = tos(T_TCP_START, (long)&info, 0, 0, 0);
 	if (k < 0)
@@ -991,6 +995,27 @@ static long do_connect(struct sk *s, const void *addr, socklen_t len)
 	}
 }
 
+/* A stream socket bound to port 0 has a port of its own at once on
+   Linux - getsockname names it before listen, and Java's ServerSocket
+   asks - but the kernel holds a TCP port only for a listener or a
+   connection: such a socket listens from bind on, on the first free
+   port of the ephemeral range, and listen() lets callers in */
+static int stream_ephemeral(struct sk *s)
+{
+	static unsigned short next;
+	for (int tries = 0; tries < 256; tries++) {
+		unsigned short port = 49152 +
+		    __atomic_fetch_add(&next, 1, __ATOMIC_RELAXED) % 16384;
+		long k = tos(T_TCP_LISTEN, port, 0, 0, 0);
+		if (k >= 0) {
+			s->kid = k;
+			s->lport = port;
+			return 0;
+		}
+	}
+	return -EADDRINUSE;
+}
+
 static long do_bind(struct sk *s, const void *addr, socklen_t len)
 {
 	unsigned ip;
@@ -999,6 +1024,10 @@ static long do_bind(struct sk *s, const void *addr, socklen_t len)
 	if (e)
 		return e;
 	if (s->stream) {
+		if (s->state != S_NEW || s->kid >= 0)
+			return -EINVAL;
+		if (!port)
+			return stream_ephemeral(s);
 		s->lport = port;
 		return 0;
 	}
@@ -1013,8 +1042,17 @@ static long do_listen(struct sk *s)
 		return -EOPNOTSUPP;
 	if (s->state == S_LISTENING)
 		return 0;
-	if (s->state != S_NEW || !s->lport)
+	if (s->state != S_NEW)
 		return -EINVAL;
+	if (s->kid < 0 && !s->lport) {      /* listen unbound: a port of its own */
+		int r = stream_ephemeral(s);
+		if (r)
+			return r;
+	}
+	if (s->kid >= 0) {                   /* bound to port 0: listening already */
+		s->state = S_LISTENING;
+		return 0;
+	}
 	long k = tos(T_TCP_LISTEN, s->lport, 0, 0, 0);
 	if (k < 0)
 		return -EADDRINUSE;

@@ -63,3 +63,8 @@ PROVIDE_HIDDEN(__tls_align  = MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)));
    from */
 HIDDEN(__tos_text_start = ADDR(.text));
 HIDDEN(__tos_text_end   = ADDR(.fini) + SIZEOF(.fini));
+
+/* Where the program's image ends - its zeroed data the last of it: an
+   address past it is no part of the program, as dladdr
+   (libc/overlay/src/ldso/dladdr.c) tells */
+HIDDEN(__tos_image_end = ADDR(.bss) + SIZEOF(.bss));

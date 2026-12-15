@@ -260,8 +260,24 @@ for (const [name, f] of tests) {
     // Each one twice: the second time the code is compiled already
     const first = f(), second = f();
     out(name + ": " + first + (second === first ? "" : " / " + second));
-    if (jsc && watched[name])
-        compiles.push([watched[name].name, numberOfDFGCompiles(watched[name])]);
+    if (jsc && watched[name]) {
+        // The DFG compiles on a thread of its own while the function
+        // goes on in the baseline JIT's code, so when its code is in
+        // place depends on how the threads were scheduled - and code
+        // that left for slower code too often (sumSquares, past the
+        // overflow) is thrown away and waits for the next compile. A
+        // few more calls, then, until it is there, and no more than
+        // that: a function the DFG never compiles still says 0. (Not
+        // without the DFG: there is no compile to wait for.)
+        let more = 0;
+        while (jscOptions().useDFGJIT && more < 40 &&
+               numberOfDFGCompiles(watched[name]) < 1) {
+            f();
+            more++;
+        }
+        compiles.push([watched[name].name, numberOfDFGCompiles(watched[name]),
+                       more]);
+    }
 }
 
 if (jsc) {
@@ -271,8 +287,10 @@ if (jsc) {
     const o = jscOptions();
     out(`~options useJIT ${o.useJIT} useDFGJIT ${o.useDFGJIT} ` +
         `useFTLJIT ${o.useFTLJIT} useRegExpJIT ${o.useRegExpJIT}`);
-    for (const [name, n] of compiles)
+    for (const [name, n, more] of compiles) {
         out(`~dfg compiles of ${name}: ${n}`);
+        out(`~calls past the second for ${name}: ${more}`);
+    }
 
     // isFinalTier() is true only in code the last tier compiled - the
     // FTL's, or the DFG's where there is no FTL; the interpreter and

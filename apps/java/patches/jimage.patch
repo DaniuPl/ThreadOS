@@ -1,0 +1,37 @@
+The module image (lib/modules) is read rather than mapped. On a 64-bit
+machine the JDK maps the whole image, 100 MB and more, into memory -
+the virtual machine's C++ reader (imageFile.cpp) and the Java one
+(BasicImageReader) alike - and ThreadOS maps no file it does not copy:
+a copy of the whole image for every Java program would be most of a
+small machine's memory. So both read it as a 32-bit JDK does: the
+index once, each resource when it is asked for.
+
+--- a/src/java.base/share/classes/jdk/internal/jimage/BasicImageReader.java
++++ b/src/java.base/share/classes/jdk/internal/jimage/BasicImageReader.java
+@@ -65,8 +65,10 @@
+             isSystemProperty("sun.arch.data.model", "64", "32");
+     private static final boolean USE_JVM_MAP =
+             isSystemProperty("jdk.image.use.jvm.map", "true", "true");
++    // Not on ThreadOS: the virtual machine reads the image rather than
++    // mapping it (imageFile.cpp), and the two have to agree
+     private static final boolean MAP_ALL =
+-            isSystemProperty("jdk.image.map.all", "true", IS_64_BIT ? "true" : "false");
++            isSystemProperty("jdk.image.map.all", "true", "false");
+ 
+     private final Path imagePath;
+     private final ByteOrder byteOrder;
+--- a/src/java.base/share/native/libjimage/imageFile.cpp
++++ b/src/java.base/share/native/libjimage/imageFile.cpp
+@@ -40,8 +40,10 @@
+ #include "jni.h"
+ #include "osSupport.hpp"
+ 
+-// Map the full jimage, only with 64 bit addressing.
+-bool ImageFileReader::memory_map_image = sizeof(void *) == 8;
++// Map the full jimage, only with 64 bit addressing - and not on
++// ThreadOS, which maps no file it does not copy: the index is read in
++// and each resource read when it is asked for, as on 32 bit machines.
++bool ImageFileReader::memory_map_image = false;
+ 
+ #ifdef WIN32
+ const char FileSeparator = '\\';

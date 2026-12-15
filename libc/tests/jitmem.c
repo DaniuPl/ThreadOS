@@ -22,8 +22,8 @@
  *
  * The program is built on Linux too, and has to print the same there
  * (t_libc, t_arm64libc). Lines starting with '~' are the machine's own:
- * whether data memory can be made executable after the fact (on
- * ThreadOS it cannot, on Linux it can).
+ * whether data memory can be made executable after the fact (on Linux
+ * and the PC's kernel it can, on the ARM64 one it cannot).
  */
 
 #define _GNU_SOURCE

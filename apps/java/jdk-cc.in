@@ -1,0 +1,13 @@
+#!/bin/sh
+# C for OpenJDK on ThreadOS (apps/java/jdk-cc.in)
+#
+# threados-cc, which compiles and links as every ThreadOS program is
+# compiled and linked - static, at the address the linker script gives
+# - without the -pie OpenJDK's build asks for on Linux: a position-
+# independent program needs the loader ThreadOS does not have. The
+# Makefile writes the path in (@TOOLCHAIN@).
+for a; do
+    shift
+    case "$a" in -pie) ;; *) set -- "$@" "$a" ;; esac
+done
+exec @TOOLCHAIN@/threados-cc "$@"

@@ -28,7 +28,11 @@ shell's 'lowmem' (kernel64/shell64.c) to put memory in pieces:
   gives eight back, and a program fills them (and the swap file with
   what does not fit). A run of 256 is then made out of one of them:
   found, and with no more of the program's pages written out than
-  that run holds.
+  that run holds. The program sleeps meanwhile: its code and stack
+  pages are in those runs too, and a spinning one would bring either
+  back the moment it went out - on a full machine for another batch
+  of the swapper's, which a page coming back costs whoever needs one,
+  run or no run.
 
 Run on its own or through scripts/run_tests.py.
 """
@@ -70,8 +74,9 @@ def boot(work, name, mib):
     return q
 
 
-def hog(q, mib):
-    out = q.command("runw hog %d" % mib, "[hog] ", timeout=240, line=True)
+def hog(q, mib, how=""):
+    out = q.command(("runw hog %d %s" % (mib, how)).strip(), "[hog] ",
+                    timeout=240, line=True)
     check("a program touches %d MiB and keeps it (%s)"
           % (mib, out.strip().split("\n")[-1][:80]),
           "[hog] holding %d MiB" % mib in out)
@@ -124,7 +129,7 @@ def low(work):
                 in out
         check("and gives eight of them back, each between two it holds "
               "(%d)" % gave, gave == 8)
-        hog(q, 12)
+        hog(q, 12, "idle")
         before = swap(q)
         check("the program fills them, and the swap file with the rest "
               "(%s)" % (before,), before is not None and before[0] > 0)

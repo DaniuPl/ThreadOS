@@ -2181,7 +2181,7 @@ class Qemu:
                  uefi=None, esp=None, disk2=None, audio=None, usbdisk=None,
                  usbhub=False, behind_hub=False, usbnic=False,
                  nic="rtl8139", cpus=None, devices=None, edid=None,
-                 cpu_model=None, rawnet=None):
+                 cpu_model=None, rawnet=None, accel=None):
         self.qmp_path = tempfile.mktemp(suffix=".qmp")
         self.dump_path = tempfile.mktemp(suffix=".vga")
         # The kernel is Multiboot 2, which QEMU's -kernel does not load:
@@ -2254,6 +2254,10 @@ class Qemu:
             # More than one core. The firmware lists them in an ACPI
             # table, and the system wakes them with an INIT-SIPI signal
             cmd += ["-smp", str(cpus)]
+        if accel:
+            # How QEMU runs the cores: "tcg,thread=single" takes them in
+            # turns on one thread of the host instead of one thread each
+            cmd += ["-accel", accel]
         if usbkbd == "hub":
             # The keyboard NOT in the machine's socket but behind a hub
             # plugged into it - a docking station, seen from the
@@ -4742,13 +4746,15 @@ def host_jitmem(work):
     return p.stdout.splitlines() + p.stderr.splitlines()
 
 
-def check_jitmem(where, got, code, want):
+def check_jitmem(where, got, code, want, data_exec):
     """jitmem's lines on ThreadOS against those of this machine's build
     (host_jitmem): code written into memory asked for executable runs,
     after its page was thrown away, a gigabyte of it, a thread's, after
     fork; memory that was not asked for so does not run. The '~' line is
-    the machine's own: ThreadOS refuses to make data executable after
-    the fact, where Linux does it"""
+    the machine's own: whether data is made executable after the fact -
+    data_exec, what jitmem says of it there. The PC's kernel does it, as
+    Linux does (mprotect, which HotSpot's code cache needs); the ARM64
+    one refuses"""
     check(f"{where}: jitmem builds and runs on this machine",
           want is not None)
     if want is None:
@@ -4769,7 +4775,7 @@ def check_jitmem(where, got, code, want):
           f"was a SIGSEGV at its first instruction",
           got.count("  SIGSEGV, at its first instruction, code 2") == 3 and
           got.count("  the child ended with exit 7") == 3)
-    check(f"{where}: and making data executable is refused "
+    check(f"{where}: and making data executable: {data_exec} "
           f"({[l for l in got if l.startswith('~')]})",
-          "~mprotect PROT_EXEC on data: Permission denied" in got)
+          "~mprotect PROT_EXEC on data: " + data_exec in got)
     check(f"{where}: jitmem ends with 0 (got {code})", code == 0)

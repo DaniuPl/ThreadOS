@@ -127,7 +127,7 @@ def jit_memory(q, work):
     """Code a program writes and runs, against glibc's build"""
     want = host_jitmem(work)
     got, code = run(q, "run jitmem", timeout=90)
-    check_jitmem("PC", got, code, want)
+    check_jitmem("PC", got, code, want, "done")
 
 
 def libc(q, work):

@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python openjdk
 
 all: kernel64
 
@@ -166,7 +166,7 @@ OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/elf64.o $(BUILD)/64/proc64.o \
           $(BUILD)/64/keyboard64.o $(BUILD)/64/shell64.o \
           $(BUILD)/64/signal64.o $(BUILD)/64/fpu64.o $(BUILD)/64/futex64.o \
-          $(BUILD)/64/kmutex64.o \
+          $(BUILD)/64/kmutex64.o $(BUILD)/64/vprot64.o \
           $(BUILD)/64/pipe64.o $(BUILD)/64/compat64.o \
           $(BUILD)/64/initrd64.o \
           $(BUILD)/64/efirt.o \
@@ -711,6 +711,21 @@ $(BUILD)/user64/jitmem.elf: libc/tests/jitmem.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/jitmem.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/jitmem.o) -o $@
 
+# Memory a program says what may be done with (mprotect, MAP_FIXED) -
+# what Java's virtual machine is built on; t_mprotect compares it with
+# its glibc build
+$(BUILD)/user64/mprot.elf: libc/tests/mprot.c $(LIBC64) libc/libc64.ld \
+                           | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/mprot.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/mprot.o) -o $@
+
+# Threads that map, fill, protect and unmap memory at once and check
+# that every page still holds what they wrote (t_memrace)
+$(BUILD)/user64/memrace.elf: libc/tests/memrace.c $(LIBC64) libc/libc64.ld \
+                             | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/memrace.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/memrace.o) -o $@
+
 $(BUILD)/user64/nettest.elf: libc/tests/nettest.c $(LIBC64) libc/libc64.ld \
                              | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/nettest.o
@@ -972,6 +987,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/abortwhere.elf $(BUILD)/user64/jitmem.elf \
+               $(BUILD)/user64/mprot.elf \
                $(BUILD)/user64/pulook.elf $(BUILD)/user64/pudemo.elf \
                $(BUILD)/user64/shuttledemo.elf \
                $(BUILD)/user64/bigram.elf \
@@ -2439,6 +2455,192 @@ $(PY_SDK)/done.stamp: $(PY_OBJ)/python
 
 python: $(PY_SDK)/done.stamp
 
+# --- Java ------------------------------------------------------------
+# OpenJDK 25 (third_party/openjdk: Debian's archive of the jdk25u
+# release's sources), built by its own configure and makefiles for
+# ThreadOS: HotSpot's server VM with its two JIT compilers, without a
+# screen (--enable-headless-only) - so without java.desktop and what
+# only it is for - and without what the system lacks the parts for:
+# CDS (it maps its archive), JFR, ZGC and Shenandoah (they map the heap
+# more than once), JVMCI and Graal, SCTP and smart cards.
+#
+# A ThreadOS program is static: the JDK is built as one program, its
+# static launcher (make static-launcher) - the launcher, the virtual
+# machine and every native library of the modules in one java. They
+# still look each other up by name - the launcher the VM's
+# JNI_CreateJavaVM, the VM every native method - with dlsym, which
+# finds names in a table the program carries: scripts/mkdlsyms.py
+# writes it from a first link, and java is linked again with it.
+#
+# The modules' classes go into one image, lib/modules, made by the
+# machine's own JDK's jmod and jlink (the boot JDK, which the build
+# needs anyway: OpenJDK is compiled by the release before it, or its
+# own) - laid out as /usr/lib/jvm/jdk-25 on a ThreadOS disk, with java,
+# javac and jar in its bin/ and linked from /usr/bin. Not in the
+# default build: `make openjdk`, for pkg's package (scripts/
+# packages.json) and t_java, t_codejava.
+#
+# The JDK's makefiles want no -j from the make above them (JOBS= says
+# how many), and VERSION, which a release build gives this one, is a
+# name of theirs too: they are started with neither.
+JDK_VER     := 25.0.5.1
+JDK_TAG     := $(JDK_VER)+2
+JDK_SHA256  := a2c962c5270baaace9bc214f69d98dd0125b69ccd475d0ecb2364d887b284409
+JDK_TAR     := third_party/openjdk/openjdk-25_$(JDK_TAG).orig.tar.xz
+JDK_DIR     := $(BUILD)/openjdk
+JDK_SRC     := $(JDK_DIR)/openjdk-25-$(JDK_TAG)
+JDK_OBJ     := $(JDK_DIR)/obj
+JDK_SDK     := $(BUILD)/jdk-sdk
+JDK_HOME    := usr/lib/jvm/jdk-25
+JDK_PATCHES := $(sort $(wildcard apps/java/patches/*.patch))
+BOOT_JDK    ?= $(firstword $(wildcard /usr/lib/jvm/java-25-openjdk-*))
+JDK_JOBS    ?= $(shell nproc)
+JDK_ENV     := env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL -u VERSION \
+               -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS -u JDK_JAVA_OPTIONS
+# Modules not built: the screen's, and what needs it or what ThreadOS
+# has not (a PC/SC daemon for smart cards, SCTP, JVMCI's compilers)
+JDK_LEAVE   := java.desktop java.se jdk.accessibility jdk.editpad \
+               jdk.hotspot.agent jdk.jconsole jdk.jpackage \
+               jdk.unsupported.desktop jdk.internal.vm.ci jdk.graal.compiler \
+               jdk.graal.compiler.management jdk.sctp java.smartcardio
+# Built, as their classes are part of the JDK's build, but not put into
+# the image: JFR's, which this virtual machine is built without
+JDK_UNIMAGED := jdk.jfr jdk.management.jfr
+JDK_MAKE    := $(JDK_ENV) make -C $(JDK_OBJ) JOBS=$(JDK_JOBS) \
+               MODULES_FILTER="$(JDK_LEAVE)"
+# What java looks up in itself (mkdlsyms.py): the JNI names, the VM's
+# and the libraries' exported calls; and functions of the C library the
+# VM only ever asks dlsym for, so that the second link brings them in
+JDK_DLSYMS  := $(foreach p,Java_ JNI_ JVM_ Agent_ JDK_ jio_ JIMAGE_ ZIP_ JNU_,--prefix $(p)) \
+               --name GetStringPlatformChars --name VerifyClassForMajorVersion \
+               $(foreach n,pthread_condattr_setclock sched_getcpu unlinkat renameat fdopendir,--extern $(n))
+# The JDK's tools besides java (apps/java/jtool.c): name, module/class
+JDK_TOOLS   := javac:jdk.compiler/com.sun.tools.javac.Main \
+               jar:jdk.jartool/sun.tools.jar.Main
+JDK_TOOL_NAMES := $(foreach t,$(JDK_TOOLS),$(firstword $(subst :, ,$(t))))
+
+$(JDK_SRC)/unpacked.stamp: $(JDK_TAR) $(JDK_PATCHES)
+	sha256sum $< | grep -q '^$(JDK_SHA256) ' || \
+	    { echo "$<: not OpenJDK $(JDK_TAG)'s archive"; exit 1; }
+	rm -rf $(JDK_SRC) && mkdir -p $(JDK_DIR)
+	tar -xJf $< -C $(JDK_DIR) --exclude='openjdk-25-$(JDK_TAG)/test/*'
+	for p in $(JDK_PATCHES); do \
+	    patch -d $(JDK_SRC) -p1 --no-backup-if-mismatch -s < $$p || exit 1; \
+	done
+	touch $@
+
+# The compilers OpenJDK's configure is given (apps/java/jdk-c*.in)
+$(JDK_DIR)/cc: apps/java/jdk-cc.in $(TOS_CC)
+	mkdir -p $(JDK_DIR)
+	sed -e 's|@TOOLCHAIN@|$(abspath $(TOOLCHAIN64))|' $< > $@
+	chmod +x $@
+$(JDK_DIR)/cxx: apps/java/jdk-cxx.in $(TOS_CXX) $(BUILD)/libc64/cxxrt.o
+	mkdir -p $(JDK_DIR)
+	sed -e 's|@TOOLCHAIN@|$(abspath $(TOOLCHAIN64))|' \
+	    -e 's|@CXXRT@|$(abspath $(BUILD)/libc64/cxxrt.o)|' \
+	    -e 's|@LIBSTDCXX@|$(LIBSTDCXX)|' $< > $@
+	chmod +x $@
+
+# The headers configure looks for although nothing built includes them
+# (apps/java/stub). The libraries the JDK carries are its own copies
+# (bundled): ThreadOS's are built against no JDK's expectations - all
+# but zlib, which Debian's archive leaves out of the JDK's sources
+# (the package uses the system's): there it is ThreadOS's own.
+$(JDK_OBJ)/spec.gmk: $(JDK_SRC)/unpacked.stamp $(JDK_DIR)/cc $(JDK_DIR)/cxx \
+                     $(LIBC64) $(LIBS64_ZLIB)
+	@test -n "$(BOOT_JDK)" || \
+	    { echo "OpenJDK 25 is built with a JDK 25: none in /usr/lib/jvm (BOOT_JDK=)"; exit 1; }
+	rm -rf $(JDK_OBJ) && mkdir -p $(JDK_OBJ)
+	cd $(JDK_OBJ) && $(JDK_ENV) bash $(abspath $(JDK_SRC))/configure \
+	    --openjdk-target=x86_64-linux-musl \
+	    --with-boot-jdk=$(BOOT_JDK) --with-build-jdk=$(BOOT_JDK) \
+	    --with-version-string=$(JDK_TAG) \
+	    --with-jvm-variants=server --with-debug-level=release \
+	    --with-jvm-features=-cds,-jfr,-jvmci,-zgc,-shenandoahgc,-dtrace \
+	    --enable-headless-only --disable-warnings-as-errors \
+	    --with-native-debug-symbols=none --disable-precompiled-headers \
+	    --with-zlib=system --with-libjpeg=bundled --with-giflib=bundled \
+	    --with-libpng=bundled --with-lcms=bundled --with-freetype=bundled \
+	    --with-harfbuzz=bundled \
+	    --with-alsa-include=$(CURDIR)/apps/java/stub \
+	    --with-alsa-lib=$(CURDIR)/apps/java/stub \
+	    --with-cups-include=$(CURDIR)/apps/java/stub \
+	    --with-fontconfig-include=$(CURDIR)/apps/java/stub \
+	    CC=$(abspath $(JDK_DIR))/cc CXX=$(abspath $(JDK_DIR))/cxx \
+	    BUILD_CC=gcc BUILD_CXX=g++ AR=$(AR) NM=nm OBJCOPY=objcopy \
+	    STRIP=$(STRIP) > configure.out 2>&1 || \
+	    { tail -40 configure.out; exit 1; }
+
+# The static launcher, then the modules' classes and data. make cannot
+# see the C library under the JDK's own makefiles, so java is linked
+# again every time this runs.
+$(JDK_OBJ)/built.stamp: $(JDK_OBJ)/spec.gmk $(LIBC64)
+	rm -f $(JDK_OBJ)/support/static-native/launcher/java $@
+	$(JDK_MAKE) static-launcher > $(JDK_OBJ)/launcher.log 2>&1 || \
+	    { tail -60 $(JDK_OBJ)/launcher.log; exit 1; }
+	$(JDK_MAKE) java gendata copy > $(JDK_OBJ)/modules.log 2>&1 || \
+	    { tail -60 $(JDK_OBJ)/modules.log; exit 1; }
+	touch $@
+
+# java again, with the table of its names (the first link's command,
+# as the JDK's makefiles wrote it down, with the table added)
+$(JDK_DIR)/java: $(JDK_OBJ)/built.stamp scripts/mkdlsyms.py $(TOS_CC)
+	python3 scripts/mkdlsyms.py nm \
+	    $(JDK_OBJ)/support/static-native/launcher/java \
+	    $(JDK_DIR)/dlsyms.c $(JDK_DLSYMS)
+	$(TOS_CC) -O2 -c $(JDK_DIR)/dlsyms.c -o $(JDK_DIR)/dlsyms.o
+	cd $(JDK_OBJ)/support/static-native/launcher && eval "$$(sed \
+	    -e 's| -o [^ ]*/launcher/java | -o $(abspath $@) |' \
+	    -e 's|/launcher/main.o |/launcher/main.o $(abspath $(JDK_DIR))/dlsyms.o |' \
+	    BUILD_LAUNCHER_java_run_ld.cmdline)"
+
+$(JDK_DIR)/tools/%.elf: apps/java/jtool.c $(LIBC64) libc/libc64.ld
+	mkdir -p $(JDK_DIR)/tools
+	$(CC) $(LIBC64_CFLAGS) -D_GNU_SOURCE -Wall -Wextra \
+	    -DTOOL_MAIN='"$(lastword $(subst :, ,$(filter $*:%,$(JDK_TOOLS))))"' \
+	    -c $< -o $(JDK_DIR)/tools/$*.o
+	$(call LIBC64_LINK,$(JDK_DIR)/tools/$*.o) -o $@
+
+# The JDK as it lies on a ThreadOS disk: each module made into a jmod,
+# and jlink putting them together - its image of every module, and
+# conf/, legal/ and the release file - with java, javac and jar in bin/.
+# java.base comes last, with the hashes of the modules it trusts as the
+# JDK's own (all but the one that may be upgraded): those are the ones
+# a stack trace names without their version, as any JDK's does
+$(JDK_SDK)/done.stamp: $(JDK_DIR)/java \
+                       $(foreach t,$(JDK_TOOL_NAMES),$(JDK_DIR)/tools/$(t).elf)
+	rm -rf $(JDK_SDK) $(JDK_DIR)/jmods
+	mkdir -p $(JDK_DIR)/jmods
+	S=$(abspath $(JDK_OBJ))/support; \
+	for m in $$(ls $(JDK_OBJ)/jdk/modules | grep -vx java.base) java.base; do \
+	    case " $(JDK_UNIMAGED) $(JDK_LEAVE) " in *" $$m "*) continue ;; esac; \
+	    a=""; \
+	    [ -d $$S/modules_conf/$$m ] && a="$$a --config $$S/modules_conf/$$m"; \
+	    [ -d $$S/modules_libs/$$m ] && a="$$a --libs $$S/modules_libs/$$m"; \
+	    [ -d $$S/modules_legal/$$m ] && a="$$a --legal-notices $$S/modules_legal/$$m"; \
+	    h=""; [ $$m = java.base ] && h="--module-path $(JDK_DIR)/jmods"; \
+	    $(JDK_ENV) $(BOOT_JDK)/bin/jmod create \
+	        --class-path $(JDK_OBJ)/jdk/modules/$$m $$a $$h \
+	        $${h:+--hash-modules '^(?!java.compiler$$)'} \
+	        --target-platform linux-amd64 --module-version $(JDK_VER) \
+	        $(JDK_DIR)/jmods/$$m.jmod || exit 1; \
+	done
+	mkdir -p $(JDK_SDK)/usr/lib/jvm $(JDK_SDK)/usr/bin
+	$(JDK_ENV) $(BOOT_JDK)/bin/jlink --module-path $(JDK_DIR)/jmods \
+	    --add-modules ALL-MODULE-PATH --output $(JDK_SDK)/$(JDK_HOME) \
+	    --no-header-files --no-man-pages
+	mkdir -p $(JDK_SDK)/$(JDK_HOME)/bin
+	$(STRIP) -o $(JDK_SDK)/$(JDK_HOME)/bin/java $(JDK_DIR)/java
+	for t in $(JDK_TOOL_NAMES); do \
+	    cp $(JDK_DIR)/tools/$$t.elf $(JDK_SDK)/$(JDK_HOME)/bin/$$t || exit 1; \
+	done
+	for t in java $(JDK_TOOL_NAMES); do \
+	    ln -s ../lib/jvm/jdk-25/bin/$$t $(JDK_SDK)/usr/bin/$$t || exit 1; \
+	done
+	touch $@
+
+openjdk: $(JDK_SDK)/done.stamp
+
 # VERSION orders signed updates monotonically. VERSION_LABEL is the
 # SemVer-style version shown to people; releases stay in the 0.x
 # pre-release series until ThreadOS is ready for daily use.
@@ -2576,6 +2778,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    sigtest=$(BUILD)/user64/sigtest.elf \
 	    abortwhere=$(BUILD)/user64/abortwhere.elf \
 	    jitmem=$(BUILD)/user64/jitmem.elf \
+	    mprot=$(BUILD)/user64/mprot.elf \
 	    bigram=$(BUILD)/user64/bigram.elf \
 	    glibtest=$(BUILD)/user64/glibtest.elf \
 	    imgtest=$(BUILD)/user64/imgtest.elf \

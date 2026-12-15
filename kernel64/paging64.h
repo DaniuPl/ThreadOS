@@ -81,6 +81,16 @@ int paging64_entry_empty(uint64_t virt);
 uint64_t paging64_unmap(uint64_t virt);
 int paging64_discard(uint64_t virt, uint64_t len);
 
+/* The entries already in [virt, virt + len) of the current space made
+   to match what the program says of them (kernel64/vprot64.h's
+   VPROT_* bits): see paging64.c */
+void paging64_reprotect(uint64_t virt, uint64_t len, int prot);
+
+/* Would ring 3 now get through with this access (write: a write,
+   fetch: running code there)? A fault the tables no longer stand
+   behind is to be repeated */
+int paging64_access_ok(uint64_t virt, int write, int fetch);
+
 /* The physical address behind a virtual one (0 = not mapped) */
 uint64_t paging64_lookup(uint64_t virt);
 

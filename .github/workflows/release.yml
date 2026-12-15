@@ -18,9 +18,11 @@
 # It also carries pkg's packages (user64/pkg.c): packages.txt, which
 # scripts/mkpkg.py makes from scripts/packages.json and signs with the
 # same key, and the .tpkg archives it names - Python's, from make
-# python. pkg reads them from the latest release, so every release
-# has them; each package's version is the release's number, so pkg
-# upgrade brings the one built against the newest system.
+# python, and OpenJDK's, from make openjdk (built with the host's
+# JDK 25, which also packs its module image). pkg reads them from the
+# latest release, so every release has them; each package's version is
+# the release's number, so pkg upgrade brings the one built against the
+# newest system.
 #
 # The signature is made with the private key in the repository secret
 # THREADOS_UPDATE_KEY (a P-256 key in PEM - Settings -> Secrets and
@@ -56,7 +58,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential grub-pc-bin grub-efi-amd64-bin xorriso mtools \
             clang lld python3 openssl xz-utils cmake ninja-build ruby \
-            pkg-config gperf libglib2.0-dev-bin bison
+            pkg-config gperf libglib2.0-dev-bin bison zip unzip file \
+            autoconf openjdk-25-jdk-headless
           python3 -m pip install --user meson
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
@@ -84,9 +87,11 @@ jobs:
       - name: Packages
         run: |
           make -j$(nproc) VERSION=$CODE \
-            VERSION_LABEL="0.1.0-alpha.$CODE" python
-          rm -rf build/packages && mkdir -p build/packages/python
+            VERSION_LABEL="0.1.0-alpha.$CODE" python openjdk
+          rm -rf build/packages
+          mkdir -p build/packages/python build/packages/openjdk
           cp -a build/python-sdk/usr build/packages/python/
+          cp -a build/jdk-sdk/usr build/packages/openjdk/
 
       # Nothing is published that the first x86-64 processor cannot run
       # (scripts/tests/t_isa.py says why)

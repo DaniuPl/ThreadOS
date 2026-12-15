@@ -176,6 +176,22 @@
    count of pages it could not drop (shared with another space), which
    the program has to clear itself; -1 for a range not its own. */
 #define SYS64_DISCARD 104
+/* What a program says its memory in the mapping area may be used for
+   (mprotect): (address, length, prot - kernel64/vprot64.h's VPROT_*
+   bits). 0 = done, -2 = a range that is not the program's own mapped
+   memory, -3 = no memory to keep the record in. (Not -1: that is what a
+   kernel without the call answers - the ARM64 one, so far - and the
+   overlay has to tell the two apart.) */
+#define SYS64_PROTECT 142
+/* A file read at a place of the caller's, the descriptor's own position
+   left where it was (pread): (fd, buffer, size - at most 4096, where)
+   -> how many bytes, 0 at the end; -2 = a descriptor that is not a file
+   and has no places, -3 = a buffer that is not the program's or a read
+   that failed. Threads reading parts of one file at once - Java's
+   virtual machine, its module image - each read the part they asked
+   for, which moving the shared position there and back did not give
+   them. (Not -1, for the same reason as SYS64_PROTECT.) */
+#define SYS64_PREAD 143
 /* Unix socket pairs and memfds (kernel/include/ipc.h): (op, a, b, c) */
 #define SYS64_IPC 105
 /* FD_CLOEXEC of a descriptor: (fd, value) - value -1 asks, 0/1 sets;

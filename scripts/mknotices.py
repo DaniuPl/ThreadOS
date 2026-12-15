@@ -119,6 +119,12 @@ SOURCES = {
                ("python/Python-*.tar.xz", "Doc/license.rst", "file"),
                ("python/Python-*.tar.xz", "Modules/_hacl/Hacl_Hash_SHA2.c",
                 "comment")],
+    # GPLv2 with the Classpath Exception (LICENSE, and the exception in
+    # ASSEMBLY_EXCEPTION), and where to find the notices of the code the
+    # JDK carries; the notices themselves travel with it, in the legal/
+    # directory of its package
+    "openjdk": [("openjdk/openjdk-*.orig.tar.xz", p, "file") for p in (
+        "LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO")],
 }
 
 # Not under third_party/, so not in its table, but handed out all the same
