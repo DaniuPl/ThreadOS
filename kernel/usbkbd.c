@@ -35,6 +35,7 @@
 #include "include/string.h"
 #include "include/hid.h"
 #include "include/hidin.h"
+#include "include/usbmouse.h"
 
 /* The buffers are static, because the controller reaches for them
    itself - they have to lie in contiguous memory and at an address it
@@ -44,16 +45,24 @@ static uint8_t rdesc[512] __attribute__((aligned(16)));
 
 /* One interrupt endpoint we read: a boot keyboard's, or an interface
    whose reports the device described */
-#define HID_EPS 4
+/* Several keyboards' worth: one plugged in later, a keyboard with
+   media keys (two endpoints), a receiver for a keyboard and a mouse.
+   An entry is given up when its device is pulled out; 'live' is set
+   last when one is filled and cleared first when it goes, so the
+   thread reading them never sees half of one. */
+#define HID_EPS 8
 static struct hep {
-    int dev, ep, maxpacket;
+    volatile int live;
+    int port, dev, ep, maxpacket;
     int boot;                       /* the fixed eight bytes */
     struct hid_map map;             /* otherwise: where what is */
     struct hidin in;                /* and what its reports said is down */
+    uint8_t prev[6], prev_mods;     /* a boot report's keys, last time */
 } eps[HID_EPS];
 static uint8_t reports[HID_EPS][64] __attribute__((aligned(16)));
-static int neps;
+static struct hid_map scratch_map;  /* a descriptor being read */
 static int found;
+static int thread_up;
 
 /* An interface of the HID class as the configuration describes it */
 struct iface {
@@ -104,17 +113,15 @@ static int find_hid(const uint8_t *cfg, int total, struct iface *out)
     return n;
 }
 
-static uint8_t prev[6];
-static uint8_t prev_mods;
-
-static void boot_report(const uint8_t *report)
+static void boot_report(struct hep *h, const uint8_t *report)
 {
     uint8_t mods = report[0];
+    uint8_t *prev = h->prev;
     /* The Windows key is a modifier in a USB report (GUI, left 0x08,
        right 0x80) - it opens the menu the moment it goes down */
-    if ((mods & 0x88) && !(prev_mods & 0x88))
+    if ((mods & 0x88) && !(h->prev_mods & 0x88))
         keyboard_inject(KEY_MENU);
-    prev_mods = mods;
+    h->prev_mods = mods;
     kbdmap_usb_mods(mods);
     /* The report says what is pressed NOW - a new key is one that was
        not in the previous report */
@@ -147,14 +154,16 @@ static void poll_thread(void *arg)
            followed at once by the next read, and the thread sleeps only
            while every endpoint has one out with nothing come back yet. */
         int any = 0;
-        for (int i = 0; i < neps; i++) {
+        for (int i = 0; i < HID_EPS; i++) {
             struct hep *h = &eps[i];
+            if (!h->live)
+                continue;
             int n = usbhc_int_in(h->dev, h->ep, reports[i], h->maxpacket);
-            if (n <= 0)
+            if (n <= 0 || !h->live)
                 continue;
             any = 1;
             if (h->boot && n >= 8)
-                boot_report(reports[i]);
+                boot_report(h, reports[i]);
             else if (!h->boot)
                 hidin_report(&h->map, &h->in, reports[i], n);
         }
@@ -181,19 +190,139 @@ static int describe(int dev, const struct iface *f, struct hid_map *m)
            hid_has_page(m, HID_PAGE_KEYBOARD);
 }
 
-static int add_endpoint(int dev, const struct iface *f, int boot)
+static int add_endpoint(int port, int dev, const struct iface *f, int boot,
+                        const struct hid_map *map)
 {
-    if (neps == HID_EPS || !f->ep)
+    int slot = -1;
+    for (int i = 0; i < HID_EPS && slot < 0; i++)
+        if (!eps[i].live)
+            slot = i;
+    if (slot < 0 || !f->ep)
         return -1;
     if (usbhc_int_endpoint(dev, f->ep, f->maxpacket, f->interval) < 0)
         return -1;
-    struct hep *h = &eps[neps++];
+    struct hep *h = &eps[slot];
+    h->port = port;
     h->dev = dev;
     h->ep = f->ep;
     h->maxpacket = f->maxpacket;
     h->boot = boot;
+    if (map)
+        h->map = *map;
     memset(&h->in, 0, sizeof(h->in));
-    return 0;
+    memset(h->prev, 0, sizeof(h->prev));
+    h->prev_mods = 0;
+    __atomic_store_n(&h->live, 1, __ATOMIC_RELEASE);
+    return slot;
+}
+
+/* One socket: a keyboard in it - with its media keys, and with the
+   mouse of a device that is both - configured and read. 1 = taken. */
+static int try_port(int port)
+{
+    /* The port reset, the device address and the endpoint zero packet
+       size are handled by the controller layer - each of them looks
+       different there, and from here the difference is invisible */
+    int dev = usbhc_attach(port);
+    if (dev < 0)
+        return 0;
+
+    if (usbhc_descriptor(dev, 0x02, 0, desc_buf, 9) < 9)
+        return 0;
+    int total = desc_buf[2] | (desc_buf[3] << 8);
+    if (total > (int)sizeof(desc_buf))
+        total = (int)sizeof(desc_buf);
+    if (usbhc_descriptor(dev, 0x02, 0, desc_buf, total) < total)
+        return 0;
+
+    struct iface ifs[IFACES];
+    int nifs = find_hid(desc_buf, total, ifs);
+    /* A mouse is the mouse driver's, media buttons and all: a device
+       with a boot mouse and no boot keyboard is left alone */
+    int kbd = 0, mouse = 0;
+    for (int i = 0; i < nifs; i++) {
+        if (ifs[i].subclass == 1 && ifs[i].protocol == 1)
+            kbd = 1;
+        if (ifs[i].subclass == 1 && ifs[i].protocol == 2)
+            mouse = 1;
+    }
+    if (!nifs || (mouse && !kbd))
+        return 0;                        /* something other than a keyboard */
+
+    uint8_t cfg_value = desc_buf[5];
+    if (usbhc_request(dev, 0x00, 0x09, cfg_value, 0) < 0)
+        return 0;                        /* SET_CONFIGURATION */
+
+    int bound = 0;
+    for (int i = 0; i < nifs; i++) {
+        struct iface *f = &ifs[i];
+        /* A device that is a keyboard AND a mouse - a mouse with
+           buttons that type, a receiver for both - is configured here,
+           once, and its mouse is the mouse driver's to read. Skipped,
+           as it used to be, it was a mouse whose pointer never moved
+           and whose light, on some, never came on. */
+        if (f->subclass == 1 && f->protocol == 2) {
+            if (f->ep && usbmouse_bind(port, dev, f->num, f->ep,
+                                       f->maxpacket, f->interval) == 0)
+                bound++;
+            continue;
+        }
+        int boot = f->subclass == 1 && f->protocol == 1;
+        if (!boot && !describe(dev, f, &scratch_map))
+            continue;                    /* no keys of ours in it */
+        /* SET_IDLE 0 - report changes only, do not repeat endlessly */
+        usbhc_request(dev, 0x21, 0x0A, 0, (uint16_t)f->num);
+        /* SET_PROTOCOL 0 - the boot protocol, a fixed 8-byte report;
+           the others stay in the report protocol they start in */
+        if (boot && usbhc_request(dev, 0x21, 0x0B, 0, (uint16_t)f->num) < 0)
+            printk("[usb] socket %d: the keyboard refused the boot "
+                   "protocol\n", port + 1);
+        int slot = add_endpoint(port, dev, f, boot,
+                                boot ? (struct hid_map *)0 : &scratch_map);
+        if (slot < 0)
+            continue;
+        bound++;
+        if (boot)
+            printk("[ OK ] A USB keyboard (HID, %s) on port %d, "
+                   "endpoint %d\n", usbhc_port_hc(port), port + 1, f->ep);
+        else
+            printk("[ OK ] USB %s (HID report of %d field%s) on port "
+                   "%d, interface %d, endpoint %d\n",
+                   hid_has_page(&eps[slot].map, HID_PAGE_CONSUMER)
+                       ? "media keys" : "keys",
+                   eps[slot].map.nfields,
+                   eps[slot].map.nfields == 1 ? "" : "s",
+                   port + 1, f->num, f->ep);
+    }
+    if (!bound)
+        return 0;
+    usbhc_claim(port, "usbkbd");
+    found = 1;
+    if (!thread_up) {
+        thread_up = 1;
+        task_create("usbkbd", poll_thread, 0);
+    }
+    return 1;
+}
+
+/* Plugged in after start-up: greeted the way start-up greets. Before
+   this a keyboard plugged into a running machine was listed and never
+   configured - it stayed dark, with no driver. */
+static int on_plug(int port)
+{
+    return try_port(port);
+}
+
+static void on_unplug(int port)
+{
+    int was = 0;
+    for (int i = 0; i < HID_EPS; i++)
+        if (eps[i].live && eps[i].port == port) {
+            __atomic_store_n(&eps[i].live, 0, __ATOMIC_RELEASE);
+            was = 1;
+        }
+    if (was)
+        printk("[usb] the keyboard in socket %d was pulled out\n", port + 1);
 }
 
 int usbkbd_init(void)
@@ -201,78 +330,14 @@ int usbkbd_init(void)
     if (!usbhc_init())
         return 0;
 
-    for (int port = 0; port < usbhc_ports() && neps < HID_EPS; port++) {
-        /* The port reset, the device address and the endpoint zero packet
-           size are handled by the controller layer - each of them
-           looks different there, and from here the difference is
-           invisible */
-        int dev = usbhc_attach(port);
-        if (dev < 0)
-            continue;
+    int any = 0;
+    for (int port = 0; port < usbhc_ports(); port++)
+        any |= try_port(port);
 
-        if (usbhc_descriptor(dev, 0x02, 0, desc_buf, 9) < 9)
-            continue;
-        int total = desc_buf[2] | (desc_buf[3] << 8);
-        if (total > (int)sizeof(desc_buf))
-            total = (int)sizeof(desc_buf);
-        if (usbhc_descriptor(dev, 0x02, 0, desc_buf, total) < total)
-            continue;
-
-        struct iface ifs[IFACES];
-        int nifs = find_hid(desc_buf, total, ifs);
-        /* A mouse is the mouse driver's, media buttons and all: a
-           device with a boot mouse and no boot keyboard is left alone */
-        int kbd = 0, mouse = 0;
-        for (int i = 0; i < nifs; i++) {
-            if (ifs[i].subclass == 1 && ifs[i].protocol == 1)
-                kbd = 1;
-            if (ifs[i].subclass == 1 && ifs[i].protocol == 2)
-                mouse = 1;
-        }
-        if (!nifs || (mouse && !kbd))
-            continue;                    /* something other than a keyboard */
-
-        uint8_t cfg_value = desc_buf[5];
-        if (usbhc_request(dev, 0x00, 0x09, cfg_value, 0) < 0)
-            continue;                    /* SET_CONFIGURATION */
-
-        int bound = 0;
-        for (int i = 0; i < nifs && neps < HID_EPS; i++) {
-            struct iface *f = &ifs[i];
-            if (f->subclass == 1 && f->protocol == 2)
-                continue;
-            int boot = f->subclass == 1 && f->protocol == 1;
-            if (!boot && !describe(dev, f, &eps[neps].map))
-                continue;                /* no keys of ours in it */
-            /* SET_IDLE 0 - report changes only, do not repeat endlessly */
-            usbhc_request(dev, 0x21, 0x0A, 0, (uint16_t)f->num);
-            /* SET_PROTOCOL 0 - the boot protocol, a fixed 8-byte report;
-               the others stay in the report protocol they start in */
-            if (boot)
-                usbhc_request(dev, 0x21, 0x0B, 0, (uint16_t)f->num);
-            if (add_endpoint(dev, f, boot) < 0)
-                continue;
-            bound++;
-            if (boot)
-                printk("[ OK ] A USB keyboard (HID, %s) on port %d, "
-                       "endpoint %d\n", usbhc_port_hc(port), port + 1, f->ep);
-            else
-                printk("[ OK ] USB %s (HID report of %d field%s) on port "
-                       "%d, interface %d, endpoint %d\n",
-                       hid_has_page(&eps[neps - 1].map, HID_PAGE_CONSUMER)
-                           ? "media keys" : "keys",
-                       eps[neps - 1].map.nfields,
-                       eps[neps - 1].map.nfields == 1 ? "" : "s",
-                       port + 1, f->num, f->ep);
-        }
-        if (bound)
-            usbhc_claim(port, "usbkbd");
-    }
-    if (!neps)
-        return 0;
-    found = 1;
-    task_create("usbkbd", poll_thread, 0);
-    return 1;
+    usbhc_on_plug(on_plug);
+    usbhc_on_unplug(on_unplug);
+    usbhc_watch();
+    return any;
 }
 
 int usbkbd_present(void)

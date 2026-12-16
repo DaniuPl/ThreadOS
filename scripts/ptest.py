@@ -2181,7 +2181,7 @@ class Qemu:
                  uefi=None, esp=None, disk2=None, audio=None, usbdisk=None,
                  usbhub=False, behind_hub=False, usbnic=False,
                  nic="rtl8139", cpus=None, devices=None, edid=None,
-                 cpu_model=None, rawnet=None):
+                 cpu_model=None, rawnet=None, slirp=""):
         self.qmp_path = tempfile.mktemp(suffix=".qmp")
         self.dump_path = tempfile.mktemp(suffix=".vga")
         # The kernel is Multiboot 2, which QEMU's -kernel does not load:
@@ -2232,7 +2232,11 @@ class Qemu:
                  if rawnet else
                  ["-netdev",
                   "user,id=n0" + (f",hostfwd=tcp::{hostfwd_port}-:"
-                                  f"{hostfwd_port}" if hostfwd_port else "")]),
+                                  f"{hostfwd_port}" if hostfwd_port else "")
+                  # slirp=",net=192.168.76.0/24": a network of its own,
+                  # whose lease cannot be mistaken for the fallback
+                  # address (10.0.2.15, QEMU's default network's)
+                  + slirp]),
                # The network card: RTL8139 by default, with e1000 and
                # VirtIO available to the tests. The netdev layer chooses
                # the driver, not the network code.

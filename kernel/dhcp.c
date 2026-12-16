@@ -37,6 +37,7 @@
 #define OPT_ROUTER    3
 #define OPT_DNS       6
 #define OPT_REQUESTED 50
+#define OPT_LEASE     51
 #define OPT_MSGTYPE   53
 #define OPT_SERVERID  54
 #define OPT_PARAMLIST 55
@@ -47,6 +48,8 @@
 #define MAGIC_COOKIE  0x63825363u
 
 static const uint8_t bcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+
+static uint32_t lease_s;             /* the last lease's length, seconds */
 
 static void put32be(uint8_t *p, uint32_t v)
 {
@@ -213,6 +216,7 @@ int dhcp_configure(void)
         uint32_t mask = option_ip(pkt, n, OPT_SUBNET);
         uint32_t gw = option_ip(pkt, n, OPT_ROUTER);
         uint32_t dns = option_ip(pkt, n, OPT_DNS);
+        lease_s = option_ip(pkt, n, OPT_LEASE);
         if (!ip)
             continue;
         if (!mask)
@@ -235,21 +239,129 @@ int dhcp_configure(void)
     return 0;
 }
 
+/* The client's thread, for as long as the machine runs.
+ *
+ * It used to ask once: five seconds for the cable, three tries of two
+ * seconds each, and then the address QEMU's own network uses - for
+ * good. A laptop whose router answered a moment later, or whose cable
+ * went in after start-up, stayed on 10.0.2.15, an address that leads
+ * nowhere outside QEMU, and no page loaded until the next restart. So
+ * while there is no lease it keeps asking - every five seconds at
+ * first, every thirty after a while - and it asks again at once when
+ * the cable comes back, when dhcp_start is called again (a Wi-Fi
+ * network was joined), and when half of the lease has run out.
+ *
+ * The fallback stays as it was for a network that never answers: an
+ * address to be going on with, given after ten seconds without one.
+ * Every failure is said in the log with the frames the card has sent
+ * and received - on a laptop that gets no address, "received 0" and
+ * "received 300" are two different broken things.
+ */
+static volatile int kicked;
+static int running;
+
+#define TICKS_S 100                  /* pit_ticks() a second */
+
+static void say_counts(void)
+{
+    printk(" (the card has sent %u frames and received %u)",
+           netdev_tx_packets(), netdev_rx_packets());
+}
+
 static void dhcp_thread(void *arg)
 {
     (void)arg;
-    /* A real cable: up to five seconds for the link to come up */
-    for (int i = 0; i < 50 && netdev_link() == 0; i++)
-        task_sleep(100);
-    if (!dhcp_configure()) {
-        net_use_fallback();
-        printk("[net] DHCP: no answer, using the fallback address ");
-        net_print_ip(net_ip());
-        printk("\n");
+    uint32_t start = pit_ticks();
+    uint32_t next = start;           /* when to ask next */
+    uint32_t gap = 5;                /* seconds between tries, no lease */
+    int want = 1;                    /* is there anything to ask */
+    int leased = 0;
+    int was = netdev_link();
+
+    for (;;) {
+        int link = netdev_link();
+        uint32_t now = pit_ticks();
+
+        if (link != was) {
+            if (link > 0) {
+                /* A cable plugged in may be a different network: what
+                   the last one leased says nothing about this one */
+                printk("[net] the cable is connected\n");
+                want = 1;
+                next = now;
+                gap = 5;
+            } else if (link == 0) {
+                printk("[net] the cable was pulled out\n");
+            }
+            was = link;
+        }
+        if (kicked) {
+            kicked = 0;
+            want = 1;
+            next = now;
+            gap = 5;
+        }
+
+        if (link == 0) {
+            /* Nothing to ask without a cable. A real PHY needs a few
+               seconds to agree a speed with the other end, so the
+               fallback waits ten for it */
+            if (!net_configured() && now - start > 10 * TICKS_S) {
+                net_use_fallback();
+                printk("[net] DHCP: no cable, using the fallback address ");
+                net_print_ip(net_ip());
+                printk(" until one is connected\n");
+            }
+            task_sleep(200);
+            continue;
+        }
+
+        if (want && (int32_t)(now - next) >= 0) {
+            if (dhcp_configure()) {
+                leased = 1;
+                gap = 5;
+                /* Asked again when half of the lease is gone, which is
+                   when RFC 2131 has a client renew; a lease of more
+                   than a day is renewed daily all the same */
+                if (lease_s && lease_s != 0xFFFFFFFFu) {
+                    uint32_t half = lease_s / 2;
+                    if (half > 86400)
+                        half = 86400;
+                    if (half < 30)
+                        half = 30;
+                    next = pit_ticks() + half * TICKS_S;
+                } else {
+                    want = 0;                /* given for good */
+                }
+            } else {
+                if (!net_configured()) {
+                    net_use_fallback();
+                    printk("[net] DHCP: no answer, using the fallback "
+                           "address ");
+                    net_print_ip(net_ip());
+                } else {
+                    printk("[net] DHCP: no answer%s",
+                           leased ? " to the renewal" : "");
+                }
+                say_counts();
+                printk(", asking again in %u s\n", gap);
+                next = pit_ticks() + gap * TICKS_S;
+                if (gap < 30)
+                    gap = gap * 2 > 30 ? 30 : gap * 2;
+            }
+        }
+        task_sleep(200);
     }
 }
 
 void dhcp_start(void)
 {
+    /* One thread: a second call (a Wi-Fi network joined) only has the
+       one there is ask again */
+    if (running) {
+        kicked = 1;
+        return;
+    }
+    running = 1;
     task_create("dhcp", dhcp_thread, 0);
 }

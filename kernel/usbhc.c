@@ -117,12 +117,18 @@ struct seen {
     uint16_t vid, pid;
     uint8_t cls, sub, proto;    /* the device's, or its first interface's */
     uint8_t speed;              /* xHCI numbering: 1 full, 2 low, 3 high */
+    uint8_t hid;                /* USB_HID_KEYBOARD | USB_HID_MOUSE: its boot
+                                   interfaces, wherever they are in it */
     const char *trouble;        /* something is there and did not answer */
 };
 static struct seen seen[PORTS_MAX];
 
 static int usbhc_greet(int port);
 static void note(int port, int dev);
+static void describe_config(int port, int dev, struct seen *s);
+static const char *class_name(const struct seen *s);
+static const char *speed_name(int speed);
+static void hex4(char *o, uint16_t v);
 
 /* Why there is no controller. The question is asked by 'hardware', and
    the answer matters most on a real machine: "no xHCI on the PCI bus"
@@ -352,7 +358,7 @@ int usbhc_attach(int port)
 static void note(int port, int dev)
 {
     struct seen *s = &seen[port];
-    struct seen none = { 0, 0, 0, 0, 0, 0, (const char *)0 };
+    struct seen none = { 0, 0, 0, 0, 0, 0, 0, (const char *)0 };
     uint8_t d[18];
 
     *s = none;
@@ -398,6 +404,51 @@ static void note(int port, int dev)
         s->speed = 3;
     else if (dev <= DEVICES)
         s->speed = list[dev - 1].lowspeed ? 2 : 1;
+    describe_config(port, dev, s);
+}
+
+/* The whole configuration, in the log: every interface and its
+   endpoints, as the device describes them. On a machine with no serial
+   port this is what dmesg has to say about a mouse that does not move
+   - its packet size, its interval, which interface is the mouse - and
+   it notes which boot interfaces the device has, wherever they are: a
+   mouse whose first interface is a keyboard's (one with programmable
+   buttons) is a mouse too. */
+static void describe_config(int port, int dev, struct seen *s)
+{
+    uint8_t c[256];
+    char v[5], p[5];
+
+    hex4(v, s->vid);
+    hex4(p, s->pid);
+    printk("[usb] socket %d: %s:%s, %s, %s\n", port + 1, v, p,
+           class_name(s), speed_name(s->speed));
+    if (usbhc_descriptor(dev, 0x02, 0, c, 9) < 9)
+        return;
+    int total = c[2] | (c[3] << 8);
+    if (total > (int)sizeof(c))
+        total = (int)sizeof(c);
+    int n = usbhc_descriptor(dev, 0x02, 0, c, total);
+    int iface = -1;
+    for (int i = 0; i + 1 < n && c[i] >= 2 && i + c[i] <= n; i += c[i]) {
+        if (c[i + 1] == 0x04 && c[i] >= 9) {
+            iface = c[i + 2];
+            printk("[usb]   interface %d (alternate %d): class %x/%x/%x\n",
+                   iface, c[i + 3], c[i + 5], c[i + 6], c[i + 7]);
+            if (c[i + 5] == 3 && c[i + 6] == 1 && c[i + 3] == 0) {
+                if (c[i + 7] == 1)
+                    s->hid |= USB_HID_KEYBOARD;
+                if (c[i + 7] == 2)
+                    s->hid |= USB_HID_MOUSE;
+            }
+        } else if (c[i + 1] == 0x05 && c[i] >= 7 && iface >= 0) {
+            static const char *const kind[4] = { "control", "isochronous",
+                                                 "bulk", "interrupt" };
+            printk("[usb]     endpoint %x: %s, %d bytes, interval %d\n",
+                   c[i + 2], kind[c[i + 3] & 3],
+                   (c[i + 4] | (c[i + 5] << 8)) & 0x7FF, c[i + 6]);
+        }
+    }
 }
 
 static const char *class_name(const struct seen *s)
@@ -473,6 +524,7 @@ int usbhc_seen(int port, struct usb_seen *out)
     out->cls = s->cls;
     out->sub = s->sub;
     out->proto = s->proto;
+    out->hid = s->hid;
     out->driver = port_taken[port] ? port_driver[port] : (const char *)0;
     out->trouble = s->trouble;
     return 1;
@@ -747,7 +799,7 @@ static int usbhc_greet(int port)
  * to be, because now it is the PORT that changes, not the driver that
  * asks.
  */
-#define GREETERS 4
+#define GREETERS 8
 
 static int (*plugged[GREETERS])(int port);
 static void (*unplugged[GREETERS])(int port);
@@ -817,7 +869,7 @@ void usbhc_forget(int port)
     port_taken[port] = 0;
     port_driver[port] = (const char *)0;
     port_dev[port] = -1;
-    struct seen none = { 0, 0, 0, 0, 0, 0, (const char *)0 };
+    struct seen none = { 0, 0, 0, 0, 0, 0, 0, (const char *)0 };
     seen[port] = none;
 }
 

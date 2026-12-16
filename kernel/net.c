@@ -53,6 +53,10 @@ static uint32_t my_ip, my_mask, my_gw, my_dns;
    written down by somebody on purpose and outranks what the network
    volunteers, and cleared it gives DHCP's back. */
 static uint32_t dns_dhcp, dns_setting;
+/* The address is the fallback, not a lease: said on the bar, where an
+   address that "works" in QEMU and leads nowhere on a real network was
+   indistinguishable from one a router gave */
+static int fallback;
 
 static const uint8_t bcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
@@ -179,6 +183,7 @@ void net_set_config(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns)
     my_ip = ip;
     my_mask = mask;
     my_gw = gw;
+    fallback = 0;
     dns_dhcp = dns;
     my_dns = dns_setting ? dns_setting : dns;
     for (int i = 0; i < ARP_CACHE_SIZE; i++)
@@ -201,6 +206,12 @@ void net_prefer_dns(uint32_t ip)
 void net_use_fallback(void)
 {
     net_set_config(FALLBACK_IP, FALLBACK_MASK, FALLBACK_GW, 0);
+    fallback = 1;
+}
+
+int net_is_fallback(void)
+{
+    return fallback;
 }
 
 void net_print_ip(uint32_t ip)

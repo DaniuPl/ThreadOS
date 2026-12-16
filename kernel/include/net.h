@@ -23,6 +23,7 @@ void net_set_config(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns);
 void net_set_dns(uint32_t ip);       /* manual change of the DNS server */
 void net_prefer_dns(uint32_t ip);    /* the 'dns' setting; 0 = DHCP's */
 void net_use_fallback(void);         /* static fallback configuration */
+int net_is_fallback(void);           /* the address is that, not a lease */
 
 /* "10.0.2.2" -> 0x0A000202; returns 1 on success */
 int net_parse_ip(const char *s, uint32_t *out);

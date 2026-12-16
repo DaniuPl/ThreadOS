@@ -242,8 +242,16 @@ static const char *pci_kind(uint8_t cls, uint8_t sub, uint8_t prog)
     }
 }
 
-static const char *usb_kind(uint8_t cls, uint8_t sub, uint8_t proto)
+static const char *usb_kind(uint8_t cls, uint8_t sub, uint8_t proto,
+                           uint8_t hid)
 {
+    /* Named by all of its boot interfaces, not by the first: a mouse
+       with buttons that type puts a keyboard's interface first, and
+       was listed as a keyboard */
+    if ((hid & USB_HID_KEYBOARD) && (hid & USB_HID_MOUSE))
+        return "USB keyboard and mouse";
+    if (hid & USB_HID_MOUSE)
+        return "USB mouse";
     switch (cls) {
     case 0x01: return "USB audio";
     case 0x02: case 0x0A: return "USB network adapter";
@@ -405,7 +413,7 @@ int devices_get(int index, struct device_info *o)
             return 1;
         }
         make_name(o->name, sizeof(o->name), u.vid,
-                  usb_kind(u.cls, u.sub, u.proto));
+                  usb_kind(u.cls, u.sub, u.proto, u.hid));
         if (u.driver) {
             copy(o->driver, u.driver, sizeof(o->driver));
             o->state = DEV_WORKING;

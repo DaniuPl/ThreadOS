@@ -51,6 +51,7 @@
 #include "include/bt.h"
 #include "include/net.h"
 #include "include/netdev.h"
+#include "include/iwlwifi.h"
 #include "include/uvc.h"
 #include "include/mark.h"
 #include "include/fonts.h"
@@ -5222,6 +5223,22 @@ static void put_ip_text(char *d, uint32_t ip)
     d[n] = 0;
 }
 
+/* A count of packets: put_num stops at seven digits, and a machine
+   left running sends more than that */
+static int put_count(char *d, uint32_t v)
+{
+    char tmp[12];
+    int n = 0;
+    do {
+        tmp[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    for (int i = 0; i < n; i++)
+        d[i] = tmp[n - 1 - i];
+    d[n] = 0;
+    return n;
+}
+
 static void draw_status_card(void)
 {
     if (stat_open == STAT_NONE)
@@ -5231,22 +5248,57 @@ static void draw_status_card(void)
     const char *title;
     if (stat_open == STAT_NET) {
         title = locale_text("Network");
+        /* What a person at a machine with no network needs to tell
+           apart, and could not: no cable, a cable and no answer from
+           the router, a card that sends and never receives. The
+           first laptop this ran on said "Address: 10.0.2.15" - QEMU's
+           fallback - and looked connected. */
+        const char *nic = netdev_name();
+        int wifi_nic = netdev_present() && nic[0] == 'W' && nic[1] == 'i' &&
+                       nic[2] == '-';
         if (netdev_present()) {
-            stat_line(lines[n++], locale_text("Wired: "), netdev_name());
+            stat_line(lines[n++], wifi_nic ? "" : locale_text("Wired: "),
+                      netdev_name());
+            int link = netdev_link();
+            if (link >= 0 && !wifi_nic)
+                stat_line(lines[n++], locale_text("Cable: "),
+                          locale_text(link ? "connected" : "not connected"));
             uint32_t ip = net_ip();
             if (ip) {
                 char t[16];
                 put_ip_text(t, ip);
                 stat_line(lines[n++], locale_text("Address: "), t);
+                if (net_is_fallback())
+                    stat_line(lines[n++],
+                              locale_text("DHCP: no answer, a fallback "
+                                          "address"), "");
             } else {
                 stat_line(lines[n++], locale_text("No address yet (DHCP)"),
                           "");
             }
+            char c[48];
+            int k = cat(c, 0, locale_text("Packets: "));
+            k += put_count(c + k, netdev_tx_packets());
+            k = cat(c, k, locale_text(" sent, "));
+            k += put_count(c + k, netdev_rx_packets());
+            cat(c, k, locale_text(" received"));
+            stat_line(lines[n++], c, "");
         } else {
             stat_line(lines[n++], locale_text("No network card found"), "");
         }
-        stat_line(lines[n++],
-                  locale_text("Wi-Fi: no adapter this system can drive"), "");
+        /* Looked for once: it is a walk over the PCI bus, and the card
+           is drawn every frame while it is open */
+        static int wifi_card = -1;
+        if (wifi_card < 0)
+            wifi_card = iwlwifi_present();
+        if (!wifi_card)
+            stat_line(lines[n++],
+                      locale_text("Wi-Fi: no adapter this system can drive"),
+                      "");
+        else if (!wifi_nic)
+            stat_line(lines[n++],
+                      locale_text("Wi-Fi: idle while the cable card is "
+                                  "used"), "");
     } else {
         title = "Bluetooth";
         if (!bt_present()) {

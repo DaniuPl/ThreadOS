@@ -277,7 +277,8 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/mutex.elf \
                $(BUILD)/user64/prodcons.elf \
                $(BUILD)/user64/syscalls.elf \
-               $(BUILD)/user64/lspci.elf $(BUILD)/user64/ifconfig.elf
+               $(BUILD)/user64/lspci.elf $(BUILD)/user64/ifconfig.elf \
+               $(BUILD)/user64/dmesg.elf
 
 $(BUILD)/user64:
 	mkdir -p $(BUILD)/user64
@@ -2496,6 +2497,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    uls64=$(BUILD)/user64/uls64.elf \
 	    lspci=$(BUILD)/user64/lspci.elf hardware=$(BUILD)/user64/lspci.elf \
 	    ifconfig=$(BUILD)/user64/ifconfig.elf \
+	    dmesg=$(BUILD)/user64/dmesg.elf \
 	    uupper64=$(BUILD)/user64/uupper64.elf \
 	    unet64=$(BUILD)/user64/unet64.elf \
 	    guiapp=$(BUILD)/user64/guiapp64.elf gdeaf=$(BUILD)/user64/gdeaf.elf \

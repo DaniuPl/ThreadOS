@@ -41,6 +41,8 @@
 #define REG_TCR       0x40
 #define REG_RCR       0x44
 #define REG_CONFIG1   0x52
+#define REG_BMSR      0x64   /* the PHY's basic mode status */
+#define BMSR_LINK     0x04
 
 #define CMD_RESET     0x10
 #define CMD_RX_ENABLE 0x08
@@ -94,6 +96,16 @@ uint32_t rtl8139_rx_packets(void)
 uint32_t rtl8139_tx_packets(void)
 {
     return tx_packets;
+}
+
+/* Whether the cable has a link. The bit latches a loss until read,
+   as MII status bits do, so the second read is the state now. */
+int rtl8139_link(void)
+{
+    if (!present)
+        return -1;
+    inw(io_base + REG_BMSR);
+    return (inw(io_base + REG_BMSR) & BMSR_LINK) != 0;
 }
 
 int rtl8139_send(const void *frame, uint16_t len)

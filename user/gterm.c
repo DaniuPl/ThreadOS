@@ -597,6 +597,10 @@ static void run_line(void)
                        "shows network settings\n",
                        "lspci (także 'hardware') pokazuje urządzenia PCI; "
                        "ifconfig wyświetla ustawienia sieci\n");
+        put_str_locale("dmesg [text]: what the kernel said ('dmesg usb' - "
+                       "only about USB)\n",
+                       "dmesg [tekst]: komunikaty jądra ('dmesg usb' - "
+                       "tylko o USB)\n");
         put_str_locale("commands: ls pwd cat head wc cp mv rm mkdir touch "
                        "echo ps kill free uptime date uname hostname set\n",
                        "polecenia: ls pwd cat head wc cp mv rm mkdir touch "

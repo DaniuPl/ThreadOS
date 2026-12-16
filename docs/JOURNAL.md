@@ -15101,3 +15101,66 @@ works and is checked by `make test`.
       while the program runs, then Stop. t_pkg runs only when it is the
       program started, so t_codepy can take its key and catalogue
       helpers; t_gcode picks the C++ template one row lower.
+- [x] **A real laptop: USB mouse and keyboard, a cable network, dmesg**
+      (kernel/xhci.c, usbhc.c, usbkbd.c, usbmouse.c, devices.c,
+      dhcp.c, net.c, netdev.c, rtl8139.c, e1000.c, desktop.c,
+      printk.c, user/dmesg.c; t_usbhid, t_dhcplink, t_netbar,
+      t_gterm64)
+      The first laptop ThreadOS ran on (Intel xHCI, RTL8168, an Intel
+      3160) had a USB mouse whose laser stayed dark, a keyboard that
+      lit and did not type, and a cable network stuck on QEMU's
+      fallback address 10.0.2.15 - and no serial port to read why.
+      xHCI: an endpoint that answers a request with STALL, babble or
+      a transaction error is halted, and a halted endpoint ignores
+      every doorbell after; one SET_IDLE a mouse refused (HID makes
+      it optional) left the device's control pipe dead for good. The
+      driver now recovers it - Stop Endpoint (Reset Endpoint when
+      that is refused), Set TR Dequeue Pointer past what was queued,
+      CLEAR_FEATURE(ENDPOINT_HALT) to the device after a STALL - for
+      control, interrupt and bulk endpoints, and logs each failure by
+      name. Configure Endpoint now copies the slot context whole (the
+      hub and port a full-speed device is reached through were left
+      out) and reports what the controller refused. Mice: a
+      wMaxPacketSize over 8 was cut to 8, so a 16-byte gaming mouse
+      report overflowed into babble; a device with a keyboard
+      interface first and a mouse second (most wireless receivers)
+      had its mouse never bound. Both drivers now greet a device
+      plugged in while the system runs and let go of one pulled out;
+      before, only what was there at boot worked, and Devices said
+      "No driver". Devices names a keyboard-and-mouse device as both,
+      from its interfaces, instead of "USB keyboard". Each device's
+      interfaces and endpoints go to the log.
+      DHCP: asked once at boot, and on no answer settled for the
+      fallback for good. It now runs in a thread of its own that asks
+      again (5, 10, 20, then every 30 s), asks when a cable is plugged
+      in (the link bit of the RTL8139, e1000 and RTL8168 is read every
+      two seconds), and renews at half the lease. With no cable it
+      takes the fallback after 10 s and says so; with no answer it
+      says how many frames the card sent and received - a card that
+      sends and never receives is a driver's fault, not the
+      network's. The network card on the bar says whether the cable
+      is in, whether the address is a fallback, and the packets each
+      way.
+      dmesg: the kernel keeps its last 64 KiB of messages
+      (SYS64_KLOG), and 'dmesg [text]' prints them, or only the
+      lines with the text in them, into the terminal. It copies the
+      log in one go: what it prints goes into the log too, and read
+      piece by piece it would read its own lines back.
+      t_usbhid plugs a composite keyboard and mouse into xHCI through
+      usbredir (scripts/usbredir.py) as the machine's only keyboard
+      and mouse - the first start is typed on it - refuses the
+      mouse's SET_IDLE
+      with a STALL, fails its interrupt endpoint with STALL and then
+      babble, and checks the pointer and the Windows key still work
+      after each, that CLEAR_FEATURE reached the device, and that
+      pulling the device out and in again binds it again; a second
+      machine with no PS/2 types on a keyboard added with device_add.
+      t_dhcplink boots with QEMU's link down, on a slirp network of
+      its own (192.168.76.0/24, so a lease is not mistaken for the
+      fallback): the fallback after 10 s, then the cable in and
+      192.168.76.15, a ping to the gateway, out and in again - on
+      the RTL8139 and the e1000; a third machine has a cable to a hub
+      with nothing on it, sees "no answer" with the frames counted,
+      and finds the DHCP server joined to the hub later. 'dmesg
+      CABLE' prints only the cable's lines. The old kernel fails
+      t_usbhid's and t_dhcplink's checks.

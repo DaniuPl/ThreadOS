@@ -38,6 +38,18 @@ void printk_screen_output(int enabled)
         vga_screen_taken(1);
 }
 
+/* Everything printed is also kept here, for dmesg.
+ *
+ * The serial port is where these messages were always read, and a
+ * laptop has none: on real hardware the boot messages flashed past
+ * under the loading screen and were gone, and a mouse that did not
+ * move or a network that got no address left nothing behind to say
+ * why. The newest 64 KiB stay; the oldest go first. Written under
+ * printk's lock, so a line is never split by another core's. */
+#define KLOG_SIZE 65536
+static char klog[KLOG_SIZE];
+static uint64_t klog_written;        /* bytes since start, wrapped or not */
+
 /* The console keeps its text while it is not drawn, as it does under
    the desktop: when it comes back, what led up to the message is
    there above it instead of whatever the screen showed before the
@@ -46,6 +58,8 @@ static void kputchar(char c)
 {
     vga_putchar(c);
     serial_putchar(c);
+    klog[klog_written % KLOG_SIZE] = c;
+    klog_written++;
 }
 
 static void kputs(const char *s)
@@ -124,4 +138,24 @@ void printk(const char *fmt, ...)
 
     va_end(args);
     spin_unlock_irq(&lock, irq);
+}
+
+/* The newest 'len' bytes of the kept log (all of it, when it is
+   shorter), oldest first, into 'dst' - kernel memory: the caller copies
+   on to a program. Returns how many.
+
+   All in one go, under the lock: what a program reading the log
+   prints goes into the log as well, and read a piece at a time the
+   log would move under it - its own lines read back and printed
+   again, the oldest pushed out between two pieces. */
+uint32_t printk_log_copy(char *dst, uint32_t len)
+{
+    irqflags_t irq = spin_lock_irq(&lock);
+    uint64_t kept = klog_written < KLOG_SIZE ? klog_written : KLOG_SIZE;
+    uint32_t n = kept < len ? (uint32_t)kept : len;
+    uint64_t first = klog_written - n;
+    for (uint32_t i = 0; i < n; i++)
+        dst[i] = klog[(first + i) % KLOG_SIZE];
+    spin_unlock_irq(&lock, irq);
+    return n;
 }

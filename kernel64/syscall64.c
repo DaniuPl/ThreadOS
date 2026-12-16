@@ -1749,6 +1749,28 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(int64_t)install_progress();
         return;
 
+    case SYS64_KLOG: {
+        /* Through a buffer of the kernel's own: printk's lock is held
+           while the log is copied, and a program's page may first have
+           to be made, which no lock may wait on. The log is 64 KiB;
+           more is never asked for. */
+        uint64_t len = a2 > 65536 ? 65536 : a2;
+        if (!len || !paging64_user_writable(a1, len)) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        char *copy = kmalloc(len);
+        if (!copy) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        uint32_t got = printk_log_copy(copy, (uint32_t)len);
+        memcpy((char *)(uintptr_t)a1, copy, got);
+        kfree(copy);
+        r->rax = got;
+        return;
+    }
+
     /* --- sound ------------------------------------------------------
      *
      * Loudness is a knob and not a change to the system, so nothing

@@ -128,9 +128,12 @@ void usbhc_print_devices(void);
 /* What is in socket 'sock', for the Device Manager: 1 when something
    is there - its numbers and class, the driver that took it (0 when
    none did), or why it did not answer */
+#define USB_HID_KEYBOARD 1
+#define USB_HID_MOUSE    2
 struct usb_seen {
     uint16_t vid, pid;
     uint8_t cls, sub, proto;
+    uint8_t hid;                /* USB_HID_*: the boot interfaces it has */
     const char *driver;
     const char *trouble;
 };

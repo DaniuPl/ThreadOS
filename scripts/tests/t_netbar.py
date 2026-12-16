@@ -5,8 +5,11 @@ Two icons left of 'show the desktop', lit when there is something behind
 them. A click hangs a card from the bar that says what there is, and why
 not when there is not. Held to what QEMU gives the machine:
 
-  an RTL8139 card and, once DHCP answers, the address 10.0.2.15 - the
-  network icon lit, the card naming both
+  an RTL8139 card with its cable in and, once DHCP answers, the address
+  10.0.2.15 - the network icon lit, the card naming the card, the
+  cable, the address and how many packets went each way (a card that
+  sends and never receives is what a person with no network needs to
+  see)
 
   no USB controller, so no Bluetooth adapter - the Bluetooth icon dim,
   and its card saying so
@@ -17,6 +20,7 @@ Run on its own or through scripts/run_tests.py.
 """
 
 import os
+import re
 import sys
 import tempfile
 import time
@@ -87,16 +91,24 @@ def main():
             got = []
             for _ in range(30):            # until DHCP has answered
                 open_card(q, NET_X)
-                got = card_lines(q, NET_X, 3)
-                if got[2] == "Address: 10.0.2.15":
+                got = card_lines(q, NET_X, 5)
+                if got[3] == "Address: 10.0.2.15":
                     break
                 open_card(q, NET_X)        # put away, to open again
-            
+
             check("a click on the network icon opens its card (%s)" % got,
                   got[0] == "Network" and got[1] == "Wired: RTL8139")
-            check("with the address QEMU gave", got[2] == "Address: 10.0.2.15")
-            check("and an honest word on Wi-Fi ('%s')" % got[3],
-                  got[3] == "Wi-Fi: no adapter this system can drive")
+            check("the cable is in ('%s')" % got[2],
+                  got[2] == "Cable: connected")
+            check("with the address QEMU gave", got[3] == "Address: 10.0.2.15")
+            # DHCP took a discover and a request one way, an offer and
+            # an acknowledgement the other: neither count can be nought
+            m = re.fullmatch(r"Packets: (\d+) sent, (\d+) received", got[4])
+            check("and the packets each way ('%s')" % got[4],
+                  m is not None and int(m.group(1)) >= 2
+                  and int(m.group(2)) >= 2)
+            check("and an honest word on Wi-Fi ('%s')" % got[5],
+                  got[5] == "Wi-Fi: no adapter this system can drive")
 
             q.click(300, 300)              # anywhere else
             q.mouse_goto(*REST)

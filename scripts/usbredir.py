@@ -40,7 +40,7 @@ import threading
 import time
 
 # packet types
-HELLO, DEVICE_CONNECT, RESET = 0, 1, 3
+HELLO, DEVICE_CONNECT, DEVICE_DISCONNECT, RESET = 0, 1, 2, 3
 INTERFACE_INFO, EP_INFO = 4, 5
 SET_CONFIGURATION, GET_CONFIGURATION, CONFIGURATION_STATUS = 6, 7, 8
 SET_ALT_SETTING, GET_ALT_SETTING, ALT_SETTING_STATUS = 9, 10, 11
@@ -51,7 +51,7 @@ CONTROL_PACKET, BULK_PACKET, ISO_PACKET, INTERRUPT_PACKET = 100, 101, 102, 103
 
 CAP_CONNECT_DEVICE_VERSION, CAP_EP_INFO_MAX_PACKET_SIZE = 1, 4
 CAP_64BITS_IDS, CAP_32BITS_BULK_LENGTH = 5, 6
-SUCCESS, STALL = 0, 4
+SUCCESS, STALL, BABBLE = 0, 4, 6
 SPEED_FULL, SPEED_HIGH = 1, 2
 TYPE_CONTROL, TYPE_ISO, TYPE_BULK, TYPE_INTERRUPT, TYPE_INVALID = \
     0, 1, 2, 3, 255
@@ -74,8 +74,12 @@ class HidDevice:
     them the way the USB 2.0 and HID 1.11 specifications lay them out"""
 
     def __init__(self, interfaces, vendor=0x1209, product=0x0001,
-                 name="ThreadOS test device"):
+                 name="ThreadOS test device", refuse=()):
+        """refuse: (requesttype, request, index) of the requests the
+        device answers with a STALL - a mouse may refuse SET_IDLE, and
+        real ones do"""
         self.interfaces = interfaces
+        self.refuse = set(refuse)
         self.vendor, self.product, self.name = vendor, product, name
         self.device = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x0110, 0, 0, 0,
                                   8, vendor, product, 0x0100, 1, 2, 0, 1)
@@ -120,6 +124,8 @@ class HidDevice:
     def control(self, rtype, req, value, index, length, data):
         """(status, data) for a control transfer"""
         self.requests.append((rtype, req, value, index))
+        if (rtype, req, index) in self.refuse:
+            return STALL, b""
         if rtype == 0x80 and req == 6:                 # GET_DESCRIPTOR
             kind, i = value >> 8, value & 0xFF
             out = {1: self.device, 2: self.config}.get(kind)
@@ -145,8 +151,12 @@ class Redir:
     """One usbredir connection: QEMU connects to it as a chardev client.
     Start before QEMU, plug in on QEMU's connection."""
 
-    def __init__(self, device):
+    def __init__(self, device, plugged=True):
+        """plugged=False: the connection is made with QEMU's, but the
+        device goes in only when the test calls plug_in() - a device
+        pushed into a running machine"""
         self.device = device
+        self.plugged = plugged
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(("127.0.0.1", 0))
@@ -161,6 +171,7 @@ class Redir:
         self.alive = True
         self.ids64 = False           # once both hellos have said so
         self.configured = threading.Event()
+        self.connected = threading.Event()   # QEMU's hello came
         self.alts = {}               # interface -> the alternate in force
         self.iso_on = {}             # IN endpoint -> streaming
         self.bulk_wait = {}          # IN endpoint -> reads waiting
@@ -217,7 +228,9 @@ class Redir:
                     # Both sides have offered 64-bit ids: every header
                     # after the two hellos carries one
                     self.ids64 = bool(theirs & (1 << CAP_64BITS_IDS))
-                    self.plug_in()
+                    self.connected.set()
+                    if self.plugged:
+                        self.plug_in()
                 else:
                     self.packet(kind, pid, body)
         except (EOFError, OSError):
@@ -250,11 +263,23 @@ class Redir:
 
     def plug_in(self):
         d = self.device
+        self.plugged = True
         self.describe()
         self.send(DEVICE_CONNECT, struct.pack("<BBBBHHH",
                                               getattr(d, "speed", SPEED_FULL),
                                               0, 0, 0, d.vendor, d.product,
                                               0x0100))
+
+    def pull_out(self):
+        """The device leaves the socket. Whatever it held for the host
+        goes with it, and the endpoints the host was reading are
+        forgotten: plugged in again, it is a new device to QEMU"""
+        with self.report_lock:
+            self.receiving.clear()
+            self.held.clear()
+        self.plugged = False
+        self.configured.clear()
+        self.send(DEVICE_DISCONNECT)
 
     def packet(self, kind, pid, body):
         if kind == CONTROL_PACKET:
@@ -417,6 +442,18 @@ class Redir:
                 return
             self.send_report(ep, data)
 
+    def fail(self, ep, status):
+        """An interrupt transfer that goes wrong the way a real one can:
+        STALL (the endpoint halted) or BABBLE (more came than fits). The
+        host's controller halts the endpoint either way, and only a
+        driver that starts it again hears the device after that."""
+        ep |= 0x80
+        with self.lock:
+            pid = self.next_id
+            self.next_id += 1
+        self.send(INTERRUPT_PACKET, struct.pack("<BBH", ep, status, 0),
+                  b"", pid)
+
     def send_report(self, ep, data):
         with self.lock:
             pid = self.next_id
@@ -480,3 +517,15 @@ BOOT_KEYBOARD = (       # HID 1.11, appendix B.1
     report_count(6) + report_size(8) + logical_min(0) + logical_max(101) +
     usage_page(0x07) + usage_min(0) + usage_max(101) + input_(0x00) +
     end_collection())
+
+
+BOOT_MOUSE = (          # HID 1.11, appendix B.2, with a wheel
+    usage_page(0x01) + usage(0x02) + collection(1) + usage(0x01) +
+    collection(0) +
+    usage_page(0x09) + usage_min(1) + usage_max(3) + logical_min(0) +
+    logical_max(1) + report_count(3) + report_size(1) + input_(0x02) +
+    report_count(1) + report_size(5) + input_(0x01) +
+    usage_page(0x01) + usage(0x30) + usage(0x31) + usage(0x38) +
+    logical_min(-127) + logical_max(127) + report_size(8) +
+    report_count(3) + input_(0x06) +
+    end_collection() + end_collection())

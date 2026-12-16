@@ -123,6 +123,9 @@
 #define SYS64_KIOSK    140
 /* -> how far the install step under way is, in thousandths, or -1 */
 #define SYS64_INSTALL_PROGRESS 141
+/* a1 = buffer, a2 = its length -> the newest bytes of the kernel's
+   kept log (64 KiB at most), oldest first; the count, or -1 */
+#define SYS64_KLOG     142
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */
@@ -1183,6 +1186,11 @@ struct machstat {
 static inline int sys_machstat(struct machstat *out)
 {
     return (int)syscall64(SYS64_MACHSTAT, (int64_t)(uintptr_t)out, 0);
+}
+
+static inline int64_t sys_klog(char *buf, uint64_t len)
+{
+    return syscall64(SYS64_KLOG, (int64_t)(uintptr_t)buf, (int64_t)len);
 }
 
 static inline int sys_sync(void)

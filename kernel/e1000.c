@@ -140,6 +140,9 @@ int e1000_present(void)          { return present; }
 const uint8_t *e1000_mac(void)   { return mac; }
 uint32_t e1000_rx_packets(void)  { return rx_packets; }
 uint32_t e1000_tx_packets(void)  { return tx_packets; }
+/* The link-up bit of the status register: the cable, and a speed
+   agreed with the other end */
+int e1000_link(void)             { return present ? (rd(REG_STATUS) & 2) != 0 : -1; }
 
 /* A word from the EEPROM. Returns -1 when the card does not answer -
    some virtual machines do not emulate that memory at all. */

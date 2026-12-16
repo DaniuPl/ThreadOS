@@ -22,5 +22,6 @@ const uint8_t *e1000_mac(void);
 int e1000_send(const void *frame, uint16_t len);
 uint32_t e1000_rx_packets(void);
 uint32_t e1000_tx_packets(void);
+int e1000_link(void);            /* the cable has a link: 1 or 0 */
 
 #endif

@@ -21,4 +21,7 @@ int rtl8139_send(const void *frame, uint16_t len);
 uint32_t rtl8139_rx_packets(void);
 uint32_t rtl8139_tx_packets(void);
 
+/* Whether the cable has a link: 1 or 0 */
+int rtl8139_link(void);
+
 #endif

@@ -122,7 +122,11 @@ uint32_t netdev_tx_packets(void)
 
 int netdev_link(void)
 {
-    if (nic == NIC_WIFI)
-        return iwlwifi_link();
-    return nic == NIC_RTL8168 ? rtl8168_link() : -1;
+    switch (nic) {
+    case NIC_WIFI:    return iwlwifi_link();
+    case NIC_RTL8168: return rtl8168_link();
+    case NIC_RTL8139: return rtl8139_link();
+    case NIC_E1000:   return e1000_link();
+    default:          return -1;
+    }
 }

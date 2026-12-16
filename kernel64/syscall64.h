@@ -273,6 +273,10 @@ struct machstat64 {
 /* -> how far the install step under way is, in thousandths, or -1 when
    it says nothing of it (kernel/install.c, install_progress) */
 #define SYS64_INSTALL_PROGRESS 141
+/* The kernel's own messages, as dmesg prints them: a1 = buffer, a2 =
+   its length -> the newest a2 bytes of the kept log (64 KiB at most),
+   oldest first, as they were at the call; the count, or -1 */
+#define SYS64_KLOG 142
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

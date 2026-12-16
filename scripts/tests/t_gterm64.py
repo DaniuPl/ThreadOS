@@ -146,6 +146,16 @@ def main():
             check("ifconfig runs from the desktop terminal",
                   "Network configuration" in body
                   and "[code -1]" not in body)
+            # The kernel's own messages, where a laptop with no serial
+            # port can read them: only the lines with the word asked for
+            q.type_line("dmesg network")
+            rows = wait_for(q, "[ OK ] Network: RTL8139", geom)
+            said = [r for r in rows if "[ OK ]" in r]
+            check("dmesg prints the kernel's line about the network card "
+                  "(%s)" % said,
+                  any("[ OK ] Network: RTL8139" in r for r in rows))
+            check("and only the lines with the word asked for",
+                  said and all("network" in r.lower() for r in said))
 
             # --- fork + exec + a redirect built by hand ---------------
             q.type_line("uls64")

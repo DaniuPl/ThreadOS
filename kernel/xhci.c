@@ -114,7 +114,9 @@
 #define TRB_CONFIG_EP   12
 #define TRB_EVAL_CTX    13
 #define TRB_ISOCH       5           /* one TD of an isochronous endpoint */
+#define TRB_RESET_EP    14
 #define TRB_STOP_EP     15
+#define TRB_SET_DEQ     16          /* where the controller reads a ring next */
 #define TRB_EV_TRANSFER 32         /* event: a transfer is finished */
 #define TRB_EV_COMMAND 33         /* event: a command has been executed */
 
@@ -124,6 +126,9 @@
 #define TRB_TC          (1u << 1)   /* the jump flips the cycle bit */
 
 #define CODE_OK      1
+#define CODE_BABBLE     3           /* the device said more than it may */
+#define CODE_XACT       4           /* no proper answer, three times */
+#define CODE_STALL      6           /* the device refused */
 #define CODE_NO_SLOTS   9           /* every device slot is taken */
 #define CODE_SHORT      13          /* less arrived than we asked for - that is not an error */
 #define CODE_BANDWIDTH  8           /* no room on the bus for that endpoint */
@@ -206,6 +211,13 @@ static struct ring ep_pier[SLOTS][RINGS];
 static uint32_t evt_index, evt_cycle;
 static int int_dci[SLOTS][INT_EPS];   /* each interrupt endpoint's number */
 static int armed[SLOTS][INT_EPS];     /* is a read pending on it */
+/* What each interrupt endpoint has done, for the log: reports that
+   came, failures in a row (and when the next try may be), and failures
+   in all - so a device that never says anything can be told from one
+   whose every report fails */
+static uint32_t int_got[SLOTS][INT_EPS];
+static uint32_t int_fails[SLOTS][INT_EPS], int_fails_row[SLOTS][INT_EPS];
+static uint32_t int_retry_at[SLOTS][INT_EPS];
 static int slot_speed[SLOTS];  /* what speed the device answered at */
 
 /* Buffer for control transfer data: the controller reaches for it itself */
@@ -613,6 +625,77 @@ static int command(uint64_t param, uint32_t control, struct trb *reply)
     cmd_turn = 0;
     return code;
 }
+
+/* --- an endpoint that stopped -----------------------------------------
+ *
+ * A STALL, a babble, a transfer that got no proper answer three times:
+ * each of these HALTS the endpoint, and a halted endpoint does nothing
+ * more - every TRB put on its ring after that waits there for good,
+ * and a doorbell rung for it is ignored. QEMU's devices never do any
+ * of this, so the driver never had to undo it. A real mouse may refuse
+ * SET_IDLE (the HID specification lets it), and from then on every
+ * request to it timed out; a keyboard whose report came back garbled
+ * once went silent until the machine was restarted.
+ *
+ * Undoing it is two commands. Reset Endpoint takes the halt off, and
+ * Set TR Dequeue Pointer moves the controller past whatever was left
+ * on the ring - the rest of the refused transfer - to where the next
+ * TRB will go. A transfer that simply never finished is not halted:
+ * the device is still answering NAK, and its TRB would stay ahead of
+ * everything put on the ring after it. That one is stopped instead.
+ * Stop Endpoint is tried first, and Reset Endpoint when the controller
+ * says the endpoint is not running (it is halted). Completions that
+ * came in for the dropped TRBs are dropped as well, so the next
+ * transfer is not answered by one of them.
+ */
+static void forget_comps(int slot, int dci)
+{
+    irqflags_t flags = spin_lock_irq(&ring_lock);
+    int t = done[slot - 1].tail, h = done[slot - 1].head, w = t;
+    for (int i = t; i != h; i = (i + 1) % COMPS)
+        if (done[slot - 1].q[i].dci != dci) {
+            done[slot - 1].q[w] = done[slot - 1].q[i];
+            w = (w + 1) % COMPS;
+        }
+    done[slot - 1].head = w;
+    spin_unlock_irq(&ring_lock, flags);
+}
+
+static void recover(int slot, int dci, struct ring *p)
+{
+    uint32_t who = ((uint32_t)slot << 24) | ((uint32_t)dci << 16);
+
+    if (command(0, ((uint32_t)TRB_STOP_EP << 10) | who,
+                (struct trb *)0) != CODE_OK)
+        command(0, ((uint32_t)TRB_RESET_EP << 10) | who, (struct trb *)0);
+
+    irqflags_t flags = spin_lock_irq(&ring_lock);
+    uint64_t next = fiz(&p->trb[p->index]) | p->cycle;
+    spin_unlock_irq(&ring_lock, flags);
+    command(next, ((uint32_t)TRB_SET_DEQ << 10) | who, (struct trb *)0);
+
+    sort_events();
+    forget_comps(slot, dci);
+}
+
+/* What a completion code means, for the log: a code is what someone
+   reading dmesg off a laptop's screen has to go on */
+static const char *code_name(int code)
+{
+    switch (code) {
+    case -1:          return "no answer";
+    case CODE_BABBLE: return "babble: the device sent more than it may";
+    case CODE_XACT:   return "transaction error: no proper answer";
+    case CODE_STALL:  return "STALL: the device refused";
+    case 5:           return "TRB error";
+    case 22:          return "split transaction error";
+    case 26:          return "stopped";
+    default:          return "error";
+    }
+}
+
+/* The device's half of a STALL: CLEAR_FEATURE(ENDPOINT_HALT) */
+static void clear_halt(int slot, int ep_addr);
 
 /* --- device and endpoint contexts ------------------------------------ */
 
@@ -1086,6 +1169,20 @@ int xhci_address(int port, uint32_t route, int speed, int tt_slot,
 
 /* --- transfers ---------------------------------------------------------- */
 
+/* A request that failed: said in the log, which request and how, and
+   endpoint zero made usable again for the next one. A refused request
+   is ordinary - a device need not know every one - but one that halts
+   endpoint zero for good is how a device stops being configurable. */
+static int control_failed(int slot, const uint8_t *setup, int code)
+{
+    printk("[usb] xHCI slot %d: request %x %x (value %x, index %x): %s "
+           "(code %d)\n", slot, setup[0], setup[1],
+           (uint32_t)(setup[2] | (setup[3] << 8)),
+           (uint32_t)(setup[4] | (setup[5] << 8)), code_name(code), code);
+    recover(slot, 1, &ep_pier[slot - 1][0]);
+    return -1;
+}
+
 int xhci_control(int slot, const void *setup, void *data, int len, int in)
 {
     if (!base || slot < 1 || slot > SLOTS)
@@ -1120,9 +1217,9 @@ int xhci_control(int slot, const void *setup, void *data, int len, int in)
     struct comp c;
     if (len) {
         if (!wait_slot(slot, &c, 1000))
-            return -1;
+            c.code = -1;
         if (c.code != CODE_OK && c.code != CODE_SHORT)
-            return -1;
+            return control_failed(slot, s, c.code);
         /* The controller reports HOW MUCH IS LEFT, not how much went through */
         passed = len - c.left;
         if (in)
@@ -1131,10 +1228,16 @@ int xhci_control(int slot, const void *setup, void *data, int len, int in)
 
     /* The status stage - this slot's transfer like any other */
     if (!wait_slot(slot, &c, 1000))
-        return -1;
+        c.code = -1;
     if (c.code != CODE_OK && c.code != CODE_SHORT)
-        return -1;
+        return control_failed(slot, s, c.code);
     return passed;
+}
+
+static void clear_halt(int slot, int ep_addr)
+{
+    uint8_t setup[8] = { 0x02, 0x01, 0x00, 0x00, (uint8_t)ep_addr, 0, 0, 0 };
+    xhci_control(slot, setup, (void *)0, 0, 0);
 }
 
 int xhci_int_endpoint(int slot, int ep, int maxpacket, int interval)
@@ -1170,6 +1273,11 @@ int xhci_int_endpoint(int slot, int ep, int maxpacket, int interval)
         last = (uint32_t)number;
     device[0] = (src[0] & 0x07FFFFFFu) | (last << 27);
     device[1] = src[1];
+    /* and the hub whose translator it is reached through, when it is
+       slower than that hub: the whole slot context is given, as the
+       specification has it and as Linux gives it - not only the half
+       QEMU's controller happens to read */
+    device[2] = src[2];
 
     /* The interval in a descriptor and the interval in an endpoint
        context are not the same number, and passing one for the other
@@ -1207,11 +1315,20 @@ int xhci_int_endpoint(int slot, int ep, int maxpacket, int interval)
     punkt[3] = (uint32_t)(p >> 32);
     punkt[4] = (uint32_t)maxpacket | ((uint32_t)maxpacket << 16);
 
-    if (command(fiz(we),
-                  ((uint32_t)TRB_CONFIG_EP << 10) | ((uint32_t)slot << 24),
-                  (struct trb *)0) != CODE_OK)
+    int code = command(fiz(we),
+                       ((uint32_t)TRB_CONFIG_EP << 10) | ((uint32_t)slot << 24),
+                       (struct trb *)0);
+    printk("[usb] xHCI slot %d: interrupt endpoint %d IN, %d bytes, "
+           "interval %d (2^%d x 125 us): %s\n", slot, ep, maxpacket,
+           interval, period, code == CODE_OK ? "configured" : "refused");
+    if (code != CODE_OK) {
+        printk("[usb] xHCI slot %d: Configure Endpoint answered code %d\n",
+               slot, code);
         return -1;
+    }
     int_dci[slot - 1][k] = number;
+    int_got[slot - 1][k] = int_fails[slot - 1][k] = 0;
+    int_fails_row[slot - 1][k] = int_retry_at[slot - 1][k] = 0;
     return 0;
 }
 
@@ -1235,6 +1352,11 @@ int xhci_int_in(int slot, int ep, void *data, int len)
         return -1;                       /* never set up */
 
     if (!armed[slot - 1][k]) {
+        /* An endpoint that keeps failing is tried once a second, not
+           every round: each failure costs commands and a line of log */
+        if (int_fails_row[slot - 1][k] > 5 &&
+            (int32_t)(pit_ticks() - int_retry_at[slot - 1][k]) < 0)
+            return 0;
         insert(&ep_pier[slot - 1][int_ring(k)], fiz(ibuf[slot - 1][k]),
                (uint32_t)len, ((uint32_t)TRB_NORMAL << 10) | TRB_IOC | TRB_ISP);
         doorbells[slot] = (uint32_t)number;
@@ -1248,8 +1370,26 @@ int xhci_int_in(int slot, int ep, void *data, int len)
         return 0;                        /* the device is silent - we keep waiting */
     armed[slot - 1][k] = 0;
 
-    if (c.code != CODE_OK && c.code != CODE_SHORT)
+    if (c.code != CODE_OK && c.code != CODE_SHORT) {
+        uint32_t n = ++int_fails[slot - 1][k];
+        int_fails_row[slot - 1][k]++;
+        int_retry_at[slot - 1][k] = pit_ticks() + 100;
+        if (n <= 3 || n % 100 == 0)
+            printk("[usb] xHCI slot %d, endpoint %d IN: %s (code %d, "
+                   "failure %u) - starting it again\n", slot, ep,
+                   code_name(c.code), c.code, n);
+        recover(slot, number, &ep_pier[slot - 1][int_ring(k)]);
+        if (c.code == CODE_STALL)
+            clear_halt(slot, ep | 0x80);
         return -1;
+    }
+    int_fails_row[slot - 1][k] = 0;
+    /* The first report says the whole road works: the endpoint, its
+       interval, the device's protocol. Its absence in the log, with
+       the endpoint "configured" above it, says where the road ends. */
+    if (int_got[slot - 1][k]++ == 0)
+        printk("[usb] xHCI slot %d, endpoint %d IN: first report, %d "
+               "bytes\n", slot, ep, len - c.left);
     int passed = len - c.left;
     if (passed > 0)
         memcpy(data, ibuf[slot - 1][k], (uint32_t)passed);
@@ -1313,6 +1453,7 @@ int xhci_bulk_endpoint(int slot, int in_ep, int out_ep, int maxpacket)
     uint32_t *device = info(we, 1);
     device[0] = (src[0] & 0x07FFFFFFu) | (top << 27);
     device[1] = src[1];
+    device[2] = src[2];
 
     static const int kinds[2] = { 6, 2 };      /* bulk in, bulk out */
     int dcis[2] = { in_dci, out_dci };
@@ -1368,9 +1509,17 @@ static int bulk_transfer(int slot, int ep, void *data, int len, int in)
         doorbells[slot] = (uint32_t)dci_dir(ep, in);
 
         if (!wait_slot(slot, &c, 5000))
+            c.code = -1;
+        if (c.code != CODE_OK && c.code != CODE_SHORT) {
+            /* A halted bulk endpoint is a disk that answers nothing
+               more, ever; given back, the next command can work */
+            printk("[usb] xHCI slot %d, bulk endpoint %d %s: %s (code %d)\n",
+                   slot, ep, in ? "IN" : "OUT", code_name(c.code), c.code);
+            recover(slot, dci_dir(ep, in), p);
+            if (c.code == CODE_STALL)
+                clear_halt(slot, ep | (in ? 0x80 : 0));
             return -1;
-        if (c.code != CODE_OK && c.code != CODE_SHORT)
-            return -1;
+        }
 
         int passed = (int)n - c.left;
         if (passed < 0)
@@ -1406,8 +1555,14 @@ int xhci_bulk_in_poll(int slot, int ep, void *data, int len)
     if (!take_comp(slot, number, &c))
         return 0;
     poll_armed[slot - 1] = 0;
-    if (c.code != CODE_OK && c.code != CODE_SHORT)
+    if (c.code != CODE_OK && c.code != CODE_SHORT) {
+        printk("[usb] xHCI slot %d, bulk endpoint %d IN: %s (code %d)\n",
+               slot, ep, code_name(c.code), c.code);
+        recover(slot, number, &ep_pier[slot - 1][2]);
+        if (c.code == CODE_STALL)
+            clear_halt(slot, ep | 0x80);
         return -1;
+    }
     int passed = poll_len[slot - 1] - c.left;
     if (passed > len)
         passed = len;
@@ -1712,6 +1867,7 @@ int xhci_iso_open(int slot, int ep, int raw_mps, int binterval)
     uint32_t *device = info(we, 1);
     device[0] = (src[0] & 0x07FFFFFFu) | (last << 27);
     device[1] = src[1];
+    device[2] = src[2];
 
     /* Isochronous IN (type 5): no retries (CErr 0); below SuperSpeed
        the extra transactions go in Max Burst and Mult stays 0; the
@@ -1818,6 +1974,7 @@ int xhci_iso_close(int slot)
         uint32_t *device = info(we, 1);
         device[0] = src[0];
         device[1] = src[1];
+        device[2] = src[2];
         command(fiz(we), ((uint32_t)TRB_CONFIG_EP << 10) |
                          ((uint32_t)slot << 24), (struct trb *)0);
     }
