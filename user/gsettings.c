@@ -2063,7 +2063,6 @@ static void draw_device(const struct device_info *d)
 
 static void draw_devices(void)
 {
-    load_devices();
     if (dev_open >= ndevs)
         dev_open = -1;
     if (dev_open >= 0) {
@@ -2688,6 +2687,13 @@ static void draw(void)
     pane_y0 = wv ? WV_PANE_Y0 : PANE_Y0;
     pane_dy = pane_y0 - PANE_Y0;
     info_h = wv ? WV_INFO_H : INFO_H;
+
+    /* Asked of the kernel before the window is cleared: the compositor
+       shows the window as it is at any moment, and what is slow between
+       the clearing and the drawing is seen as a blank - the Devices
+       page blinked once a second */
+    if (section == SEC_DEVICES)
+        load_devices();
 
     /* One background for both halves, a line between them: the window
        stays the theme's window colour, which is how other programs and

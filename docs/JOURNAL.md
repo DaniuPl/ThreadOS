@@ -15164,3 +15164,20 @@ works and is checked by `make test`.
       and finds the DHCP server joined to the hub later. 'dmesg
       CABLE' prints only the cable's lines. The old kernel fails
       t_usbhid's and t_dhcplink's checks.
+- [x] **The Devices page no longer blinks** (kernel/devices.c,
+      user/gsettings.c; t_devices)
+      On the laptop the Devices page blinked. Settings draws a page
+      again every second, clearing the window first, and the
+      compositor shows a window as it is at that moment; the Devices
+      page asked the kernel for its list after the clearing. The
+      kernel answered each USB device by walking all 256 PCI buses'
+      32 slots twice (once to find the index was past the PCI
+      devices, once to count them) - thousands of port reads per
+      device, slow on real hardware - so for part of each second the
+      page was blank. The PCI devices are now counted once (they do
+      not change while the machine runs) and a USB device's index
+      no longer walks the bus; Settings reads the list before it
+      clears the window. t_devices boots a machine with six USB
+      devices, opens the page and reads the screen for fifteen
+      seconds: the first rows of the list are there on every look
+      (0 of some 5000); with the old code 39 looks found them blank.

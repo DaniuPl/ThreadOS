@@ -23,6 +23,11 @@ drives) and a USB keyboard. Checked:
   a driver added without a line there would show its spare devices as
   having none
 
+  on a machine with six USB devices, the Devices page - drawn again
+  every second - never shows its list blank: it blinked on a laptop,
+  because the kernel walked all 256 PCI buses for each USB device it
+  was asked about, and Settings asked after clearing the window
+
 Run on its own or through scripts/run_tests.py.
 """
 
@@ -228,7 +233,62 @@ def main():
         q.close()
         if os.path.exists(slog):
             os.unlink(slog)
+    blinking()
     return summary()
+
+
+def blinking():
+    """The page looked at as often as the screen can be read, for
+    fifteen seconds: the first rows of the list on every look"""
+    slog = tempfile.mktemp(suffix=".log")
+    disk = tempfile.mktemp(suffix=".img")
+    with open(disk, "wb") as f:
+        f.truncate(16 * 1024 * 1024)
+    more = []
+    for i in range(4):
+        more += ["-device", ("usb-kbd" if i % 2 else "usb-tablet")
+                 + ",bus=xhci.0"]
+    q = Qemu(KERNEL, INITRD, disk, serial=slog, usbkbd="xhci",
+             usbmouse="xhci", devices=more)
+    try:
+        check("a machine with six USB devices came up", q.wait_desktop())
+        W, H = q.size()
+        q.mouse_home()
+        q.launch_dock("gsettings")
+        at = None
+        end = time.time() + 15
+        while time.time() < end and at is None:
+            time.sleep(0.3)
+            at = find_settings(q, W, H)
+        if at is None:
+            check("Settings opens", False)
+            return
+        cx, cy = at
+        q.click(cx + GSET_SIDE_W // 2,
+                cy + GSET_SIDE_Y0 + SEC_DEV * GSET_SIDE_H + GSET_SIDE_H // 2)
+        q.mouse_goto(W - 20, H // 2)
+        end = time.time() + 10
+        while time.time() < end and q.gset_heading(cx, cy) != "Devices":
+            time.sleep(0.5)
+        x0, y0 = cx + GSET_PANE_X, cy + LIST_Y
+        looks = blank = 0
+        end = time.time() + 15
+        while time.time() < end:
+            _, _, px = q.screen_raw()
+            bg = px(x0 + 2, y0 + 1)
+            looks += 1
+            if not any(sum(abs(a - b) for a, b in zip(px(x, y), bg)) > 90
+                       for y in range(y0, y0 + 3 * ROW_H, 2)
+                       for x in range(x0, x0 + 200, 2)):
+                blank += 1
+        check("the Devices list never shows blank while it is drawn again "
+              "(%d of %d looks)" % (blank, looks),
+              looks >= 100 and blank == 0)
+    finally:
+        q.close()
+        for f in (slog, disk):
+            if os.path.exists(f):
+                os.unlink(f)
 
 
 sys.exit(main())

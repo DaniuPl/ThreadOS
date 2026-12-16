@@ -292,13 +292,23 @@ static void make_name(char *out, int n, uint16_t vendor, const char *kind)
 
 /* --- the list ---------------------------------------------------------- */
 
+/* Counted once: every count walks all 256 buses' 32 slots, which is
+   thousands of port reads - and Settings asked for it once for each
+   USB device, every second, which on a laptop with a few in its
+   sockets left the Devices page blank for part of each second. The
+   machine's PCI devices do not change while it runs (there is no
+   PCI hot-plug here). */
 static int pci_count(void)
 {
+    static int counted = -1;
+    if (counted >= 0)
+        return counted;
     int n = 0;
     struct pci_dev d;
     uint32_t cls;
     while (n < 256 && pci_enumerate(n, &d, &cls) > 0)
         n++;
+    counted = n;
     return n;
 }
 
@@ -387,12 +397,16 @@ int devices_get(int index, struct device_info *o)
         return 0;
     struct pci_dev d;
     uint32_t cls;
-    if (pci_enumerate(index, &d, &cls) > 0) {
+    int npci = pci_count();
+    if (index < npci) {
+        if (pci_enumerate(index, &d, &cls) <= 0)
+            return 0;
         fill_pci(&d, cls, o);
         return 1;
     }
-    /* Past the PCI devices: the sockets with something in them */
-    int k = index - pci_count();
+    /* Past the PCI devices: the sockets with something in them (no
+       walk of the bus to find there is nothing more on it) */
+    int k = index - npci;
     for (int s = 0; s < usbhc_ports(); s++) {
         struct usb_seen u;
         if (!usbhc_seen(s, &u))
