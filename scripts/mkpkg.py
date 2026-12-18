@@ -67,6 +67,20 @@ def _info(name, kind, mode, size=0, link="", mtime=0):
     return ti
 
 
+def link_ok(inside, to):
+    """user/upkg.h's pk_target_ok: some ways up from the link's own
+    directory, no further than usr/, then names - at least one"""
+    parts = to.split("/")
+    ups = 0
+    while ups < len(parts) - 1 and parts[ups] == "..":
+        ups += 1
+    rest = parts[ups:]
+    return (ups <= inside.count("/") - 1 and
+            all(p not in ("", ".", "..") and "\\" not in p and
+                not any(ord(c) < 0x20 or ord(c) == 0x7F for c in p)
+                for p in rest))
+
+
 def archive(tree):
     """The .tpkg of a tree: (bytes, bytes its files take)
 
@@ -91,10 +105,11 @@ def archive(tree):
                 st = os.lstat(path)
                 if stat.S_ISLNK(st.st_mode):
                     to = os.readlink(path)
-                    if "/" in to or to in (".", ".."):
+                    if not link_ok(inside, to):
                         raise SystemExit("mkpkg: %s points at %s - a link "
-                                         "may name only its own directory's "
-                                         "files" % (inside, to))
+                                         "may point only inside usr/, by "
+                                         "a path from its own directory"
+                                         % (inside, to))
                     t.addfile(_info(inside, tarfile.SYMTYPE, 0o777, link=to))
                 elif stat.S_ISREG(st.st_mode):
                     mode = 0o755 if st.st_mode & 0o111 else 0o644

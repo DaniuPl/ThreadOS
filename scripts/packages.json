@@ -11,6 +11,18 @@
       "source": "https://www.python.org/",
       "depends": [],
       "tree": "../build/packages/python"
+    },
+    {
+      "id": "java",
+      "version": 1,
+      "label": "25.0.5.1",
+      "arch": "x86_64",
+      "summary": "Java: OpenJDK 25",
+      "about": "OpenJDK 25.0.5.1 built for ThreadOS: java in /usr/bin and the JDK in /usr/lib/jvm/java-25 - HotSpot with both compilers, the class library and javac, so java Main.java compiles and runs a program in one step.",
+      "licence": "GPL-2.0 WITH Classpath-exception-2.0",
+      "source": "https://openjdk.org/",
+      "depends": [],
+      "tree": "../build/packages/java"
     }
   ]
 }

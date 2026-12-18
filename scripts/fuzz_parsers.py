@@ -3212,6 +3212,16 @@ def pk_path_ok(p):
         all(pk_part_ok(c) for c in p.split("/"))
 
 
+def pk_target_ok(path, t):
+    """user/upkg.h's: ways up, no further than usr/, then names"""
+    parts = t.split("/")
+    ups = 0
+    while ups < len(parts) - 1 and parts[ups] == "..":
+        ups += 1
+    return ups <= path.count("/") - 1 and \
+        all(pk_part_ok(c) for c in parts[ups:])
+
+
 def fnv(data):
     h = 0xcbf29ce484222325
     for c in data:
@@ -3237,7 +3247,9 @@ def pkgtar_case(rng):
              "usr/bin/.hidden", "usr/lib/" + "n" * 99,
              "etc/passwd", "/usr/bin/x", "usr/../etc/shadow", "usr/a/./b",
              "usr//b", "usr/a\\b", "usr/a\x1bb", "usrx/a"]
-    links = ["python3.15", "\u017c", "../x", "a/b", ".", "..", "/etc"]
+    links = ["python3.15", "\u017c", "../x", "a/b", "../../lib/x", ".", "..",
+             "/etc", "../", "a/../b", "a//b", "../../../../../../../../x",
+             "./x"]
     kinds = [tarfile.REGTYPE] * 5 + [tarfile.DIRTYPE] * 2 + \
         [tarfile.SYMTYPE] * 2 + [tarfile.LNKTYPE, tarfile.FIFOTYPE,
                                  tarfile.CHRTYPE, tarfile.CONTTYPE]
@@ -3246,7 +3258,7 @@ def pkgtar_case(rng):
     # half of them as a package should be, so that the reading of whole
     # archives is held against tarfile as often as the refusals are
     if rng.random() < 0.5:
-        names, links, kinds = names[:10], links[:2], kinds[:9]
+        names, links, kinds = names[:10], links[:3], kinds[:9]
         fmt = tarfile.USTAR_FORMAT
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=fmt) as t:
@@ -3304,7 +3316,7 @@ def pkgtar_case(rng):
             path = path[2:]
         if not pk_path_ok(path):
             break
-        if m.issym() and not pk_part_ok(m.linkname):
+        if m.issym() and not pk_target_ok(path, m.linkname):
             break
         if cut < ends[i]:
             break

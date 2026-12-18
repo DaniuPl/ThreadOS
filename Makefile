@@ -2525,8 +2525,9 @@ $(JDK_TOOLS) &: apps/java/jdk-cc.in $(TOS_CC) $(TOS_CXX)
 # changed; OpenJDK's make then knows which of its files to build again.
 # Run with JAVA_TOOL_OPTIONS and _JAVA_OPTIONS unset: the boot JDK
 # prints a line about either on every start, and configure reads what
-# it prints.
-$(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS)
+# it prints. Fontconfig's headers are only read (the font manager is
+# built against them), so they need to be there, not to be older.
+$(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS) | $(FONTCONFIG_A)
 	rm -rf $(JDK_OUT) && mkdir -p $(JDK_OUT)
 	cd $(JDK_OUT) && env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS \
 	    bash $(abspath $(JDK_SRC))/configure $(JDK_CONFIGURE) \

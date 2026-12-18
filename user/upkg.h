@@ -34,8 +34,12 @@
  * every one of them under usr/: a package puts programs and their
  * files in /usr and nowhere else, so whatever it says, it cannot
  * replace /update.key, an account's settings or the kernel. A link
- * points at a name in its own directory (python3 -> python3.15) and
- * nowhere else.
+ * points at a name in its own directory (python3 -> python3.15), or
+ * up and down again inside /usr (/usr/bin/java ->
+ * ../lib/jvm/java-25/bin/java), and nowhere else: never further up than
+ * /usr, never by a path from the root. Its ways up are taken from the
+ * directory it is in, so that has to be the directory its path names
+ * and not one a link leads to - pkg.c makes sure of that on the disk.
  *
  * Both come from the network - the archive is checked against the
  * catalogue's hash before it is read, the catalogue is read in full
@@ -387,10 +391,38 @@ static inline int pk_path_ok(const char *p)
     return 1;
 }
 
-/* Where a link may point: a name in its own directory */
-static inline int pk_target_ok(const char *t)
+/* Whether a link's target goes up ("../" in front): pkg.c then checks
+   that no directory on the way to the link is a link itself */
+static inline int pk_target_up(const char *t)
 {
-    return pk_part_ok(t, pk_len(t));
+    return t[0] == '.' && t[1] == '.' && t[2] == '/';
+}
+
+/* Where the link at path may point: some ways up - no further than
+   usr - and then sound names, at least one. "usr/bin/java" is in
+   usr/bin, one below usr: one way up at most */
+static inline int pk_target_ok(const char *path, const char *t)
+{
+    int depth = 0;
+    for (const char *p = path; *p; p++)
+        if (*p == '/')
+            depth++;
+    int n = pk_len(t), at = 0, ups = 0;
+    while (pk_target_up(t + at)) {
+        at += 3;
+        ups++;
+    }
+    if (ups > depth - 1 || at == n)
+        return 0;
+    while (at <= n) {
+        int w = at;
+        while (w < n && t[w] != '/')
+            w++;
+        if (!pk_part_ok(t + at, w - at))
+            return 0;
+        at = w + 1;
+    }
+    return 1;
 }
 
 /* A string field of a header, which ends at a zero or at its end */
@@ -485,7 +517,7 @@ static inline int pk_tar_next(const uint8_t *t, uint64_t len, uint64_t *at,
         for (int i = 0; i < ln; i++)
             e->link[i] = (char)h[157 + i];
         e->link[ln] = 0;
-        if (!pk_target_ok(e->link))
+        if (!pk_target_ok(e->path, e->link))
             return -1;
     }
     uint64_t blocks = (body + 511) / 512 * 512;

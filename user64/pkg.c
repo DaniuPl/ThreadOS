@@ -20,7 +20,8 @@
  * upgrade need one (sudo). Before anything is written the package is
  * checked whole: its hash against the signed catalogue, every entry of
  * its archive (user/upkg.h: only under usr/, no way up, links only
- * beside themselves), and every file it would put down against the
+ * inside /usr - and one that goes up only from a directory that is no
+ * link), and every file it would put down against the
  * disk - a file another package owns, or one no package put there, is
  * not replaced. Each file is written beside its place and then renamed
  * over it, so a program running from the old one is not cut short.
@@ -487,10 +488,41 @@ static int in_list(const struct record *r, char kind, const char *path)
 
 /* Every entry checked against the disk before anything is written:
    0, or -1 with the reason said */
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* A link that goes up counts its ways up from the directory its path
+   names (user/upkg.h). Were one of the directories on that path a link
+   - on the disk, or one this archive puts down before it - the link
+   would be made where that one leads, and its ways up would end
+   somewhere else: with /usr/p/q -> ../z, /usr/p/q/w -> ../../k is
+   /usr/z/w, and two up from /usr/z is out of /usr. Such a link is not
+   made. links is this archive's links' paths, in order */
+static const char *through_link(const char *path, char **links, int nlinks)
+{
+    static char pre[PK_PATH_MAX + 2];
+    for (int i = 0; path[i]; i++) {
+        if (path[i] != '/')
+            continue;
+        pre[0] = '/';
+        memcpy(pre + 1, path, (size_t)i);
+        pre[i + 1] = 0;
+        struct stat st;
+        char *key = pre + 1;
+        if ((lstat(pre, &st) == 0 && S_ISLNK(st.st_mode)) ||
+            bsearch(&key, links, (size_t)nlinks, sizeof(*links), by_name))
+            return pre;
+    }
+    return 0;
+}
+
 static int check_entries(const struct pk_package *p, const uint8_t *tar,
                          uint64_t len, const struct record *old,
                          const struct record *others, int nothers,
-                         int *files, uint64_t *bytes)
+                         int *files, uint64_t *bytes, char **links,
+                         int nlinks)
 {
     uint64_t at = 0;
     struct pk_entry e;
@@ -528,6 +560,13 @@ static int check_entries(const struct pk_package *p, const uint8_t *tar,
                  "it is left as it is, and so is the package", p->id, abs);
             return -1;
         }
+        const char *via;
+        if (e.type == PK_LINK && pk_target_up(e.link) &&
+            (via = through_link(e.path, links, nlinks))) {
+            fail("%s: the link %s goes up from %s, which is a link", p->id,
+                 abs, via);
+            return -1;
+        }
         if (e.type == PK_FILE) {
             (*files)++;
             *bytes += e.size;
@@ -535,7 +574,7 @@ static int check_entries(const struct pk_package *p, const uint8_t *tar,
     }
     if (r < 0) {
         fail("%s: its archive is damaged or has an entry it may not have "
-             "(outside /usr, a way up, a link elsewhere)", p->id);
+             "(outside /usr, a way up, a link out of /usr)", p->id);
         return -1;
     }
     return 0;
@@ -546,10 +585,42 @@ static int check_archive(const struct pk_package *p, const uint8_t *tar,
                          uint64_t *bytes)
 {
     static struct record others[OTHERS_MAX];
-    int n = read_others(p->id, others);
-    int r = check_entries(p, tar, len, old, others, n, files, bytes);
-    for (int i = 0; i < n; i++)
-        record_free(&others[i]);
+    /* the archive's links first, for through_link */
+    uint64_t at = 0;
+    struct pk_entry e;
+    int nlinks = 0, cap = 0, r = 0;
+    char **links = NULL;
+    while (pk_tar_next(tar, len, &at, &e) == 1) {
+        if (e.type != PK_LINK)
+            continue;
+        if (nlinks == cap) {
+            cap = cap ? cap * 2 : 64;
+            char **more = realloc(links, (size_t)cap * sizeof(*links));
+            if (!more) {
+                r = -1;
+                break;
+            }
+            links = more;
+        }
+        if (!(links[nlinks] = strdup(e.path))) {
+            r = -1;
+            break;
+        }
+        nlinks++;
+    }
+    if (r < 0) {
+        fail("%s: no memory to check its archive", p->id);
+    } else {
+        qsort(links, (size_t)nlinks, sizeof(*links), by_name);
+        int n = read_others(p->id, others);
+        r = check_entries(p, tar, len, old, others, n, files, bytes, links,
+                          nlinks);
+        for (int i = 0; i < n; i++)
+            record_free(&others[i]);
+    }
+    for (int i = 0; i < nlinks; i++)
+        free(links[i]);
+    free(links);
     return r;
 }
 

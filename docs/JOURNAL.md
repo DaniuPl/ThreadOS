@@ -15437,3 +15437,69 @@ works and is checked by `make test`.
         - With the kernel from before this change (the library then
           falls back to lseek), 4 reads got another offset's bytes and
           the place ended at 651214 instead of 12345.
+- [x] **Java as a package, and Java projects in Code**
+      (scripts/packages.json, .github/workflows/release.yml, Makefile,
+      user/upkg.h, user64/pkg.c, scripts/mkpkg.py,
+      scripts/fuzz_parsers.py, user64/gcode.c; t_codejava, t_pkg)
+      `sudo pkg install java` puts OpenJDK 25 on the disk, as
+      `sudo pkg install python` puts Python there:
+        - The release builds it (`make java`, with Ubuntu's
+          openjdk-25-jdk-headless as the JDK that builds it: OpenJDK's
+          configure and jlink ask only for the same feature release, so
+          any 25 does) and signs it into packages.txt beside Python.
+          It is 67 MB packed and 177 MB on the disk; pkg holds both in
+          memory while it checks and unpacks, well under its 1 GiB.
+        - configure reads Fontconfig's headers, so `make java` now
+          waits for them (order-only: they are read, not compared).
+      pkg's links could only name a file in their own directory.
+      /usr/bin/java is ../lib/jvm/java-25/bin/java, and the JDK's
+      legal/ notices point at java.base's. Now a link may go up and
+      down again, as long as it stays inside /usr (user/upkg.h,
+      mkpkg.py, and the fuzzer's model of the reader, which also got
+      links that go too far up). The ways up are counted from the
+      directory the link's path names. If one of those directories were
+      a link, the new link would be made where that one leads, and its
+      ways up would end somewhere else - /usr/p/q -> ../z, then
+      /usr/p/q/w -> ../../k is /usr/z/w, and two up from there is
+      /k. So pkg refuses a link that goes up from under a link, whether
+      the link is on the disk or earlier in the same archive.
+      Code (user64/gcode.c):
+        - New Project has a Java template: src/Main.java and the Greeter
+          it calls in src/Greeter.java, run with `java src/Main.java`.
+          The source launcher compiles both in memory (JEP 330 and 458),
+          so there is no build step.
+        - Run without Java says there is no program 'java' and that it
+          comes with 'sudo pkg install java'.
+        - javac's errors already went to Problems, like gcc's.
+        - Java's stack frames now do too. A frame in a named module
+          ("java.base/java.lang.Integer.parseInt(Integer.java:662)") is
+          the JDK's, not the project's Integer.java. A class in a
+          package is looked for under its folders: text.Shout is
+          .../text/Shout.java, not another folder's Shout.java. The
+          message is the exception, without the thread it was thrown in.
+      t_codejava works through Code on the screen:
+        - The test makes the package from make java's tree and serves
+          it, signed with a key of its own.
+        - New Project -> Java, then Run without Java: the message.
+        - sudo pkg install java, then Run: "Hello, ThreadOS!", exit 0.
+        - A call to a class not written yet: javac's error is a problem
+          at src/Main.java:5.
+        - The class written in package text, with an Integer.java and
+          another Shout.java in a folder beside it. The exception's line
+          is the one OpenJDK prints on this machine for the same files.
+          Problems lists src/text/Shout.java:5 and src/Main.java:5, and
+          a click opens Shout.java at line 5.
+      t_pkg installs a package with a link that goes up and reads a file
+      through it, and refuses two that go up from under a link, one on
+      the disk and one in their own archive.
+      Results: t_codejava 15/15, t_pkg, t_gcode and t_codepy pass. The
+      fuzzer's archive model agrees with user/upkg.h over 3000 archives
+      under ASan and UBSan. Negative controls:
+        - Code without the Java frames: Problems listed 4, the JDK's
+          Integer.java frames taken for the project's file, with the
+          thread in the message (2 checks failed).
+        - pkg with the old link rule: the up-link package was refused,
+          and so were the other two, for that reason and not this one
+          (3 checks failed).
+        - pkg without the check under links: both were installed, and
+          their links were on the disk afterwards (3 checks failed).

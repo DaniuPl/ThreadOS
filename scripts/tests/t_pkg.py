@@ -17,8 +17,12 @@ user unless said:
   link beside it; pkg list and pkg files say what is installed; a
   second install says it is installed already
   a package that needs two others brings the one missing first
+  a link that goes up and down again inside /usr is put down and leads
+  where it says
   refused, each leaving the disk as it was: an archive with a way out
-  of /usr in it, a file another package owns, a file no package put
+  of /usr in it, a link that goes up from under a link - one on the
+  disk, or one its own archive puts down first - so that its ways up
+  would end outside /usr, a file another package owns, a file no package put
   there, a package that is not the bytes the catalogue names, one made
   for another machine, and a catalogue signed by another key
   a newer catalogue: pkg update counts one, sudo pkg upgrade puts the
@@ -103,6 +107,25 @@ def evil_archive(work):
             ti.mode = 0o644
             t.addfile(ti, io.BytesIO(data))
     path = os.path.join(work, "evil-1-1-x86_64.tpkg")
+    import gzip
+    with open(path, "wb") as f:
+        f.write(gzip.compress(raw.getvalue(), mtime=0))
+    return path
+
+
+def link_archive(work, name, entries):
+    """A package made by hand, as mkpkg.py would not make it: entries of
+    (path, None) for a directory or (path, target) for a link"""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for path, to in entries:
+            ti = tarfile.TarInfo(path)
+            if to is None:
+                ti.type, ti.mode = tarfile.DIRTYPE, 0o755
+            else:
+                ti.type, ti.mode, ti.linkname = tarfile.SYMTYPE, 0o777, to
+            t.addfile(ti)
+    path = os.path.join(work, "%s-1-1-x86_64.tpkg" % name)
     import gzip
     with open(path, "wb") as f:
         f.write(gzip.compress(raw.getvalue(), mtime=0))
@@ -214,6 +237,20 @@ def main():
         foreign = tree(work, "foreign", {"usr/share/foreign/f.txt": b"f\n"})
         tampered = tree(work, "tampered", {"usr/share/tamp/t.txt": b"t\n"})
         evil = evil_archive(work)
+        # A link may go up inside /usr (/usr/bin/java ->
+        # ../lib/jvm/java-25/bin/java), counted from the directory its
+        # path names. ladder's link is one: from /usr/share/ladder, two
+        # up and into /usr/z. sly's goes three up from under ladder's
+        # link - three up from /usr/z, where it would really be, is out
+        # of /usr - and sly2 does the same through a link of its own
+        ladder = tree(work, "ladder", {"usr/z/z.txt": b"up the ladder\n"},
+                      [("usr/share/ladder/up", "../../z")])
+        sly = link_archive(work, "sly", [
+            ("usr/share/ladder/up/w", "../../../etc/sly")])
+        sly2 = link_archive(work, "sly2", [
+            ("usr/y", None), ("usr/share/sly2", None),
+            ("usr/share/sly2/q", "../../y"),
+            ("usr/share/sly2/q/w", "../../../etc/sly2")])
 
         def desc(id, tree_, version=1, label="1.0", **kw):
             d = {"id": id, "version": version, "label": label,
@@ -239,7 +276,12 @@ def main():
                  desc("tampered", tampered),
                  {"id": "evil", "version": 1, "label": "1", "arch": "x86_64",
                   "summary": "a way out of /usr", "licence": "MIT",
-                  "package": evil, "size": 20}]
+                  "package": evil, "size": 20},
+                 desc("ladder", ladder)] + [
+                 {"id": n, "version": 1, "label": "1", "arch": "x86_64",
+                  "summary": "a link through a link", "licence": "MIT",
+                  "package": a, "size": 0} for n, a in (("sly", sly),
+                                                         ("sly2", sly2))]
         if python:
             first.append(python)
         made1 = catalogue(work, key, "first", first)
@@ -360,6 +402,24 @@ def main():
                   "has an entry it may not have" in out and
                   "nothing of evil was installed" in out and
                   code_of(out) == 1)
+            out = pkg(q, "install ladder", sudo=True)
+            got = q.command("cat /usr/share/ladder/up/z.txt", "up the",
+                            timeout=20, line=True)
+            check("a link that goes up inside /usr is put down, and leads "
+                  "where it says", "ladder 1.0 is installed" in out and
+                  code_of(out) == 0 and "up the ladder" in got)
+            out = pkg(q, "install sly", sudo=True)
+            check("one that goes up from under a link on the disk is "
+                  "refused whole",
+                  "the link /usr/share/ladder/up/w goes up from "
+                  "/usr/share/ladder/up, which is a link" in out and
+                  "nothing of sly was installed" in out and code_of(out) == 1)
+            out = pkg(q, "install sly2", sudo=True)
+            check("and so is one under a link its own archive puts down "
+                  "first",
+                  "the link /usr/share/sly2/q/w goes up from "
+                  "/usr/share/sly2/q, which is a link" in out and
+                  "nothing of sly2 was installed" in out and code_of(out) == 1)
             out = pkg(q, "install clash", sudo=True)
             check("so is one with a file another package owns",
                   "/usr/share/hello/greeting.txt belongs to the package hello"
@@ -443,6 +503,8 @@ def main():
               "outside /usr",
               not any(disk.exists(p) for p in [
                   "/etc/evil", "/usr/share/evil", "/usr/share/clash",
+                  "/usr/z/w", "/usr/y", "/usr/share/sly2", "/etc/sly",
+                  "/etc/sly2",
                   "/usr/share/tamp", "/usr/share/foreign"]))
         check("the file no package put there is as it was",
               disk.read("/usr/local/mine.txt") == MINE)

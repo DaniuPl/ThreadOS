@@ -1424,8 +1424,26 @@ static const struct tpl templates[] = {
           "inline std::string greet(const std::string &who)\n{\n"
           "    return \"Hello from \" + who;\n}\n" },
         { "README.md", "# %s\n\nA C++ project for ThreadOS.\n" } } },
+    /* Java's source launcher (JEP 330, and JEP 458 for the classes
+       beside it) compiles src/Main.java in memory and finds Greeter in
+       src/ by its name: no build step, the way Python's is run */
+    { "Java", "A Java program, run with 'java src/Main.java'.",
+      "java src/Main.java",
+      { { "src/Main.java",
+          "// %s\n\npublic class Main {\n"
+          "    public static void main(String[] args) {\n"
+          "        System.out.println(Greeter.greet(\"ThreadOS\"));\n"
+          "    }\n}\n" },
+        { "src/Greeter.java",
+          "public class Greeter {\n"
+          "    static String greet(String name) {\n"
+          "        return \"Hello, \" + name + \"!\";\n    }\n}\n" },
+        { "README.md",
+          "# %s\n\nRun it with the green triangle, or Ctrl+R. Java "
+          "itself is a package: 'sudo pkg install java' in Terminal "
+          "puts it on the disk.\n" } } },
 };
-#define TPL_N 5
+#define TPL_N 6
 
 static void left_reset(void);
 
@@ -1729,6 +1747,58 @@ static int py_file(const char *path, int n, char *rel_out)
     return 0;
 }
 
+/* A frame of a Java stack trace, "at pkg.Class.method(Class.java:12)"
+   (the caller's indent already skipped): -1 when it is not one, 0 when
+   it is not the project's, 1 with the project's file and line. A frame
+   in a named module - "java.base/java.lang.Integer.parseInt(
+   Integer.java:662)" - is the JDK's or a library's, not the project's
+   Integer.java; one of the project's own classes is in a package whose
+   folders end its file's path, so com.acme.Greeter is
+   .../com/acme/Greeter.java and not another folder's Greeter.java */
+static int java_frame(const char *t, char *rel_out, int *line)
+{
+    const char *name = t + 3;
+    const char *open = strchr(name, '(');
+    const char *colon = open ? strchr(open, ':') : NULL;
+    if (!colon || colon - open < 6 || strncmp(colon - 5, ".java", 5) ||
+        colon[1] < '0' || colon[1] > '9')
+        return -1;
+    const char *cls = NULL, *method = NULL;
+    for (const char *p = name; p < open; p++) {
+        if (*p == '/' || *p == ' ')
+            return 0;
+        if (*p == '.') {
+            cls = method;
+            method = p;
+        }
+    }
+    char want[200];
+    int n = 0;
+    if (cls) {
+        if (cls - name + 1 >= (int)sizeof(want))
+            return 0;
+        for (const char *p = name; p < cls; p++)
+            want[n++] = *p == '.' ? '/' : *p;
+        want[n++] = '/';
+    }
+    if (n + (colon - open - 1) >= (int)sizeof(want))
+        return 0;
+    memcpy(want + n, open + 1, (size_t)(colon - open - 1));
+    n += (int)(colon - open - 1);
+    want[n] = 0;
+    for (int i = 0; i < ent_n; i++) {
+        const char *r = ents[i].rel;
+        size_t rl = strlen(r);
+        if (ents[i].is_dir || rl < (size_t)n ||
+            strcmp(r + rl - n, want) || (rl > (size_t)n && r[rl - n - 1] != '/'))
+            continue;
+        scopy(rel_out, r, 200);
+        *line = atoi(colon + 1);
+        return 1;
+    }
+    return 0;
+}
+
 /* After a run: every "file:line" in what it printed that names a project
    file. A compiler says "main.c:12:5: error: ..." - the words after the
    place are the message; a stack trace says "at f (main.js:3)" under the
@@ -1776,6 +1846,30 @@ static void find_problems(void)
             continue;
         }
         int is_trace = !strncmp(t, "at ", 3);
+        if (is_trace) {
+            /* Java's frames come under the exception, the innermost
+               first already; the exception says which thread it was
+               in before what it is, and that is not what went wrong */
+            char rel[200];
+            int line, j = java_frame(t, rel, &line);
+            if (j >= 0) {
+                if (j) {
+                    struct problem *pr = &probs[prob_n++];
+                    scopy(pr->rel, rel, sizeof(pr->rel));
+                    pr->line = line;
+                    const char *m = last_msg;
+                    if (!strncmp(m, "Exception in thread \"", 21)) {
+                        const char *e = strchr(m + 21, '"');
+                        if (e)
+                            m = e + 1;
+                    }
+                    while (*m == ' ')
+                        m++;
+                    scopy(pr->msg, m, sizeof(pr->msg));
+                }
+                continue;
+            }
+        }
         int found = 0;
         for (const char *p = s; *p && !found; p++) {
             if (*p != ':' || p[1] < '0' || p[1] > '9')
@@ -1845,6 +1939,11 @@ static int is_python(const char *prog)
            !strncmp(b, "python3.", 8);
 }
 
+static int is_java(const char *prog)
+{
+    return !strcmp(base_name(prog), "java");
+}
+
 /* Python writes into a file a block at a time, and the Run window
    reads a file: a program that printed and went on working would show
    nothing until it ended. The JetBrains IDEs run Python unbuffered
@@ -1888,7 +1987,8 @@ static void run_finished(int code)
     proc_read(&run);
     /* A program the kernel could not find leaves only the code the
        forked half gives up with, which says nothing to a person: say
-       what was missing - and for Python, where it comes from */
+       what was missing - and for Python and Java, where they come
+       from */
     char prog[128];
     if (code == 127 && step_prog(steps[step_i], prog, sizeof(prog)) &&
         !prog_found(prog)) {
@@ -1898,6 +1998,10 @@ static void run_finished(int code)
             out_say(&run.o, "Python comes as a package - in Terminal:", 1);
             out_say(&run.o, "sudo pkg install python", 1);
             say("Python is not installed");
+        } else if (is_java(prog)) {
+            out_say(&run.o, "Java comes as a package - in Terminal:", 1);
+            out_say(&run.o, "sudo pkg install java", 1);
+            say("Java is not installed");
         }
     }
     snprintf(b, sizeof(b), "Process finished with exit code %d", code);
