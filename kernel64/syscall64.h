@@ -293,6 +293,10 @@ struct machstat64 {
    the pointer as it moves, the pointer held by the window) -> 0, or -1
    (see kernel/desktop.c; the events are WEV_KEYDOWN to WEV_FOCUS) */
 #define SYS64_WIN_INPUT 146
+/* The screen's size in pixels: -> width << 32 | height. A program that
+   lays out a window for the whole screen, or tells a library what the
+   monitor is (GLFW's video mode), needs it before it has a window. */
+#define SYS64_SCREEN 147
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

@@ -23,6 +23,8 @@ the pointer through QEMU and reads what the window was told:
   exactly what QEMU sent - past where the screen's edge would have
   stopped a pointer - and a click is the window's alone (no WEV_CLICK
   from the desktop);
+- the pointer leaving: let go outside after a drag, or moved off the
+  window, the window is told it left (WEV_LEAVE);
 - the focus: a click on the desktop takes the keys away (WEV_FOCUS 0)
   and a key then is not the window's; a click in it gives them back;
 - the lock screen: locked, the window is told it lost the keys, and a
@@ -273,6 +275,11 @@ def main():
               "button is held (%s)" % got,
               in_order(got, ["button 129 50 30", "move -20 30",
                              "button 1 -20 30"]))
+        got = ev.wait(["button 1 -20 30", "leave"])
+        check("... and let go out there, the window is told the pointer "
+              "left it (%s)" % got[-2:],
+              in_order(got, ["button 1 -20 30", "leave"]) and
+              "leave" not in got[:got.index("button 1 -20 30")])
         ev.mark()
         q.mouse_goto(x0 - 40, y0 + 30)
         time.sleep(1.5)
@@ -334,7 +341,9 @@ def main():
         # --- the focus ------------------------------------------------
         ev.mark()
         q.click_desktop()
-        got = ev.wait(["focus 0"])
+        got = ev.wait(["leave", "focus 0"])
+        check("the pointer off the window, no button held: it is told so "
+              "(leave; %s)" % got, "leave" in got)
         check("a click on the desktop: the window is told it lost the keys "
               "(%s)" % got, "focus 0" in got)
         ev.mark()

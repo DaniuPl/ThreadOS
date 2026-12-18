@@ -2584,6 +2584,10 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(int64_t)desktop_win_input(
             (int)a1, task64_current_id(), (int)a2);
         return;
+    case SYS64_SCREEN:
+        r->rax = ((uint64_t)(uint32_t)video_w() << 32) |
+                 (uint32_t)video_h();
+        return;
     case SYS64_NOW_PLAYING: {
         struct { int32_t win, state; char title[64]; } np;
         if (!paging64_user_range(a1, sizeof(np))) {

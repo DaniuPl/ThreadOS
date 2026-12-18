@@ -1,0 +1,85 @@
+The ThreadOS platform registered (ThreadOS)
+
+GLFW knows its platforms by name in two places: the state each keeps in
+GLFW's window, monitor, cursor and library structures (platform.h), and
+the table glfwInit chooses a platform from (platform.c). With
+_GLFW_THREADOS defined, both take in the platform in apps/glfw
+(threados_platform.h and the threados_*.c beside it), and the version
+string says so. The platform answers to X11's number: GLFW has no other
+for a platform of its own, and a program written for Linux that asks
+for X11 by it gets ThreadOS's windows instead of an error.
+
+This is an altered version of GLFW 3.4 (zlib licence, clause 2).
+
+--- a/src/platform.c
++++ b/src/platform.c
+@@ -56,6 +56,9 @@
+ #if defined(_GLFW_X11)
+     { GLFW_PLATFORM_X11, _glfwConnectX11 },
+ #endif
++#if defined(_GLFW_THREADOS)
++    { GLFW_PLATFORM_X11, _glfwConnectThreadOS },
++#endif
+ };
+ 
+ GLFWbool _glfwSelectPlatform(int desiredID, _GLFWplatform* platform)
+@@ -182,6 +185,9 @@
+ #if defined(_GLFW_X11)
+         " X11 GLX"
+ #endif
++#if defined(_GLFW_THREADOS)
++        " ThreadOS"
++#endif
+         " Null"
+         " EGL"
+         " OSMesa"
+--- a/src/platform.h
++++ b/src/platform.h
+@@ -90,6 +90,15 @@
+  #define GLFW_GLX_LIBRARY_CONTEXT_STATE
+ #endif
+ 
++#if defined(_GLFW_THREADOS)
++ #include "threados_platform.h"
++#else
++ #define GLFW_THREADOS_WINDOW_STATE
++ #define GLFW_THREADOS_MONITOR_STATE
++ #define GLFW_THREADOS_CURSOR_STATE
++ #define GLFW_THREADOS_LIBRARY_WINDOW_STATE
++#endif
++
+ #include "null_joystick.h"
+ 
+ #if defined(_GLFW_WIN32)
+@@ -122,6 +131,7 @@
+         GLFW_COCOA_WINDOW_STATE \
+         GLFW_WAYLAND_WINDOW_STATE \
+         GLFW_X11_WINDOW_STATE \
++        GLFW_THREADOS_WINDOW_STATE \
+         GLFW_NULL_WINDOW_STATE \
+ 
+ #define GLFW_PLATFORM_MONITOR_STATE \
+@@ -129,6 +139,7 @@
+         GLFW_COCOA_MONITOR_STATE \
+         GLFW_WAYLAND_MONITOR_STATE \
+         GLFW_X11_MONITOR_STATE \
++        GLFW_THREADOS_MONITOR_STATE \
+         GLFW_NULL_MONITOR_STATE \
+ 
+ #define GLFW_PLATFORM_CURSOR_STATE \
+@@ -136,6 +147,7 @@
+         GLFW_COCOA_CURSOR_STATE \
+         GLFW_WAYLAND_CURSOR_STATE \
+         GLFW_X11_CURSOR_STATE \
++        GLFW_THREADOS_CURSOR_STATE \
+         GLFW_NULL_CURSOR_STATE \
+ 
+ #define GLFW_PLATFORM_JOYSTICK_STATE \
+@@ -148,6 +160,7 @@
+         GLFW_COCOA_LIBRARY_WINDOW_STATE \
+         GLFW_WAYLAND_LIBRARY_WINDOW_STATE \
+         GLFW_X11_LIBRARY_WINDOW_STATE \
++        GLFW_THREADOS_LIBRARY_WINDOW_STATE \
+         GLFW_NULL_LIBRARY_WINDOW_STATE \
+ 
+ #define GLFW_PLATFORM_LIBRARY_JOYSTICK_STATE \

@@ -114,6 +114,9 @@ void _start(void)
             case WEV_FOCUS:
                 say("focus", 1, ev.val, 0, 0);
                 break;
+            case WEV_LEAVE:
+                say("leave", 0, 0, 0, 0);
+                break;
             case WEV_CLICK:
                 say("click", 3, ev.val, ev.x, ev.y);
                 break;

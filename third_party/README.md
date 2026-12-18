@@ -48,6 +48,7 @@ as code of our own around it (`apps/js`).
 | `mesa/` | Mesa, the OpenGL implementation: the GL state tracker, the GLSL and NIR shader compilers, and gallium's software drivers - llvmpipe, which compiles shaders to machine code with LLVM, and softpipe - with OpenGL up to 4.6 core (`mesa-26.3.2.tar.xz`, in two parts `.0` and `.1`) | 26.3.2 | MIT for the core (`docs/license.rst`, `licenses/MIT`); each file's SPDX tag for the rest - of what is built, BLAKE3 Apache-2.0 (`licenses/Apache-2.0`), the C11 threads BSL-1.0 (`licenses/BSL-1.0`), Berkeley SoftFloat BSD-3-Clause (`src/util/softfloat.c`). The GPL files in the tree belong to drivers ThreadOS does not build | https://archive.mesa3d.org/mesa-26.3.2.tar.xz (SHA-256 `a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d` of the whole, computed on download; its signature, `mesa-26.3.2.tar.xz.sig` beside it, checked against the keys in Mesa's `docs/release-maintainers-keys.asc`: a good signature by Dylan Baker, key `71C4B75620BC75708B4BDB254C95FAAB3EB073EC`) |
 | `python/` | CPython, the Python language's interpreter and its standard library (`Python-3.15.3.tar.xz`), with what it carries inside: libmpdec (`decimal`), expat (XML), mimalloc and the HACL* digests | 3.15.3 | PSF-2.0 (`LICENSE`; `Doc/license.rst` repeats it and adds the notices of the software inside - libmpdec BSD-2-Clause, expat MIT, mimalloc MIT and others; HACL* MIT, the header of each `Modules/_hacl/` file) | https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz (SHA-256 `56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8`, computed on download; its Sigstore bundle, `Python-3.15.3.tar.xz.sigstore` beside it, verified with `sigstore verify identity` as signed by hugo@python.org through https://github.com/login/oauth - the release manager and issuer python.org lists for 3.15) |
 | `openjdk/` | OpenJDK, Java SE's reference implementation: the HotSpot virtual machine (its interpreter and both JITs), the class library and the tools (`javac`, `jar`, `jshell`), with the native libraries it carries inside - zlib, libjpeg, giflib, libpng, Little CMS, FreeType and HarfBuzz for the headless `java.desktop` (`openjdk-25.0.5.1-ga-notest.tar.xz`) | 25.0.5.1 (jdk25u, tag `jdk-25.0.5.1-ga`) | GPL-2.0 with the Classpath Exception (`LICENSE`), so a program it runs or links keeps its own licence; `ASSEMBLY_EXCEPTION` and `ADDITIONAL_LICENSE_INFO` beside it, and each module's `legal/` the notices of the libraries inside (zlib, libpng and the rest under their own licences) | https://github.com/openjdk/jdk25u, tag `jdk-25.0.5.1-ga` (commit `d748fac9683a445a8d76c40f132a83604df82efb`), packed with `git archive`; SHA-256 of the archive `06a8bd7f6edcd0dea607bd928c75c90205606f17254be2dbeb71d3f0a5baac76` |
+| `glfw/` | GLFW, the library games and LWJGL open their windows and OpenGL contexts and read keys and the mouse with (`glfw-3.4.zip`); ThreadOS's platform for it - its windows, OSMesa's contexts - is ThreadOS's own code, in `apps/glfw` | 3.4 | zlib (`LICENSE.md`) | https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip (SHA-256 `b5ec004b2712fd08e8861dc271428f048775200a2df719ccf575143ba749a3e9`, computed on download) |
 
 Trimmed, not modified:
 
@@ -255,6 +256,14 @@ Trimmed, not modified:
   One change is patched in (`apps/mesa/patches/`): llvmpipe's JIT asks
   for its code memory executable when it maps it, the only memory
   ThreadOS runs code from.
+- **GLFW**: the release's archive, kept intact. Of its sources the
+  common ones are built, the null platform's joystick (ThreadOS has
+  none to report) and POSIX's threads, time and module loading; not
+  X11, Wayland, Windows or macOS. ThreadOS's platform is in
+  `apps/glfw`, and one change is patched in (`apps/glfw/patches/`):
+  the line that adds it to GLFW's list of platforms, which is compiled
+  into GLFW - under X11's number, the one LWJGL and the programs it
+  runs expect on a system that is not Windows or macOS.
 - **CPython**: the archive is kept intact. On the disk it puts
   `/usr/lib/python3.15` without IDLE, turtle and Tk (ThreadOS has no
   Tk), ensurepip (it carries pip's archive, with the libraries pip

@@ -119,6 +119,11 @@ SOURCES = {
         ("mesa/mesa-*.tar.xz", "OSMesa (apps/mesa/osmesa.c, from Mesa "
          "25.0.7): Copyright (c) 2013 Brian Paul, under the MIT licence "
          "above.", "note")],
+    "glfw": [("glfw/glfw-*.zip", "LICENSE.md", "file"),
+             ("glfw/glfw-*.zip", "GLFW's platform for ThreadOS "
+              "(apps/glfw) is ThreadOS's own code; the line that adds it "
+              "to GLFW's list (apps/glfw/patches) makes this an altered "
+              "version of GLFW, as its licence asks to be said.", "note")],
     "llvm": [("llvm/llvm-project-*.src.tar.xz", p, "file") for p in (
         "llvm/LICENSE.TXT",
         "llvm/lib/Support/COPYRIGHT.regex",

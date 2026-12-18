@@ -136,6 +136,8 @@
 /* a1 = win, a2 = WIN_INPUT_* below -> 0, or -1: what of its own input
    the window hears besides characters and clicks (win_input) */
 #define SYS64_WIN_INPUT 146
+/* -> the screen's width << 32 | height, in pixels (sys_screen) */
+#define SYS64_SCREEN   147
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */
@@ -771,13 +773,17 @@ struct win_text_cmd {
    WEV_MOTION: x, y how far the hand moved the pointer the window holds
      (WIN_INPUT_CAPTURE), in the mouse's own counts.
    WEV_FOCUS: val 1 the window has the keys, 0 it no longer has: what
-     it thought held is not any more (the key ups went elsewhere). */
+     it thought held is not any more (the key ups went elsewhere).
+   WEV_LEAVE: the pointer is no longer over the window - it went
+     elsewhere, or something came over it (the lock, the menu); the
+     next WEV_MOVE is the pointer back. */
 #define WEV_KEYDOWN 16
 #define WEV_KEYUP   17
 #define WEV_MOVE    18
 #define WEV_BUTTON  19
 #define WEV_MOTION  20
 #define WEV_FOCUS   21
+#define WEV_LEAVE   22
 #define WEV_BUTTON_DOWN 0x80
 /* What win_input asks for. CAPTURE: the pointer is the window's while
    it has the focus - not drawn, kept in the middle, its movement told
@@ -1131,6 +1137,14 @@ static inline int64_t win_keyboard(int win, int on)
 static inline int64_t win_input(int win, int flags)
 {
     return syscall64(SYS64_WIN_INPUT, win, flags);
+}
+
+/* The screen's size in pixels; 0 and 0 from a kernel that cannot say */
+static inline void sys_screen(int *w, int *h)
+{
+    int64_t r = syscall64(SYS64_SCREEN, 0, 0);
+    *w = r > 0 ? (int)(r >> 32) : 0;
+    *h = r > 0 ? (int)(r & 0xFFFFFFFF) : 0;
 }
 
 /* Whether back is the window's now (SYS64_WIN_BACK, WEV_BACK) */

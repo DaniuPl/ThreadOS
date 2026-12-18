@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw
 
 all: kernel64
 
@@ -2599,6 +2599,68 @@ $(BUILD)/user64/gltest.elf: libc/tests/gltest.c $(MESA_A) $(TOS_CC) $(LIBC64) \
 	$(TOS_CC) -s -Wl,--gc-sections -Wl,--allow-multiple-definition \
 	    -o $@ $(MESA_DIR)/gltest.o \
 	    $$($(LIBS64_PC) pkg-config --static --libs osmesa) \
+	    $(BUILD)/libc64/cxxrt.o $(LIBSTDCXX)
+
+# --- GLFW ---------------------------------------------------------------
+# GLFW's release (third_party/README.md), the library games and LWJGL
+# open their windows and OpenGL contexts with, on a platform of
+# ThreadOS's own (apps/glfw): a window is a ThreadOS window taking keys
+# and the pointer as they are (win_input), its context is OSMesa's, and
+# a swap copies the picture into the window. GLFW keeps its platforms
+# in a list compiled into it; apps/glfw/patches adds ThreadOS's there
+# and is the only change to GLFW's own files. Of GLFW's sources, the
+# common ones, the null platform's joystick, and POSIX's threads, time
+# and module loading.
+GLFW_VER     := 3.4
+GLFW_SHA256  := b5ec004b2712fd08e8861dc271428f048775200a2df719ccf575143ba749a3e9
+GLFW_ZIP     := third_party/glfw/glfw-$(GLFW_VER).zip
+GLFW_PATCHES := $(sort $(wildcard apps/glfw/patches/*.patch))
+GLFW_DIR     := $(BUILD)/glfw
+GLFW_SRC     := $(GLFW_DIR)/glfw-$(GLFW_VER)
+GLFW_A       := $(LIBS64)/lib/libglfw3.a
+GLFW_UP      := context init input monitor platform vulkan window egl_context \
+                osmesa_context null_init null_monitor null_window null_joystick \
+                posix_module posix_thread posix_time
+GLFW_OWN     := $(sort $(wildcard apps/glfw/*.c))
+
+$(GLFW_SRC)/unpacked.stamp: $(GLFW_ZIP) $(GLFW_PATCHES)
+	sha256sum $< | grep -q '^$(GLFW_SHA256) ' || \
+	    { echo "third_party/glfw: not GLFW $(GLFW_VER)'s archive"; exit 1; }
+	rm -rf $(GLFW_SRC) && mkdir -p $(GLFW_DIR)
+	python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+	    $< $(GLFW_DIR)
+	for p in $(GLFW_PATCHES); do \
+	    patch -s -d $(GLFW_SRC) -p1 < $$p || exit 1; done
+	touch $@
+
+# glfw3.pc names OSMesa, which GLFW's contexts come from: a program
+# links -lglfw3 and gets the rest with pkg-config --static.
+$(GLFW_A): $(GLFW_SRC)/unpacked.stamp $(GLFW_OWN) $(wildcard apps/glfw/*.h) \
+           user64/usys64.h $(MESA_A) $(TOS_CC) $(LIBC64)
+	rm -rf $(GLFW_DIR)/obj && mkdir -p $(GLFW_DIR)/obj
+	for f in $(GLFW_UP:%=$(GLFW_SRC)/src/%.c) $(GLFW_OWN); do \
+	    $(TOS_CC) -O2 -Wall -D_GLFW_THREADOS -D_DEFAULT_SOURCE \
+	        -I$(GLFW_SRC)/src -Iapps/glfw -Iuser64 \
+	        -c $$f -o $(GLFW_DIR)/obj/$$(basename $$f .c).o || exit 1; done
+	mkdir -p $(LIBS64)/include/GLFW $(LIBS64)/lib/pkgconfig
+	rm -f $@ && $(AR) rcs $@ $(GLFW_DIR)/obj/*.o
+	cp $(GLFW_SRC)/include/GLFW/glfw3.h $(GLFW_SRC)/include/GLFW/glfw3native.h \
+	    $(LIBS64)/include/GLFW/
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: GLFW\nDescription: Windows, OpenGL contexts and input, on ThreadOS windows and OSMesa\nVersion: %s\nRequires.private: osmesa\nLibs: -L$${libdir} -lglfw3\nCflags: -I$${includedir}\n' \
+	    $(abspath $(LIBS64)) $(GLFW_VER) > $(LIBS64)/lib/pkgconfig/glfw3.pc
+
+glfw: $(GLFW_A)
+
+# glfwtest: a GLFW program as a game is one, held by t_glfw to what it
+# draws and to the keys, buttons and moves it is told of. Linked as
+# gltest is: Mesa is C++.
+$(BUILD)/user64/glfwtest.elf: libc/tests/glfwtest.c $(GLFW_A) $(TOS_CC) $(LIBC64) \
+                              $(BUILD)/libc64/cxxrt.o | $(BUILD)/user64
+	$(TOS_CC) -O2 -Wall -Wextra -c -o $(GLFW_DIR)/glfwtest.o $< \
+	    $$($(LIBS64_PC) pkg-config --cflags glfw3)
+	$(TOS_CC) -s -Wl,--gc-sections -Wl,--allow-multiple-definition \
+	    -o $@ $(GLFW_DIR)/glfwtest.o \
+	    $$($(LIBS64_PC) pkg-config --static --libs glfw3) \
 	    $(BUILD)/libc64/cxxrt.o $(LIBSTDCXX)
 
 # --- Java: OpenJDK ------------------------------------------------------

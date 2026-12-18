@@ -15602,3 +15602,61 @@ works and is checked by `make test`.
       depth, texture and the end, with each driver); before the two
       fixes, llvmpipe died in the JIT's creation and then on its first
       shader's first instruction - its 8 checks failed.
+- [x] **GLFW 3.4 on ThreadOS windows** (`third_party/glfw/`,
+      `apps/glfw/`, `kernel/desktop.c`, `kernel64/syscall64.c`,
+      `user64/usys64.h`, `user64/wininput.c`, `libc/tests/glfwtest.c`,
+      `Makefile`; `t_glfw`, `t_wininput`)
+      GLFW is what games and LWJGL - Minecraft's library - open their
+      windows and OpenGL contexts with and read the keys and the mouse
+      through. Its release goes in unmodified but for one line
+      (apps/glfw/patches) that adds ThreadOS's platform to the list GLFW
+      compiles in, under X11's number: LWJGL expects that one on a
+      system that is neither Windows nor macOS. The platform
+      (apps/glfw/threados_*.c) makes a window a desktop window that
+      takes its keys and the pointer as they are (win_input): key
+      presses and releases by USB HID usage, turned into GLFW's keys
+      (the usage is the scancode), the characters as UTF-8, the three
+      buttons, the wheel, the pointer entering and leaving, the focus,
+      the size, the close button. A disabled cursor is the pointer held
+      by the window: its movement moves the cursor GLFW keeps, with no
+      screen edge to stop it. glfwSetWindowMonitor is the whole screen
+      (win_full). The context is OSMesa's, from the Mesa linked into
+      the program (glfwGetProcAddress finds GL's functions through it),
+      and a swap copies OSMesa's picture into the window, bottom row
+      last. `make glfw` builds libglfw3.a and glfw3.pc, which names
+      OSMesa.
+      Two things in the kernel for it:
+        - SYS64_SCREEN, the screen's size, which GLFW reports as the
+          monitor's video mode before a window exists;
+        - WEV_LEAVE: a window that hears the pointer is told when it
+          is no longer over it (moved off, let go outside after a drag,
+          covered by the lock or the menu), which GLFW reports as the
+          cursor leaving.
+      A size change used to give the frame drawn right after it the old
+      size: OSMesa draws into a buffer of the size the window had when
+      the context was made current. The platform makes it current again
+      as the new size comes, before the program's callbacks run.
+      glfwtest (libc/tests/glfwtest.c) is a GLFW program as a game is
+      one: a 3.3 core, forward compatible context, GL's functions by
+      glfwGetProcAddress, a picture whose every pixel can be worked out
+      (the window one colour, the quarter bottom left in GL's
+      coordinates another), each callback written on its output, C/R
+      to disable and give back the cursor, F11 the whole screen.
+      t_glfw reads the picture off the screen pixel by pixel, in the
+      window and on the whole screen and back; checks the monitor
+      against the screen QEMU shows; and sends 23 keys (compared with
+      GLFW's own numbers, read from glfw3.h, and the HID usages from the
+      specification), Shift, the three buttons, the wheel both ways, the
+      pointer leaving and coming back, the disabled cursor's movement
+      past the screen's edge, the focus lost and back, and Alt+F4 ending
+      the program through GLFW's close callback. t_wininput now checks
+      WEV_LEAVE too.
+      Results: t_glfw 62/62 (the context llvmpipe's, OpenGL 4.6 core);
+      with wininput, pointer, fullscreen, manywin, alttab, desktop64,
+      gui64, gterm64, lock, polish, desktop1, desktop2, usbkbd64, bthid
+      and devices: 344 assertions, all passed. Negative controls: the
+      picture copied without turning it over - 3 checks failed (31936
+      of 63872 pixels wrong in the window); the context not made
+      current at the new size - the whole screen's picture and the
+      window's after it wrong (2 checks); the kernel without WEV_LEAVE -
+      t_wininput's 2 leave checks and t_glfw's 2 failed.

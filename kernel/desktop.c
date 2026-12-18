@@ -684,13 +684,15 @@ struct wevent {
    WEV_BUTTON: val the button (1 left, 2 right, 4 middle), with
    WEV_BUTTON_DOWN when it went down, and the modifiers from bit 8; x, y
    where. WEV_MOTION: x, y how far the hand moved the pointer the window
-   holds. WEV_FOCUS: val 1 the window has the keys now, 0 no more. */
+   holds. WEV_FOCUS: val 1 the window has the keys now, 0 no more.
+   WEV_LEAVE: the pointer is no longer over the window. */
 #define WEV_KEYDOWN 16
 #define WEV_KEYUP   17
 #define WEV_MOVE    18
 #define WEV_BUTTON  19
 #define WEV_MOTION  20
 #define WEV_FOCUS   21
+#define WEV_LEAVE   22
 #define WEV_BUTTON_DOWN 0x80
 #define WIN_INPUT_KEYS    1
 #define WIN_INPUT_POINTER 2
@@ -9993,6 +9995,17 @@ static int pointer_window(int mx, int my)
     return k;
 }
 
+/* The window that last heard where the pointer is hears that it is not
+   there any more: a game stops showing what the pointer is over, and a
+   library that says when the pointer enters (GLFW) says when it leaves */
+static void tell_left(void)
+{
+    if (move_win >= 0 && wins[move_win].used &&
+        (wins[move_win].input & WIN_INPUT_POINTER))
+        win_enqueue(&wins[move_win], WEV_LEAVE, 0, 0, 0);
+    move_win = -1;
+}
+
 static void tell_buttons(struct window *w, int now, int cx, int cy)
 {
     int changed = (now ^ input_buttons) & 7;
@@ -10036,6 +10049,8 @@ static void input_step(int *mx, int *my, int *buttons)
         tell_buttons(w, now, cx, cy);
         input_buttons = now;
         button_win = now ? captured : -1;
+        if (move_win != captured)
+            tell_left();
         move_win = -1;
         /* The pointer waits in the middle of the window: let go, it
            comes back there and not at whatever edge the hand drove it */
@@ -10052,6 +10067,8 @@ static void input_step(int *mx, int *my, int *buttons)
     int t = button_win >= 0 && wins[button_win].used ? button_win
                                                      : pointer_window(*mx, *my);
     int cx = 0, cy = 0;
+    if (move_win >= 0 && move_win != t)
+        tell_left();
     if (t >= 0 && (wins[t].input & WIN_INPUT_POINTER)) {
         content_xy(&wins[t], *mx, *my, &cx, &cy);
         if (t != move_win || cx != move_x || cy != move_y) {
