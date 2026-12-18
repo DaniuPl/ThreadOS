@@ -15181,3 +15181,37 @@ works and is checked by `make test`.
       devices, opens the page and reads the screen for fifteen
       seconds: the first rows of the list are there on every look
       (0 of some 5000); with the old code 39 looks found them blank.
+- [x] **The network goes over Wi-Fi when the cable has none to give**
+      (kernel/netdev.c, dhcp.c, net.h, desktop.c, welcome.c, the card
+      drivers; t_netswitch)
+      The Intel 3160's driver came up on the laptop and could join a
+      network, and the network was still dead: netdev took one card
+      at boot, the cable card when there was one, and sent everything
+      down it, cable or no cable. Now netdev keeps the machine's own
+      card and the others it can turn to (Wi-Fi, and a USB card - a
+      docking station's - which until now was not even started beside
+      a PCI one), and netdev_choose, asked by the DHCP thread on each
+      pass, picks one: the own card while its cable is in and DHCP
+      answers it; with the cable out for five seconds (a PHY just
+      reset reads "no link" for a second or two) or no answer from
+      DHCP, Wi-Fi once it has joined a network, else the USB card; and
+      the own card again once a cable is plugged in. A change of card
+      is a change of network, so the address (and the ARP cache with
+      it) is let go and DHCP asks from the start. Each card's frames
+      now come up through net_rx_from with the card's number, and only
+      the card in use is listened to; the models in tests/hw take the
+      new call and keep a frame only under their own card's number.
+      The bar's network card names the own card and its cable, then
+      "In use:" with the other card when that is the one; the first
+      start's network step reads its cable row off the own card too,
+      or a joined Wi-Fi's link and lease would read "Cable: connected".
+      t_netswitch: QEMU has no Wi-Fi card, so the other card is a USB
+      one (usb-net) on a network of its own (192.168.77.0/24, the
+      cable's is .76): the cable out at boot - the USB card's lease
+      and a ping to its gateway; the cable in - the RTL8139's lease
+      and its gateway; out again - the USB card again; a cable to a
+      switch with nothing on it - the USB card after the first
+      unanswered DHCP, and the RTL8139 again when the cable is plugged
+      in anew; the bar's card saying which is in use; the first start,
+      on the USB card's lease, saying no cable is in. The kernel
+      before this change fails it.

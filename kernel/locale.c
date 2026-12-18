@@ -491,6 +491,8 @@ static const struct translation translations[] = {
     { " received", " odebrane" },
     { "Wi-Fi: idle while the cable card is used",
       "Wi-Fi: czeka, działa karta przewodowa" },
+    { "In use: ", "W użyciu: " },
+    { "Wi-Fi: not in use", "Wi-Fi: nieużywane" },
     { "No network card found", "Nie znaleziono karty sieciowej" },
     { "Wi-Fi: no adapter this system can drive",
       "Wi-Fi: brak karty obsługiwanej przez system" },

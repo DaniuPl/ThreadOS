@@ -209,7 +209,7 @@ static void take_frames(int n)
         uint32_t start = (uint32_t)at + off + 8;
         if (len && len <= FRAME_MAX && start + len <= (uint32_t)n) {
             rx_packets++;
-            net_rx(rxbuf + start, (uint16_t)len);
+            net_rx_from(NET_CARD_USB, rxbuf + start, (uint16_t)len);
         }
         at += (int)msglen;
     }

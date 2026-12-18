@@ -29,7 +29,7 @@ GROUPS = [
     "boot", "bootsplash", "bootstall", "shell", "process", "signals",
     "http", "mouse", "tfs", "foreigndisk", "k64core", "k64proc",
     "k64shell", "k64disk", "disksector", "usbmouse", "usbhid",
-    "tls64", "net", "net64", "dhcplink", "e1000", "virtio", "nvme", "xhci", "ehci", "ttf", "shapes", "sem", "disk",
+    "tls64", "net", "net64", "dhcplink", "netswitch", "e1000", "virtio", "nvme", "xhci", "ehci", "ttf", "shapes", "sem", "disk",
     "swap64", "shm64", "mmap", "mmapwrite", "mapfilerace", "dynlink", "args", "smp", "locks",
     "kthreads", "proccores", "lockless", "tlb", "faults", "config", "settings", "licences", "netbar", "winmgr", "manywin", "maxwin", "clock", "gterm", "terminal", "gtermlive", "gtermsh", "alttab", "clip", "gtermsel", "winkeys", "snap", "desks", "gedit", "gcode", "gtasks", "sysbar", "files", "filetree", "screenshot", "colours", "wheel", "scale", "look", "bar", "dock", "fullscreen", "winstyle", "udraw", "motion", "notify", "island", "usbmedia", "appear", "apps", "lock", "unlock", "session", "polish", "wall", "icons", "appicons", "users", "usersgui", "login", "multiuser", "gfx64", "desktop1",
     "desktop2", "desktop64", "gui64", "gterm64", "acpi64", "power", "consoles64",

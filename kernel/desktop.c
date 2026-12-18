@@ -5253,16 +5253,20 @@ static void draw_status_card(void)
            the router, a card that sends and never receives. The
            first laptop this ran on said "Address: 10.0.2.15" - QEMU's
            fallback - and looked connected. */
-        const char *nic = netdev_name();
-        int wifi_nic = netdev_present() && nic[0] == 'W' && nic[1] == 'i' &&
-                       nic[2] == '-';
+        /* The machine's own card first, with its cable; then the card
+           the network goes over, when that is another one (Wi-Fi or a
+           USB card while the cable is out) */
+        int own_wifi = netdev_is_wifi() && netdev_on_primary();
         if (netdev_present()) {
-            stat_line(lines[n++], wifi_nic ? "" : locale_text("Wired: "),
-                      netdev_name());
-            int link = netdev_link();
-            if (link >= 0 && !wifi_nic)
+            stat_line(lines[n++], own_wifi ? "" : locale_text("Wired: "),
+                      netdev_primary_name());
+            int link = netdev_primary_link();
+            if (link >= 0 && !own_wifi)
                 stat_line(lines[n++], locale_text("Cable: "),
                           locale_text(link ? "connected" : "not connected"));
+            if (!netdev_on_primary())
+                stat_line(lines[n++], locale_text("In use: "),
+                          netdev_name());
             uint32_t ip = net_ip();
             if (ip) {
                 char t[16];
@@ -5295,10 +5299,12 @@ static void draw_status_card(void)
             stat_line(lines[n++],
                       locale_text("Wi-Fi: no adapter this system can drive"),
                       "");
-        else if (!wifi_nic)
+        else if (!netdev_is_wifi())
             stat_line(lines[n++],
-                      locale_text("Wi-Fi: idle while the cable card is "
-                                  "used"), "");
+                      locale_text(netdev_on_primary()
+                                      ? "Wi-Fi: idle while the cable card is "
+                                        "used"
+                                      : "Wi-Fi: not in use"), "");
     } else {
         title = "Bluetooth";
         if (!bt_present()) {

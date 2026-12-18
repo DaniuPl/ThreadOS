@@ -14,6 +14,19 @@ int net_init(void);
 /* Called by the card driver for every received frame */
 void net_rx(const uint8_t *frame, uint16_t len);
 
+/* The cards, as kernel/netdev.c tells them apart. A machine can have
+   more than one ready at once - a cable card and Wi-Fi - and the
+   network goes over one of them at a time: a driver hands what it
+   received to net_rx_from with its own number, and only the card in
+   use is listened to (the other one's network is another network). */
+#define NET_CARD_E1000   1
+#define NET_CARD_VIRTIO  2
+#define NET_CARD_RTL8139 3
+#define NET_CARD_RTL8168 4
+#define NET_CARD_USB     5
+#define NET_CARD_WIFI    6
+void net_rx_from(int card, const uint8_t *frame, uint16_t len);
+
 uint32_t net_ip(void);
 uint32_t net_mask(void);
 uint32_t net_gw(void);

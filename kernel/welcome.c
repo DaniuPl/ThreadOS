@@ -631,11 +631,14 @@ static int cable_state(const char **say)
         *say = "Cable: no card for one in this machine";
         return -1;
     }
-    if (netdev_link() == 0) {
+    /* The machine's own card, not the one in use: with Wi-Fi joined
+       and the cable out, the network goes over the radio, and its
+       link and address say nothing about a cable */
+    if (netdev_primary_link() == 0) {
         *say = "Cable: nothing plugged in";
         return 0;
     }
-    if (!net_configured()) {
+    if (!netdev_on_primary() || !net_configured()) {
         *say = "Cable: plugged in, waiting for an address";
         return 0;
     }

@@ -239,7 +239,7 @@ static void e1000_receive(void)
 
         if ((d->status & RXD_STA_EOP) && !d->errors && len && len <= BUF_SIZE) {
             rx_packets++;
-            net_rx(rx_bufs[rx_current], len);
+            net_rx_from(NET_CARD_E1000, rx_bufs[rx_current], len);
         }
 
         d->status = 0;                 /* the descriptor is ours again */

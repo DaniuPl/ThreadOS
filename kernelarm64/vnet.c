@@ -201,3 +201,15 @@ int netdev_link(void)
 {
     return -1;                   /* unknown, as for every card but one */
 }
+
+/* One card, so nothing to choose between: kernel/dhcp.c asks all the
+   same, as the PC's kernel/netdev.c answers it */
+int netdev_choose(void)
+{
+    return 0;
+}
+
+void netdev_dhcp_result(int answered)
+{
+    (void)answered;
+}

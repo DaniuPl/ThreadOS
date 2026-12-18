@@ -28,6 +28,7 @@
 
 #include "include/pci.h"
 #include "include/rtl8168.h"
+#include "include/net.h"
 #include "devices_rec.h"
 
 #define IO_BASE 0xC000
@@ -249,6 +250,15 @@ void net_rx(const void *frame, uint16_t len)
         memcpy(got[got_n], frame, len);
         got_len[got_n++] = len;
     }
+}
+
+/* Under its own card's number, or the network layer would not listen:
+   a frame under another one is not kept, and the checks on what came
+   up then fail */
+void net_rx_from(int card, const void *frame, uint16_t len)
+{
+    if (card == NET_CARD_RTL8168)
+        net_rx(frame, len);
 }
 
 /* --- the checks -------------------------------------------------------- */

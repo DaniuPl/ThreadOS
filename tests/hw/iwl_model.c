@@ -44,6 +44,7 @@
 
 #include "kernel/include/iwlwifi.h"
 #include "kernel/include/wifi_info.h"
+#include "kernel/include/net.h"
 #include "kernel/include/pci.h"
 #include "kernel/include/device_info.h"
 #include "iwl/card.h"
@@ -583,6 +584,15 @@ void net_rx(const uint8_t *frame, uint16_t len)
         net_got_len[net_frames] = len;
     }
     net_frames++;
+}
+
+/* Under its own card's number, or the network layer would not listen:
+   a frame under another one is not kept, and the checks on what came
+   up then fail */
+void net_rx_from(int card, const uint8_t *frame, uint16_t len)
+{
+    if (card == NET_CARD_WIFI)
+        net_rx(frame, len);
 }
 
 void dhcp_start(void)

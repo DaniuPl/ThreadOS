@@ -4097,7 +4097,7 @@ static void link_rx(const uint8_t *f, uint32_t n, uint32_t status)
     }
     if (link.state == IWLWIFI_LINK_UP) {
         link.rx_frames++;
-        net_rx(eth, (uint16_t)len);
+        net_rx_from(NET_CARD_WIFI, eth, (uint16_t)len);
     }
 }
 

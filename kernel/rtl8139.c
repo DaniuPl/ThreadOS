@@ -167,7 +167,7 @@ static void rtl8139_receive(void)
         if ((status & 0x01) && payload <= sizeof(rx_scratch)) {
             memcpy(rx_scratch, p + 4, payload);
             rx_packets++;
-            net_rx(rx_scratch, payload);
+            net_rx_from(NET_CARD_RTL8139, rx_scratch, payload);
         }
 
         /* The next packet starts after alignment to 4 bytes */

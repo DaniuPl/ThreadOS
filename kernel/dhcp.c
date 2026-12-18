@@ -279,8 +279,22 @@ static void dhcp_thread(void *arg)
     int was = netdev_link();
 
     for (;;) {
-        int link = netdev_link();
         uint32_t now = pit_ticks();
+        /* Another card to go over (kernel/netdev.c): the cable pulled
+           out with Wi-Fi joined, or plugged in again. Another card is
+           another network as far as anything here knows, so what was
+           leased or fallen back to is let go, and the new one is asked
+           from the start - its link as it is now, not news */
+        if (netdev_choose()) {
+            net_set_config(0, 0, 0, 0);
+            start = now;
+            next = now;
+            gap = 5;
+            want = 1;
+            leased = 0;
+            was = netdev_link();
+        }
+        int link = netdev_link();
 
         if (link != was) {
             if (link > 0) {
@@ -317,7 +331,9 @@ static void dhcp_thread(void *arg)
         }
 
         if (want && (int32_t)(now - next) >= 0) {
-            if (dhcp_configure()) {
+            int answered = dhcp_configure();
+            netdev_dhcp_result(answered);
+            if (answered) {
                 leased = 1;
                 gap = 5;
                 /* Asked again when half of the lease is gone, which is

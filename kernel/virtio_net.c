@@ -170,8 +170,8 @@ static void receive_packets(void)
             len <= RX_BUFFER_SIZE &&
             rx_buffers[id][0] == 0 && rx_buffers[id][1] == 0) {
             rx_packets++;
-            net_rx(rx_buffers[id] + NET_HEADER_SIZE,
-                   (uint16_t)(len - NET_HEADER_SIZE));
+            net_rx_from(NET_CARD_VIRTIO, rx_buffers[id] + NET_HEADER_SIZE,
+                        (uint16_t)(len - NET_HEADER_SIZE));
         }
 
         rxq.avail_ring[rxq.avail_next % rxq.size] = (uint16_t)id;

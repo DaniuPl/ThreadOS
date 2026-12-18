@@ -186,7 +186,8 @@ int rtl8168_poll(void)
         if ((s & DESC_FS) && (s & DESC_LS) && !(s & RX_RES) &&
             len > 4 && len <= BUF_SIZE) {
             rx_packets++;
-            net_rx(rx_bufs[rx_current], (uint16_t)(len - 4));
+            net_rx_from(NET_CARD_RTL8168, rx_bufs[rx_current],
+                        (uint16_t)(len - 4));
             n++;
         }
         /* Back to the card, as it was given at the start */
