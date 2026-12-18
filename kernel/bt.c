@@ -70,6 +70,7 @@ _Static_assert(BT_INFO_DEVICES == DEVICES_MAX, "bt_info holds the list");
    that loses it every other search looks as if it had never been there */
 #define SCANS_KEPT  3
 #define NAME_MAX    32
+#define KEYS_MAX    8               /* devices paired, kept in .btkeys */
 #define ACL_DATA_MAX 1024
 
 /* Opcodes: the group in the upper six bits, the command in the lower
@@ -1131,6 +1132,25 @@ void bt_info_fill(struct bt_info *o)
         o->dev_paired[i] = bt_connected(o->dev_addr[i]) ? 2
                            : bt_paired(o->dev_addr[i]);
     }
+    /* Then the devices paired that the search did not hear. After a
+       restart nothing has been searched for, and the mouse and the
+       headphones paired before - connected again by themselves, or not
+       in reach - are still to be seen, and to be forgotten. */
+    o->kept_from = n;
+    char names[KEYS_MAX][NAME_MAX], addrs[KEYS_MAX][18];
+    int kept = bt_paired_list(names, addrs, KEYS_MAX);
+    for (int k = 0; k < kept && n < BT_INFO_DEVICES; k++) {
+        int listed = 0;
+        for (int i = 0; i < o->kept_from && !listed; i++)
+            listed = !strcmp(o->dev_addr[i], addrs[k]);
+        if (listed)
+            continue;
+        put_text(o->dev_addr[n], sizeof(o->dev_addr[n]), addrs[k]);
+        put_text(o->dev_name[n], sizeof(o->dev_name[n]), names[k]);
+        o->dev_paired[n] = bt_connected(addrs[k]) ? 2 : 1;
+        n++;
+    }
+    o->found = n;
     o->pair_state = bt_pair_state();
     o->pair_number = bt_pair_number();
     put_text(o->pair_name, sizeof(o->pair_name), bt_pair_name());
@@ -1495,7 +1515,6 @@ void bt_selftest(void)
 #define AUTH_MITM_DEDICATED 0x03
 
 #define KEYS_FILE ".btkeys"
-#define KEYS_MAX  8
 #define CONFIRM_MS 60000
 
 struct bt_key {

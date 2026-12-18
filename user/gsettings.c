@@ -75,7 +75,9 @@
 #define WIFI_SHEET_BTN_H 30
 #define WIFI_SHOW_W 52        /* Show, at the field's right end */
 #define BT_ROW_H 18           /* Bluetooth: a device's row */
-#define BT_PAIRED_X 280       /* ...where it says Paired */
+#define BT_RSSI_X 190         /* ...its signal, as heard in a search */
+#define BT_PAIRED_X 256       /* ...where it says Paired or Connected,
+                                 which must end inside the row */
 #define BT_PICK_W 336         /* ...and its width, picked */
 #define BT_ASK_H 40           /* Pair, or Yes and No, under the list */
 #define BT_ASK_YES_X 110      /* Yes, after the number */
@@ -689,6 +691,7 @@ static void fields_from_settings(void)
 #define A_WIFI_LEAVE 19
 #define A_WIFI_CANCEL 26          /* ...the sheet put away */
 #define A_WIFI_SHOW 27            /* ...its password in letters, or dots */
+#define A_WIFI_FORGET 28          /* ...a saved one forgotten */
 #define A_DEVICE 16               /* a device opened, or -1: the list */
 #define A_UNLOCK_PICK 13          /* the way the lock opens, chosen */
 #define A_UNLOCK_SAVE 14          /* ...and saved, with the password */
@@ -1414,6 +1417,7 @@ static struct wifi_info wfi;
 static int wifi_sheet;              /* the sheet is up */
 static char wifi_ssid[33];
 static int wifi_sec, wifi_rssi, wifi_hidden;
+static int wifi_saved;              /* joined before: its key is kept */
 static int wifi_sent;               /* Join pressed, the driver not done */
 static int wifi_short;              /* Join pressed with too short a password */
 static int wifi_show;               /* the password shown in letters */
@@ -1441,6 +1445,7 @@ static void wifi_open(int i)
     wifi_hidden = !w->ssid[0];
     wifi_sec = w->security & 3;
     wifi_rssi = w->rssi;
+    wifi_saved = w->saved;
     wifi_sheet = 1;
     wifi_sent = wifi_short = wifi_show = 0;
     wifi_said[0] = 0;
@@ -1449,6 +1454,25 @@ static void wifi_open(int i)
     print("[settings] wifi sheet ");
     print(wifi_hidden ? "(hidden)" : wifi_ssid);
     print("\n");
+}
+
+/* A saved network forgotten: its key gone from the disk, and the
+   network left when it is the one joined */
+static void wifi_forget(void)
+{
+    if (!wifi_sheet || !wifi_saved || wifi_sent)
+        return;
+    struct wifi_join j;
+    for (int i = 0; i < (int)sizeof(j); i++)
+        ((char *)&j)[i] = 0;
+    copy(j.ssid, wifi_ssid, sizeof(j.ssid));
+    int r = sys_wifi_forget(&j);
+    print(r == 0 ? "[settings] wifi forgot " : "[settings] wifi not saved: ");
+    print(wifi_ssid);
+    print("\n");
+    wifi_sheet = 0;
+    wifi_forget_password();
+    focus = -1;
 }
 
 static void wifi_close(void)
@@ -1467,8 +1491,10 @@ static void wifi_join(void)
         return;
     int n = len(fields[F_WIFIPW]);
     /* WPA's passphrase is 8 to 63 characters (802.11i, H.4): anything
-       else cannot be right, and the driver need not be asked */
-    if (wifi_sec >= WIFI_SEC_WPA && (n < 8 || n > 63)) {
+       else cannot be right, and the driver need not be asked - but a
+       saved network needs none typed: the driver has its key */
+    if (wifi_sec >= WIFI_SEC_WPA && (n < 8 || n > 63) &&
+        !(wifi_saved && n == 0)) {
         wifi_short = 1;
         wifi_said[0] = 0;
         return;
@@ -1755,6 +1781,10 @@ static int draw_wifi_driver(void)
             ud_text_l(win, sx, base, tag,
                       wfi.link == WIFI_LINK_UP ? l.good : DEV_AMBER,
                       UD_BOLD, px);
+        } else if (w->saved && w->ssid[0]) {
+            /* joined before: it is joined again by itself */
+            sx -= 16 + ud_width_l("Remembered", UD_SANS, px);
+            ud_text_l(win, sx, base, "Remembered", l.dim, UD_SANS, px);
         }
         char name[40];
         if (w->ssid[0]) {
@@ -1892,6 +1922,9 @@ static void draw_wifi_sheet(void)
                   l.dim, UD_SANS, 12);
         ud_text_l(win, fx, say + 16, "what is sent over it.", l.dim, UD_SANS,
                   12);
+    } else if (wifi_saved && !fields[F_WIFIPW][0]) {
+        ud_text_l(win, fx, say, "Remembered: Join needs no password.",
+                  l.dim, UD_SANS, 12);
     } else {
         ud_text_l(win, fx, say, "Enter joins, Escape cancels.", l.dim,
                   UD_SANS, 12);
@@ -1905,6 +1938,16 @@ static void draw_wifi_sheet(void)
                    "Cancel", PU_SECONDARY, PU_TR);
     hot(cx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H, A_WIFI_CANCEL, 0,
         (const char *)0, (const char *)0);
+    /* a saved one can be forgotten: on the far left, away from Join */
+    if (wifi_saved && !wifi_hidden) {
+        int gx = sx + 20;
+        pu_draw_button(win, &l, gx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H,
+                       "Forget", PU_SECONDARY,
+                       PU_TR | (wifi_sent ? PU_OFF : 0));
+        if (!wifi_sent)
+            hot(gx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H, A_WIFI_FORGET, 0,
+                (const char *)0, (const char *)0);
+    }
     if (!wifi_hidden) {
         pu_draw_button(win, &l, jx, by, WIFI_SHEET_BTN_W, WIFI_SHEET_BTN_H,
                        "Join", PU_PRIMARY, PU_TR | (wifi_sent ? PU_OFF : 0));
@@ -2177,8 +2220,14 @@ static void draw_bluetooth(void)
                 bti.dev_name[i][0] ? bti.dev_name[i]
                 : bti.dev_kind[i][0] ? bti.dev_kind[i] : bti.dev_addr[i],
                 l.text, UD_SANS, UD_PX);
-        ud_text(win, pane_x + 220, base, rssi, l.dim, UD_SANS, UD_PX);
-        if (bti.dev_paired[i])
+        /* one paired but not heard in the search has no signal to say */
+        if (i < bti.kept_from)
+            ud_text(win, pane_x + BT_RSSI_X, base, rssi, l.dim, UD_SANS,
+                    UD_PX);
+        if (bti.dev_paired[i] == 2)
+            ud_text_l(win, pane_x + BT_PAIRED_X, base, "Connected", l.good,
+                      UD_SANS, UD_PX);
+        else if (bti.dev_paired[i])
             ud_text_l(win, pane_x + BT_PAIRED_X, base, "Paired", l.dim,
                       UD_SANS, UD_PX);
         hot(pane_x - 6, y, BT_PICK_W, BT_ROW_H, A_BT_PICK, i,
@@ -2864,6 +2913,9 @@ static void click(int x, int y)
             break;
         case A_WIFI_CANCEL:
             wifi_close();
+            break;
+        case A_WIFI_FORGET:
+            wifi_forget();
             break;
         case A_WIFI_SHOW:
             wifi_show = !wifi_show;

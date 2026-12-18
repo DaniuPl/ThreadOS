@@ -157,7 +157,7 @@ SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pm
             mouse desktop welcome acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
             e1000 rtl8168 virtio_net netdev smp random hid hidin gatt btkind sbc a2dp sound iwlwifi acpios power \
-            devices uvc ipc wpa wlan vol
+            devices uvc ipc wpa wlan vol wifinets
 OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/switch64.o \
           $(BUILD)/64/kmain64.o $(BUILD)/64/idt64.o $(BUILD)/64/isr64.o \

@@ -58,12 +58,13 @@ SCENARIOS = (
     ("rfkill", "the radio switch off", 10),
     ("scan", "a scan of the networks around", 8),
     ("nofile", "no firmware file on the system", 4),
-    ("join", "joining a WPA2 network and passing data", 17),
+    ("join", "joining a WPA2 network and passing data", 19),
     ("join-badpass", "joining with a wrong password", 6),
     ("join-5ghz", "joining a WPA2 network on 5 GHz, as hostapd beacons "
-     "there", 17),
+     "there", 19),
     ("join-crash", "the firmware crashing while joining: told at its step, "
      "the card restarted, three times at most", 11),
+    ("rejoin", "a network joined before, joined again by itself", 11),
 )
 
 
@@ -78,20 +79,22 @@ def build(work):
         shutil.copy(os.path.join(HW, "iwl", "include", name), inc)
     shutil.copy(os.path.join(ROOT, "kernel", "include", "iwlwifi.h"), inc)
     shutil.copy(os.path.join(ROOT, "kernel", "include", "wifi_info.h"), inc)
+    shutil.copy(os.path.join(ROOT, "kernel", "include", "wifinets.h"), inc)
     for name in ("wpa.h", "wlan.h"):
         shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
     udir = os.path.join(work, "user")
     os.makedirs(udir)
     for name in ("uwpa.h", "uaes.h", "usha1.h", "uapi.h"):
         shutil.copy(os.path.join(ROOT, "user", name), udir)
-    for name in ("wpa.c", "wlan.c"):
+    for name in ("wpa.c", "wlan.c", "wifinets.c"):
         shutil.copy(os.path.join(ROOT, "kernel", name), kdir)
     for name in ("devices.h", "device_info.h"):
         shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
     shutil.copy(os.path.join(HW, "devices_rec.c"), kdir)
     shutil.copy(os.path.join(HW, "devices_rec.h"), work)
-    shutil.copy(os.path.join(HW, "iwl", "paging64.h"),
-                os.path.join(work, "kernel64"))
+    for name in ("paging64.h", "task64.h"):
+        shutil.copy(os.path.join(HW, "iwl", name),
+                    os.path.join(work, "kernel64"))
     driver = os.path.join(ROOT, "kernel", "iwlwifi.c")
     if not os.path.exists(driver):
         print("there is no kernel/iwlwifi.c")
@@ -111,6 +114,7 @@ def build(work):
          os.path.join(kdir, "iwlwifi.c"), os.path.join(work, "iwl_model.c"),
          os.path.join(kdir, "devices_rec.c"),
          os.path.join(kdir, "wpa.c"), os.path.join(kdir, "wlan.c"),
+         os.path.join(kdir, "wifinets.c"),
          os.path.join(work, "iwl", "card.c"), os.path.join(work, "iwl", "fw.c"),
          os.path.join(work, "iwl", "ap.c"), os.path.join(work, "wpa_ap.c"),
          "-lcrypto"],

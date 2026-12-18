@@ -25,7 +25,7 @@ struct wifi_net {
     int8_t rssi;                /* dBm */
     uint8_t channel;
     uint8_t security;           /* WIFI_SEC_* */
-    uint8_t reserved;
+    uint8_t saved;              /* joined before: kept, joined by itself */
 };
 
 struct wifi_info {

@@ -159,7 +159,8 @@
    in the background -> 0 / -1 */
 #define SYS64_BT 99
 /* Wi-Fi: a1 = 0 fills *(struct wifi_info *)a2, a1 = 1 starts a scan in
-   the background -> 0 / -1 */
+   the background, 2 starts a join (struct wifi_join *a2), 3 leaves, 4
+   forgets a kept network (a2's ssid) -> 0 / -1 */
 #define SYS64_WIFI 100
 /* The Device Manager: device a1 of the machine into a2 (struct
    device_info); 1 = there was one, 0 = past the end */

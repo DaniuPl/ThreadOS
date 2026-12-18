@@ -1701,6 +1701,9 @@ static void rt_command(const struct cmd *c)
         if (want_len(c, 4, "REMOVE_STA_CMD_API_S_VER_2"))
             answer_status(c, 1);
         fj.sta = 0;
+        /* the station's keys go with it, as the firmware's do: a join
+           after this one installs its own */
+        fj.tk_set = fj.gtk_set = 0;
         break;
     case 0x08:
         if (c->len == 36 && rd32(c->data + 4) == 2) {

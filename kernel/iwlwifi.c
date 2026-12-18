@@ -64,6 +64,7 @@
 #include "include/io.h"
 #include "include/wlan.h"
 #include "include/wpa.h"
+#include "include/wifinets.h"
 #include "include/net.h"
 #include "include/dhcp.h"
 #include "include/random.h"
@@ -3350,6 +3351,7 @@ void iwlwifi_info_fill(struct wifi_info *o)
         w->rssi = bss[best].rssi;
         w->channel = bss[best].channel;
         w->security = bss[best].security;
+        w->saved = wifinet_key(bss[best].ssid, 0) >= 0;
     }
 }
 
@@ -4161,7 +4163,12 @@ static void undo_join(void)
     eapol_early_len = 0;
 }
 
-static int join_steps(const char *password)
+/* With the password typed, or with the key kept from the last time
+   (kernel/wifinets.c): pmk is the key when have_pmk, and is made from
+   the password otherwise - left in pmk either way, for the network to
+   be kept with once joined */
+static int join_steps(const char *password, uint8_t pmk[WPA_PMK_LEN],
+                      int have_pmk)
 {
     struct wlan_bss_info *b = &link.info;
     if (!b->channel || !b->beacon_int) {
@@ -4180,19 +4187,20 @@ static int join_steps(const char *password)
                 "CCMP and a password");
             return IWL_ERR_STATE;
         }
-        uint32_t pl = 0;
-        while (password && password[pl])
-            pl++;
-        if (pl < 8 || pl > 63) {
-            why("a WPA2 password has 8 to 63 characters");
-            return IWL_ERR_STATE;
+        if (!have_pmk) {
+            uint32_t pl = 0;
+            while (password && password[pl])
+                pl++;
+            if (pl < 8 || pl > 63) {
+                why("a WPA2 password has 8 to 63 characters");
+                return IWL_ERR_STATE;
+            }
+            wpa_password_pmk(password, b->ssid, b->ssid_len, pmk);
         }
-        uint8_t pmk[WPA_PMK_LEN], snonce[WPA_NONCE_LEN];
-        wpa_password_pmk(password, b->ssid, b->ssid_len, pmk);
+        uint8_t snonce[WPA_NONCE_LEN];
         random_bytes(snonce, sizeof(snonce));
         wpa_begin(&link.wpa, pmk, b->bssid, st.mac, b->rsn, b->rsn_len,
                   snonce);
-        memset(pmk, 0, sizeof(pmk));
         link.secure = 1;
     }
     link.state = IWLWIFI_LINK_JOINING;
@@ -4266,7 +4274,9 @@ static int join_steps(const char *password)
     return IWL_OK;
 }
 
-int iwlwifi_join_now(const uint8_t bssid[6], const char *password)
+/* The join itself, with a password or a key kept (pmk, or 0) */
+static int join_bssid(const uint8_t bssid[6], const char *password,
+                      const uint8_t *kept)
 {
     if (st.stage != IWL_STAGE_READY)
         return IWL_ERR_STATE;
@@ -4287,8 +4297,12 @@ int iwlwifi_join_now(const uint8_t bssid[6], const char *password)
     char name[40];
     fmt(name, sizeof(name), "%s", bss[k].ssid);
     link_say("joining ", name);
-    int r = join_steps(password);
+    uint8_t pmk[WPA_PMK_LEN];
+    if (kept)
+        memcpy(pmk, kept, sizeof(pmk));
+    int r = join_steps(password, pmk, kept != 0);
     if (r != IWL_OK) {
+        memset(pmk, 0, sizeof(pmk));
         link_say("not joined: ", reason);
         char keep[sizeof(reason)];
         memcpy(keep, reason, sizeof(keep));
@@ -4304,8 +4318,18 @@ int iwlwifi_join_now(const uint8_t bssid[6], const char *password)
     }
     link_say("joined ", name);
     st.last_error[0] = 0;
+    /* Kept for the next time: a password that worked, or a network
+       that needs none (a new password typed over a kept key replaces
+       it) */
+    wifinet_remember(bss[k].ssid, link.secure ? pmk : 0);
+    memset(pmk, 0, sizeof(pmk));
     dhcp_start();
     return IWL_OK;
+}
+
+int iwlwifi_join_now(const uint8_t bssid[6], const char *password)
+{
+    return join_bssid(bssid, password, 0);
 }
 
 /* --- the network layer's side ------------------------------------------ */
@@ -4382,7 +4406,10 @@ uint32_t iwlwifi_tx_packets(void)
     return link.tx_frames;
 }
 
-/* From other threads: the driver's thread does the joining */
+/* From other threads: the driver's thread does the joining. A leave
+   is 1 when somebody left (nothing is joined again by itself until a
+   join is asked for), 2 when the network was forgotten (another kept
+   one may be joined). */
 static volatile int join_wanted, leave_wanted, join_result;
 static volatile uint32_t join_gen;
 static char join_ssid[33], join_password[64];
@@ -4403,6 +4430,19 @@ int iwlwifi_join_start(const char *ssid, const char *password)
     join_said[0] = 0;
     join_wanted = 1;
     return 0;
+}
+
+int iwlwifi_forget(const char *ssid)
+{
+    int r = wifinet_forget(ssid);
+    char now[33];
+    if (r == 0 && link.state != IWLWIFI_LINK_DOWN &&
+        link.idx < n_bss) {
+        copy_text(now, sizeof(now), bss[link.idx].ssid);
+        if (!strcmp(now, ssid))
+            leave_wanted = 2;
+    }
+    return r;
 }
 
 int iwlwifi_join(const char *ssid, const char *password)
@@ -4453,21 +4493,58 @@ static int join_by_name(void)
         fmt(st.last_error, sizeof(st.last_error), "%s", reason);
         return IWL_ERR_STATE;
     }
-    r = iwlwifi_join_now(bss[best].bssid, join_password);
+    /* No password given: the key kept from the last time, if any */
+    uint8_t pmk[WPA_PMK_LEN];
+    int kept = !join_password[0] && wifinet_key(join_ssid, pmk) == 1;
+    r = join_bssid(bss[best].bssid, join_password, kept ? pmk : 0);
     memset(join_password, 0, sizeof(join_password));
+    memset(pmk, 0, sizeof(pmk));
     return r;
+}
+
+/* Networks joined before are joined again by themselves: when the card
+   is up, when the link was lost or the firmware restarted, and while
+   none is in reach, a look every AUTO_GAP_S. Not after somebody left
+   the network, until they ask for a join again: leaving is a choice. */
+#define AUTO_GAP_S 30
+static int auto_off;
+static uint32_t auto_at;            /* pit_ticks() of the next look */
+
+static void auto_join(void)
+{
+    auto_at = pit_ticks() + AUTO_GAP_S * 100;
+    if (iwlwifi_scan_now() < 0)
+        return;
+    int best = -1;
+    for (int i = 0; i < n_bss; i++)
+        if (bss[i].ssid_len && wifinet_key(bss[i].ssid, 0) >= 0 &&
+            (best < 0 || bss[i].rssi > bss[best].rssi))
+            best = i;
+    if (best < 0)
+        return;
+    uint8_t pmk[WPA_PMK_LEN];
+    int kind = wifinet_key(bss[best].ssid, pmk);
+    char name[33];
+    copy_text(name, sizeof(name), bss[best].ssid);
+    say("[wifi] %s was joined before: joining it again\n", name);
+    int r = join_bssid(bss[best].bssid, 0, kind == 1 ? pmk : 0);
+    memset(pmk, 0, sizeof(pmk));
+    if (r != IWL_OK)
+        say("[wifi] %s not joined again: %s\n", name, st.last_error);
 }
 
 static void link_service(void)
 {
     if (join_wanted) {
         join_wanted = 0;
+        auto_off = 0;
         join_result = join_by_name();
         if (join_result != IWL_OK)
             fmt(join_said, sizeof(join_said), "%s", st.last_error);
         join_gen++;
     }
     if (leave_wanted) {
+        auto_off = leave_wanted == 1;
         leave_wanted = 0;
         if (link.state != IWLWIFI_LINK_DOWN || link.queues_on)
             undo_join();
@@ -4478,7 +4555,12 @@ static void link_service(void)
     else if (link.queues_on && link.state == IWLWIFI_LINK_DOWN) {
         link_say("the link is down", 0);
         undo_join();
+        auto_at = pit_ticks();      /* a kept network: joined again at once */
     }
+    if (!join_wanted && !auto_off && st.stage == IWL_STAGE_READY &&
+        link.state == IWLWIFI_LINK_DOWN && !link.queues_on &&
+        (int32_t)(pit_ticks() - auto_at) >= 0 && wifinet_count() > 0)
+        auto_join();
 }
 
 /* What the driver's thread is at between steps: a crash then is told
@@ -4514,6 +4596,7 @@ static void restart_after_crash(void)
     wpa_end(&link.wpa);
     memset(&link, 0, sizeof(link));
     eapol_early_len = 0;
+    auto_at = pit_ticks();          /* a kept network: joined again at once */
     spin_lock(&txq_soft_lock);
     txq_soft_tail = txq_soft_head;
     spin_unlock(&txq_soft_lock);

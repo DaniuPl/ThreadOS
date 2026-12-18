@@ -19,7 +19,7 @@ struct wifi_net {
     int8_t rssi;
     uint8_t channel;
     uint8_t security;
-    uint8_t reserved;
+    uint8_t saved;              /* joined before: kept, joined by itself */
 };
 
 struct wifi_info {
@@ -44,6 +44,7 @@ struct wifi_info {
 #define WIFI_SEARCH 1
 #define WIFI_JOIN 2             /* starts joining; WIFI_INFO says how it went */
 #define WIFI_LEAVE 3
+#define WIFI_FORGET 4           /* a kept network, by its name (struct wifi_join) */
 
 #define WIFI_LINK_DOWN 0
 #define WIFI_LINK_JOINING 1
@@ -65,6 +66,12 @@ static inline int sys_wifi(int op, struct wifi_info *out)
 static inline int sys_wifi_join(const struct wifi_join *j)
 {
     return (int)syscall64(SYS64_WIFI, WIFI_JOIN, (int64_t)(uintptr_t)j);
+}
+
+/* 0 forgotten (and left, when joined), -1 it was not kept */
+static inline int sys_wifi_forget(const struct wifi_join *j)
+{
+    return (int)syscall64(SYS64_WIFI, WIFI_FORGET, (int64_t)(uintptr_t)j);
 }
 
 #endif

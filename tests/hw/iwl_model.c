@@ -47,6 +47,11 @@
 #include "kernel/include/net.h"
 #include "kernel/include/pci.h"
 #include "kernel/include/device_info.h"
+#include "kernel/include/wifinets.h"
+#include "kernel/include/fs.h"
+#include "kernel/include/kmutex.h"
+#include "kernel64/task64.h"
+#include <openssl/evp.h>
 #include "iwl/card.h"
 #include "iwl/ap.h"
 #include "devices_rec.h"
@@ -608,6 +613,119 @@ void random_bytes(void *out, uint32_t n)
         ((uint8_t *)out)[i] = (uint8_t)(0x5A ^ (i * 29));
 }
 
+/* --- the disk, as kernel/wifinets.c keeps the networks on it -------------------------- */
+
+/* user/userctl.h's levels: what the file is to be read and written as */
+#define USER_LEVEL_ADMIN 0
+#define USER_LEVEL_PLAIN 1
+
+/* One file, .wifinets; a boot and the next share it, as a disk does */
+static uint8_t disk[4096];
+static int disk_len = -1;               /* -1: there is no such file */
+static int disk_writes;
+static int cur_uid = 1000, cur_level = USER_LEVEL_PLAIN;
+
+int fs_ready(void) { return 1; }
+
+int fs_read(const char *name, void *buf, uint32_t max)
+{
+    if (strcmp(name, WIFINETS_FILE))
+        violation("a file other than %s read: %s", WIFINETS_FILE, name);
+    if (cur_uid != 0 || cur_level != USER_LEVEL_ADMIN)
+        violation("%s read without the system's rights (uid %d)", name,
+                  cur_uid);
+    if (disk_len < 0)
+        return -1;
+    uint32_t n = (uint32_t)disk_len < max ? (uint32_t)disk_len : max;
+    memcpy(buf, disk, n);
+    return (int)n;
+}
+
+int fs_write(const char *name, const void *data, uint32_t len)
+{
+    if (strcmp(name, WIFINETS_FILE))
+        violation("a file other than %s written: %s", WIFINETS_FILE, name);
+    if (cur_uid != 0 || cur_level != USER_LEVEL_ADMIN)
+        violation("%s written without the system's rights (uid %d): it "
+                  "would be the user's, and readable by them", name,
+                  cur_uid);
+    if (len > sizeof(disk))
+        len = sizeof(disk);
+    memcpy(disk, data, len);
+    disk_len = (int)len;
+    disk_writes++;
+    return (int)len;
+}
+
+int task64_level(void) { return cur_level; }
+void task64_set_level(int level) { cur_level = level; }
+int task64_uid(void) { return cur_uid; }
+void task64_set_uid(int uid) { cur_uid = uid; }
+
+void kmutex_lock(struct kmutex *m)
+{
+    if (m->held)
+        violation("the lock %s taken while held (a hang on the system)",
+                  m->name);
+    m->held = 1;
+}
+
+void kmutex_unlock(struct kmutex *m)
+{
+    if (!m->held)
+        violation("the lock %s let go while not held", m->name);
+    m->held = 0;
+}
+
+/* The file's layout, as kernel/wifinets.c's comment gives it, read and
+   made here on its own: "WIFINET1", then 8 places of 96 bytes - used,
+   secure, two spare, the order (LE32), the name (33), the PMK (32) */
+#define PLACE 96
+#define PLACES 8
+
+static const uint8_t *disk_place(const char *ssid)
+{
+    if (disk_len != 8 + PLACES * PLACE || memcmp(disk, "WIFINET1", 8))
+        return 0;
+    for (int i = 0; i < PLACES; i++) {
+        const uint8_t *p = disk + 8 + i * PLACE;
+        if (p[0] && !strncmp((const char *)p + 8, ssid, 33))
+            return p;
+    }
+    return 0;
+}
+
+static void disk_keep(const char *ssid, const uint8_t pmk[32])
+{
+    memset(disk, 0, sizeof(disk));
+    memcpy(disk, "WIFINET1", 8);
+    uint8_t *p = disk + 8;
+    p[0] = 1;
+    p[1] = 1;
+    p[4] = 7;                           /* the order: any */
+    memcpy(p + 8, ssid, strlen(ssid));
+    memcpy(p + 8 + 33, pmk, 32);
+    disk_len = 8 + PLACES * PLACE;
+}
+
+/* The PMK as OpenSSL makes it: PBKDF2-HMAC-SHA1, the name as the salt,
+   4096 rounds, 32 bytes (802.11i H.4) */
+static void openssl_pmk(const char *password, const char *ssid,
+                        uint8_t pmk[32])
+{
+    PKCS5_PBKDF2_HMAC_SHA1(password, (int)strlen(password),
+                           (const unsigned char *)ssid, (int)strlen(ssid),
+                           4096, 32, pmk);
+}
+
+static int disk_has(const void *what, size_t n)
+{
+    for (int i = 0; disk_len > 0 && i + (int)n <= disk_len; i++)
+        if (!memcmp(disk + i, what, n))
+            return 1;
+    return 0;
+}
+
 static int join_run(const char *password)
 {
     volatile int r = -999;
@@ -667,6 +785,16 @@ static void scenario_join(int rc)
           "index", fj.gtk_set && !memcmp(fj.gtk, aps.gtk, 16) &&
           fj.gtk_idx == aps.gtk_idx);
     check("join: DHCP asked for once joined", dhcp_asked == 1);
+    uint8_t pmk[32];
+    openssl_pmk(ap_password, ap_ssid, pmk);
+    const uint8_t *kept = disk_place(ap_ssid);
+    check("join: the network kept on the disk (.wifinets, written once, "
+          "with the system's rights) with the key OpenSSL makes of the "
+          "password and its name",
+          kept && kept[1] == 1 && !memcmp(kept + 8 + 33, pmk, 32) &&
+          disk_writes == 1);
+    check("join: the password itself is nowhere in the file",
+          disk_len > 0 && !disk_has(ap_password, strlen(ap_password)));
     if (r != IWL_OK)
         return;
 
@@ -752,6 +880,77 @@ static void scenario_badpass(int rc)
           !fj.tk_set && !fj.gtk_set);
     check("wrong password: everything set up was taken down again",
           !fj.sta && !fj.mac_added && !fj.bound && dhcp_asked == 0);
+}
+
+/* The disk from the last boot has the network: the driver joins it
+   by itself, again when the access point sends it away, not after it
+   was left on purpose, with Join and no password typed, never once it
+   is forgotten; a kept key the network no longer takes (its password
+   changed) is tried again, but no more than every 30 s */
+static void scenario_rejoin(int rc)
+{
+    check("rejoin: the card came up first", rc == IWL_OK);
+    if (rc != IWL_OK)
+        return;
+    uint8_t pmk[32];
+    openssl_pmk(ap_password, ap_ssid, pmk);
+    disk_keep(ap_ssid, pmk);
+    ap_reset(nvm_mac);
+    serve(15000);
+    check("rejoin: with nothing asked, the network on the disk is joined - "
+          "the four-way handshake done with the kept key, the access "
+          "point's TK in the card",
+          iwlwifi_link_state() == IWLWIFI_LINK_UP && aps.assoc == 1 &&
+          aps.msg4_ok && fj.tk_set && !memcmp(fj.tk, aps.tk, 16));
+    check("rejoin: it says so, and DHCP is asked",
+          log_find("^\\[wifi\\] ThreadOS-Home was joined before: joining "
+                   "it again$") >= 0 && dhcp_asked == 1);
+
+    ap_deauth();
+    serve(15000);
+    printf("  after the access point sent it away: link %d, %d "
+           "associations\n", iwlwifi_link_state(), aps.assoc);
+    check("rejoin: sent away by the access point, it joins again at once",
+          iwlwifi_link_state() == IWLWIFI_LINK_UP && aps.assoc == 2 &&
+          dhcp_asked == 2);
+
+    iwlwifi_leave();
+    serve(70000);
+    check("rejoin: left on purpose, it stays left (70 s)",
+          iwlwifi_link_state() == IWLWIFI_LINK_DOWN && aps.auth == 2);
+
+    iwlwifi_join_start(ap_ssid, "");
+    serve(15000);
+    check("rejoin: Join with no password typed (Settings, on a remembered "
+          "network) joins with the kept key",
+          iwlwifi_link_state() == IWLWIFI_LINK_UP && aps.assoc == 3 &&
+          !iwlwifi_join_error()[0]);
+
+    int forgot = iwlwifi_forget(ap_ssid);
+    serve(70000);
+    check("rejoin: forgotten - left, gone from the disk, not joined again "
+          "(70 s)", forgot == 0 && iwlwifi_link_state() ==
+          IWLWIFI_LINK_DOWN && disk_len == 8 + PLACES * PLACE &&
+          !disk_place(ap_ssid) && aps.auth == 3);
+    check("rejoin: forgetting one that is not kept says so",
+          iwlwifi_forget("Nobody's") == -1);
+
+    /* As if joined with the old password, which has since changed */
+    uint8_t old[32];
+    openssl_pmk("the old password", ap_ssid, old);
+    wifinet_remember(ap_ssid, old);
+    int refused = aps.msg2_refused;
+    serve(20000);
+    int tries = aps.auth - 3;
+    serve(15000);
+    printf("  a key no longer taken: %d try in 20 s, %d in 35 s\n", tries,
+           aps.auth - 3);
+    check("rejoin: a kept key the network refuses is not joined, and is "
+          "tried again after 30 s, not sooner",
+          iwlwifi_link_state() == IWLWIFI_LINK_DOWN && tries == 1 &&
+          aps.auth - 3 == 2 && aps.msg2_refused > refused &&
+          log_find("^\\[wifi\\] ThreadOS-Home not joined again: the "
+                   "four-way handshake") >= 0);
 }
 
 /* The firmware's watchdog fires as the driver joins - the laptop's
@@ -1107,7 +1306,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, (char *)0, _IONBF, 0);
     if (argc < 3) {
         fprintf(stderr, "usage: %s ok|nofw-ack|assert|rfkill|scan|nofile|join|join-badpass|"
-                "join-5ghz|join-crash <ucode>\n",
+                "join-5ghz|join-crash|rejoin <ucode>\n",
                 argv[0]);
         return 2;
     }
@@ -1129,6 +1328,8 @@ int main(int argc, char **argv)
         scenario = SC_BADPASS;
     else if (!strcmp(argv[1], "join-crash"))
         scenario = SC_JOINCRASH;
+    else if (!strcmp(argv[1], "rejoin"))
+        scenario = SC_REJOIN;
     else if (!strcmp(argv[1], "join-5ghz")) {
         scenario = SC_JOIN5;
         home_channel = 36;
@@ -1217,6 +1418,9 @@ int main(int argc, char **argv)
         break;
     case SC_JOINCRASH:
         scenario_joincrash(rc);
+        break;
+    case SC_REJOIN:
+        scenario_rejoin(rc);
         break;
     case SC_JOIN:
     case SC_JOIN5:

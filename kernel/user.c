@@ -2,6 +2,7 @@
    are kept as salted PBKDF2 hashes in a kernel-owned file. */
 
 #include "include/user.h"
+#include "include/wifinets.h"
 #include "include/config.h"
 #include "include/fs.h"
 #include "include/string.h"
@@ -956,7 +957,8 @@ int user_set_password_for(const char *name, const char *password,
 int user_is_system_file(const char *name)
 {
     static const char *files[] = { "system.cfg", "swap.sys", "icons.pos",
-                                   "update.key", USER_DB_FILE };
+                                   "update.key", USER_DB_FILE,
+                                   WIFINETS_FILE };
     for (int i = 0; i < (int)(sizeof(files) / sizeof(files[0])); i++)
         if (!strcmp(name, files[i]))
             return 1;

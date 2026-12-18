@@ -33,6 +33,10 @@ struct bt_info {
     /* What a device with no name says it is, for its row instead of
        its address: "Apple headphones", in the system's language */
     char dev_kind[BT_INFO_DEVICES][32];
+    /* The rows from here on are devices paired that the last search
+       did not hear (after a restart, before any search, every one):
+       listed from what is kept on the disk, with no signal to show */
+    int32_t kept_from;
 };
 
 #endif

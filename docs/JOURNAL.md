@@ -15215,3 +15215,51 @@ works and is checked by `make test`.
       in anew; the bar's card saying which is in use; the first start,
       on the USB card's lease, saying no cable is in. The kernel
       before this change fails it.
+- [x] **Wi-Fi networks and Bluetooth devices are remembered** (kernel/
+      wifinets.c, iwlwifi.c, bt.c, user.c, kernel64/syscall64.c,
+      shell64.c, user/gsettings.c, tests/hw/iwl; t_iwlwifi,
+      t_wifisaved, t_btkept)
+      A network joined once had to be joined again, password and all,
+      after every restart. Now a successful join keeps the network in
+      .wifinets: its name and, for a WPA2 one, the 32-byte key the
+      password makes (PBKDF2 over the name, which the handshake needs
+      and the password is only a way to), never the password itself.
+      The file is a system file like .btkeys: written by the kernel as
+      root, mode 0600, eight places, the least recently joined given
+      up for a new one. The driver's thread joins by itself: with no
+      join asked for and no link, it scans and joins the loudest
+      network it remembers - at once when the card is up, at once
+      when the link is lost or the firmware restarted, else every 30
+      s - and stays away after the user's Leave until a join is asked
+      for again. A wrong kept key costs one try per 30 s. In Settings
+      a remembered network says "Remembered", its sheet joins it with
+      the field empty and has Forget; the shell has `wifi saved` and
+      `wifi forget <name>`, and a fourth op of the Wi-Fi call forgets
+      (leaving the network if it is the joined one).
+      Bluetooth already kept its link keys and connected headphones and
+      HID devices again after a restart; what was missing was seeing
+      it. Settings listed only what the last search heard: the devices
+      paired are now listed after those, without a signal (none was
+      heard), and a connected one says "Connected" in the colour of
+      things that work. The columns moved left so that word ends
+      inside a 500-pixel window; at 280 it ran past the edge.
+      The host model of t_iwlwifi was made truer to join again: the AP
+      model sends a deauthentication, each association has a handshake
+      of its own, and the firmware model drops a station's keys with
+      the station; it now has a disk of its own and fails the run on a
+      write as anyone but root. Its new scenario "rejoin" checks the
+      join by itself with the kept key (the key compared with
+      OpenSSL's PBKDF2), the join again at once after a deauth, no
+      join for 70 s after Leave, Join with an empty password, Forget
+      (left, off the disk, not joined again), and a wrong key tried
+      once in 20 s; removing the call, the kept key or the remember
+      line fails 14, 2 and 8 of its checks. t_wifisaved boots a disk
+      whose .wifinets was written by Python's hashlib, reads the
+      Remembered tag and the sheet off the screen, forgets one network
+      in Settings and one in the shell, and reads the file back with
+      debugfs: no key, name or password left. t_btkept pairs the
+      headphones and a phone, boots again on the same disk with the
+      adapter given the old keys, finds both listed with no search -
+      the headphones Connected, the phone Paired - forgets the phone
+      in Settings and finds only the headphones' key in .btkeys. The
+      kernel before this change fails both.

@@ -61,6 +61,7 @@
 #include "../kernel/include/sound.h"
 #include "../kernel/include/bt.h"
 #include "../kernel/include/iwlwifi.h"
+#include "../kernel/include/wifinets.h"
 #include "../kernel/include/fbcon.h"
 #include "../kernel/include/net.h"
 #include "../kernel/include/tcp.h"
@@ -672,13 +673,12 @@ static void cmd_wifi(void)
         printk("  network:  %s\n", link[iwlwifi_link_state() & 3]);
     if (s->stage == IWL_STAGE_READY)
         printk("( 'wifi scan' - the networks around; 'wifi join <name> "
-               "[password]' )\n");
+               "[password]'; 'wifi saved' )\n");
 }
 
-/* 'wifi join <name> [password]': a name with spaces goes in quotes */
-static void cmd_wifi_join(const char *arg)
+/* A network's name as typed: one with spaces goes in quotes */
+static const char *wifi_name_arg(const char *arg, char ssid[33])
 {
-    static char ssid[33], password[64];
     uint32_t n = 0;
     while (*arg == ' ')
         arg++;
@@ -695,7 +695,16 @@ static void cmd_wifi_join(const char *arg)
     ssid[n] = 0;
     while (*arg == ' ')
         arg++;
-    n = 0;
+    return arg;
+}
+
+/* 'wifi join <name> [password]': without a password, the one kept from
+   the last time */
+static void cmd_wifi_join(const char *arg)
+{
+    static char ssid[33], password[64];
+    arg = wifi_name_arg(arg, ssid);
+    uint32_t n = 0;
     while (*arg && n < 63)
         password[n++] = *arg++;
     password[n] = 0;
@@ -711,6 +720,37 @@ static void cmd_wifi_join(const char *arg)
     else
         printk("wifi: not joined: %s\n",
                why[0] ? why : iwlwifi_state()->last_error);
+}
+
+/* 'wifi saved': the networks joined before, which are joined again by
+   themselves */
+static void cmd_wifi_saved(void)
+{
+    int n = wifinet_count();
+    if (!n) {
+        printk("wifi: no networks saved\n");
+        return;
+    }
+    printk("wifi: %d network(s) saved, joined by themselves when in "
+           "reach:\n", n);
+    char name[33];
+    for (int i = 0; wifinet_name(i, name); i++)
+        printk("  %s%s\n", name, wifinet_key(name, 0) ? "" : " (open)");
+}
+
+/* 'wifi forget <name>' */
+static void cmd_wifi_forget(const char *arg)
+{
+    char ssid[33];
+    wifi_name_arg(arg, ssid);
+    if (!ssid[0]) {
+        printk("usage: wifi forget <name>\n");
+        return;
+    }
+    if (iwlwifi_forget(ssid) == 0)
+        printk("wifi: forgot %s\n", ssid);
+    else
+        printk("wifi: %s was not saved\n", ssid);
 }
 
 /* 'wifi scan': every channel the card may use, and what was heard */
@@ -1601,6 +1641,10 @@ static void execute(const char *line)
     } else if (!strcmp(line, "wifi leave")) {
         iwlwifi_leave();
         printk("wifi: left the network\n");
+    } else if (!strcmp(line, "wifi saved")) {
+        cmd_wifi_saved();
+    } else if (starts_with(line, "wifi forget ")) {
+        cmd_wifi_forget(line + sizeof("wifi forget ") - 1);
     } else if (!strcmp(line, "font")) {
         fonts_command("");
     } else if (starts_with(line, "font ")) {

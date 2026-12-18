@@ -47,6 +47,17 @@ static int mgmt(uint8_t *f, uint8_t fc)
     return 24;
 }
 
+/* The access point sends the station away - a deauthentication,
+   reason 2 (its authentication no longer valid), as an access point
+   that restarts or drops its stations does */
+void ap_deauth(void)
+{
+    uint8_t out[32];
+    int k = mgmt(out, 0xC0);
+    put16(out + k, 2);
+    fw_air_rx(out, (uint32_t)(k + 2), 0);
+}
+
 /* An EAPOL frame to the station, as a data frame from the DS */
 static void send_eapol(const uint8_t *e, int n)
 {
@@ -171,6 +182,9 @@ void ap_frame(const uint8_t *f, uint32_t n)
         }
         aps.assoc++;
         fj.assoc_answered = 1;
+        /* every association has a four-way handshake of its own: a
+           station back after it was sent away starts from message 1 */
+        aps.msg2_ok = aps.msg4_ok = 0;
         int k = mgmt(out, 0x10);
         put16(out + k, 0x0411);             /* ESS, privacy, short slot */
         put16(out + k + 2, 0);

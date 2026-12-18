@@ -227,8 +227,13 @@ int iwlwifi_join_start(const char *ssid, const char *password);
 /* The same on the driver's thread (or a test standing in for it), by
    the network's BSSID */
 int iwlwifi_join_now(const uint8_t bssid[6], const char *password);
-/* Leaves the network */
+/* Leaves the network; nothing is joined again by itself until a join
+   is asked for */
 void iwlwifi_leave(void);
+/* Forgets a network joined before (kernel/wifinets.c), and leaves it
+   when it is the one joined. 0 forgotten, -1 it was not kept. Without
+   a card too: what is kept is on the disk. */
+int iwlwifi_forget(const char *ssid);
 int iwlwifi_link_state(void);           /* IWLWIFI_LINK_* */
 
 /* For the network layer (kernel/netdev.c): an Ethernet frame out (it

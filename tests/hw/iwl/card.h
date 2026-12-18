@@ -43,7 +43,8 @@
 #define EVLOG_PTR  0x00812800u
 
 enum scenario { SC_OK, SC_NOFW_ACK, SC_ASSERT, SC_RFKILL, SC_SCAN,
-                SC_NOFILE, SC_JOIN, SC_BADPASS, SC_JOIN5, SC_JOINCRASH };
+                SC_NOFILE, SC_JOIN, SC_BADPASS, SC_JOIN5, SC_JOINCRASH,
+                SC_REJOIN };
 extern int scenario;
 /* join-crash: how many PHY context moves crash the firmware (-1: all) */
 extern int crash_at_move;

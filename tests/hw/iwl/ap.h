@@ -23,6 +23,8 @@ struct ap_state {
 extern struct ap_state aps;
 
 void ap_reset(const uint8_t sta[6]);
+/* The station sent away (a deauthentication) */
+void ap_deauth(void);
 /* A frame the station sent, as on the air (header and body; for one the
    card encrypts, the plaintext with its CCMP header) */
 void ap_frame(const uint8_t *f, uint32_t n);
