@@ -15557,3 +15557,48 @@ works and is checked by `make test`.
       Results: t_wininput 51/51. Negative control, the kernel without
       input_step and the raw-key handler: 32 checks failed (no key ups
       or downs, no moves, buttons, motion, focus or capture).
+- [x] **OpenGL: Mesa 26.3 with OSMesa, softpipe and llvmpipe** (third_party/mesa, apps/mesa, libc/overlay/src/ldso/dlopen.c, `make mesa`; t_gl)
+      Minecraft draws with OpenGL 3.3 core, through LWJGL, and ThreadOS
+      has no GPU driver: the GL is Mesa's, drawing in software into a
+      program's own memory. Mesa dropped its off-screen frontend, OSMesa,
+      in 25.1, so apps/mesa/osmesa.c is Mesa 25.0.7's brought to 26.3's
+      internals (the frontend's new screen and drawable interfaces), and
+      a program links -lOSMesa: one archive of Mesa's GL, the GLSL and
+      NIR compilers, both of gallium's software drivers and the parts of
+      LLVM llvmpipe uses (`make mesa`, not in the default build; Mesa's
+      build needs python3-mako on the host). softpipe interprets
+      shaders; llvmpipe compiles them to x86-64 with LLVM 23 while the
+      program runs, and is the one fast enough for a game: OpenGL 4.6
+      core.
+      Two things stood between llvmpipe and its first shader:
+        - LLVM's JIT opens the program itself (dlopen(NULL)) before
+          anything else, and a static musl program answered "Dynamic
+          loading not supported". dlopen(NULL) now always gives the
+          program back - it is there whether or not it carries a table
+          of its symbols for dlsym (only java does).
+        - ThreadOS runs code only from memory asked for as code when it
+          was mapped, and LLVM maps code read-write and makes it
+          executable with mprotect afterwards, which ThreadOS refuses -
+          and MCJIT does not look at the answer, so the shader faulted
+          on its first instruction. apps/mesa/patches gives llvmpipe's
+          memory manager a mapper that asks for code memory executable
+          from the start, as apps/java/patches does for HotSpot's code
+          cache.
+      Mesa's copy of the DRM interface wants two Linux headers on a
+      Linux target (apps/mesa/include), and LLVM's system_error object
+      from libstdc++ meets cxxrt.o's, so a GL program links with
+      --allow-multiple-definition and cxxrt.o first, as WebKit's do.
+      gltest (libc/tests/gltest.c) asks for what Minecraft asks for - a
+      core 3.3 context, GLSL 330, vertex arrays, a texture, a depth
+      buffer - and checks every pixel of four scenes against values
+      worked out by hand: the clear colour; a triangle coloured by where
+      each pixel is (its edges' pixels left out); two squares at two
+      depths, the near one drawn first; an 8x8 texture sampled nearest.
+      t_gl runs it with each driver and checks that each says who it is
+      (so one driver cannot pass twice).
+      Results: t_gl 18/18, softpipe and llvmpipe (llvmpipe's four
+      scenes in 1.8 s under QEMU). Negative controls: osmesa.c not
+      turning the picture bottom row first - 8 checks failed (triangle,
+      depth, texture and the end, with each driver); before the two
+      fixes, llvmpipe died in the JIT's creation and then on its first
+      shader's first instruction - its 8 checks failed.

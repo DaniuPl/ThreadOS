@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa
 
 all: kernel64
 
@@ -2456,6 +2456,150 @@ $(PY_SDK)/done.stamp: $(PY_OBJ)/python
 	touch $@
 
 python: $(PY_SDK)/done.stamp
+
+# --- Mesa: OpenGL for programs ------------------------------------------
+# Mesa's release (third_party/README.md), built for ThreadOS as static
+# libraries: the GL state tracker, the GLSL and NIR compilers, and
+# gallium's software drivers - llvmpipe, which compiles each shader to
+# x86-64 code with LLVM as the program hands it over, and softpipe,
+# which interprets them. No window system (GLX, EGL, GBM, DRI): a
+# program gets its context from OSMesa (apps/mesa/osmesa.c), the
+# off-screen frontend Mesa dropped in 25.1 and ThreadOS keeps, and
+# draws into memory of its own, which it shows in a window. The result
+# is one library, libOSMesa.a, with LLVM inside, and osmesa.pc beside
+# it in the libraries' tree; the GL headers go there too.
+#
+# LLVM is the compiler's (third_party/llvm, built for ThreadOS above).
+# Mesa looks for it through llvm-config, which LLVM's build makes only
+# for the machine it runs on, so Mesa is given it as the meson
+# subproject its own build falls back to: one file, written here, that
+# names LLVM's headers and says LLVM is built without RTTI (Mesa's C++
+# must then be too). Mesa's build runs Python with Mako to generate
+# code; the host needs python3-mako. Hours with LLVM, so not in the
+# default build: `make mesa`.
+MESA_VER     := 26.3.2
+MESA_SHA256  := a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d
+MESA_PARTS   := $(sort $(wildcard third_party/mesa/mesa-$(MESA_VER).tar.xz.*))
+# What ThreadOS needs changed in Mesa (apps/mesa/patches: llvmpipe's JIT
+# code mapped executable from the start)
+MESA_PATCHES := $(sort $(wildcard apps/mesa/patches/*.patch))
+MESA_DIR     := $(BUILD)/mesa
+MESA_SRC     := $(MESA_DIR)/mesa-$(MESA_VER)
+MESA_OBJ     := $(MESA_DIR)/$(TCPU)
+MESA_A       := $(LIBS64)/lib/libOSMesa.a
+# The parts of LLVM llvmpipe and its draw module call for (Mesa's
+# llvm_modules for x86-64: MCJIT, not ORC, and the native back end)
+MESA_LLVM    := MCJIT X86CodeGen X86AsmParser X86Disassembler X86Desc \
+                X86Info BitWriter Coroutines Passes MCDisassembler \
+                ExecutionEngine InstCombine ScalarOpts TransformUtils Core
+# The static libraries of Mesa's build that make GL: not its standalone
+# GLSL compiler, whose scaffolding stands in for parts of Mesa
+MESA_LIBS    := mesa/libmesa.a mesa/libmesa_sse41.a \
+                mesa/glapi/glapi/libglapi_bridge.a \
+                mesa/glapi/shared-glapi/libglapi.a \
+                gallium/auxiliary/libgallium.a \
+                gallium/auxiliary/libgalliumvl_stub.a \
+                gallium/drivers/llvmpipe/libllvmpipe.a \
+                gallium/drivers/softpipe/libsoftpipe.a \
+                gallium/winsys/sw/null/libws_null.a \
+                compiler/glsl/libglsl.a compiler/glsl/glcpp/libglcpp.a \
+                compiler/glsl/libglsl_util.a compiler/nir/libnir.a \
+                compiler/spirv/libvtn.a compiler/libcompiler.a \
+                util/libmesa_util.a util/libmesa_util_simd.a \
+                util/libmesa_util_clflush.a util/libmesa_util_clflushopt.a \
+                util/blake3/libblake3.a c11/impl/libmesa_util_c11.a
+
+$(MESA_SRC)/unpacked.stamp: $(MESA_PARTS) $(MESA_PATCHES)
+	cat $(MESA_PARTS) | sha256sum | grep -q '^$(MESA_SHA256) ' || \
+	    { echo "third_party/mesa: the parts are not Mesa $(MESA_VER)'s archive"; exit 1; }
+	rm -rf $(MESA_SRC) && mkdir -p $(MESA_DIR)
+	cat $(MESA_PARTS) | tar -xJf - -C $(MESA_DIR)
+	for p in $(MESA_PATCHES); do \
+	    patch -s -d $(MESA_SRC) -p1 < $$p || exit 1; done
+	touch $@
+
+# LLVM's libraries alone, from the compiler's build directory
+$(LLVM_OBJ)/mesa-llvm.stamp: $(LLVM_OBJ)/build.ninja
+	ninja -C $(LLVM_OBJ) $(MESA_LLVM:%=LLVM%) > $(LLVM_OBJ)/mesa-llvm.log \
+	    || { tail -40 $(LLVM_OBJ)/mesa-llvm.log; exit 1; }
+	touch $@
+
+# Mesa's C++ links with LLVM, so is built without RTTI as LLVM is.
+# Downloads are off: meson would fetch what it misses (expat, zlib)
+# from the network. apps/mesa/include has the two Linux headers Mesa's
+# copy of the DRM interface asks for on a Linux target, which llvmpipe
+# includes for the pixel format codes.
+$(MESA_OBJ)/build.ninja: $(MESA_SRC)/unpacked.stamp $(LLVM_OBJ)/mesa-llvm.stamp \
+                         $(MESON_CROSS) $(MESON_CROSS_CXX) $(LIBS64_ZLIB) \
+                         apps/mesa/include/linux/types.h \
+                         apps/mesa/include/asm/ioctl.h
+	mkdir -p $(MESA_SRC)/subprojects/llvm
+	printf "project('llvm', 'cpp', version : '%s')\ndep_llvm = declare_dependency(\n  compile_args : ['-I%s', '-I%s'],\n  version : '%s')\nhas_rtti = false\n" \
+	    $(LLVM_VER) $(abspath $(LLVM_SRC))/llvm/include \
+	    $(abspath $(LLVM_OBJ))/include $(LLVM_VER) \
+	    > $(MESA_SRC)/subprojects/llvm/meson.build
+	rm -rf $(MESA_OBJ)
+	meson setup $(MESA_OBJ) $(MESA_SRC) --wrap-mode=nodownload \
+	    --force-fallback-for=llvm \
+	    --cross-file $(abspath $(MESON_CROSS)) \
+	    --cross-file $(abspath $(MESON_CROSS_CXX)) \
+	    -Dbuildtype=release -Db_ndebug=true -Dcpp_rtti=false \
+	    -Dc_args=-I$(abspath apps/mesa/include) \
+	    -Dcpp_args=-I$(abspath apps/mesa/include) \
+	    -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+	    -Dglvnd=disabled -Dopengl=true -Dgles1=disabled -Dgles2=disabled \
+	    -Dgallium-drivers=llvmpipe,softpipe -Dvulkan-drivers= \
+	    -Dgallium-va=disabled -Dgallium-rusticl=false \
+	    -Dllvm=enabled -Dshared-llvm=disabled -Dshader-cache=disabled \
+	    -Dvalgrind=disabled -Dlibunwind=disabled -Dzstd=disabled \
+	    -Dxmlconfig=disabled -Dexpat=disabled -Dlmsensors=disabled \
+	    -Dmicrosoft-clc=disabled -Dbuild-tests=false -Dtools= \
+	    > $(MESA_DIR)/setup.log 2>&1 || { tail -40 $(MESA_DIR)/setup.log; exit 1; }
+
+# OSMesa is compiled with the flags of Mesa's own state tracker
+# (apps/mesa/cflags.py, quoted for the shell - some macros' values are
+# strings in quotes, hence the eval), and goes into one archive with
+# Mesa's libraries and LLVM's, which a program links as -lOSMesa.
+# Mesa's C11 threads call pthread_mutexattr_* through weak references,
+# which do not pull musl's from libc.a: osmesa.pc names them.
+$(MESA_A): $(MESA_OBJ)/build.ninja apps/mesa/osmesa.c apps/mesa/GL/osmesa.h \
+           apps/mesa/cflags.py $(TOS_CC)
+	ninja -C $(MESA_OBJ) $(MESA_LIBS:%=src/%) > $(MESA_DIR)/ninja.log \
+	    || { grep -A20 FAILED $(MESA_DIR)/ninja.log | head -60; exit 1; }
+	eval $(TOS_CC) $$(python3 apps/mesa/cflags.py $(MESA_OBJ)) \
+	    -I$(MESA_SRC)/src/gallium/drivers -I$(MESA_SRC)/src/gallium/winsys \
+	    -I$(MESA_SRC)/src/mesa/glapi -Iapps/mesa \
+	    -DGALLIUM_LLVMPIPE -DGALLIUM_SOFTPIPE -Wall -Wno-unused-variable \
+	    -c apps/mesa/osmesa.c -o $(MESA_DIR)/osmesa.o
+	mkdir -p $(LIBS64)/lib/pkgconfig $(LIBS64)/include/GL $(LIBS64)/include/KHR
+	rm -f $@
+	{ echo "create $@"; echo "addmod $(MESA_DIR)/osmesa.o"; \
+	  for a in $(MESA_LIBS); do echo "addlib $(MESA_OBJ)/src/$$a"; done; \
+	  for a in $(LLVM_OBJ)/lib/libLLVM*.a; do echo "addlib $$a"; done; \
+	  echo save; echo end; } | $(AR) -M
+	cp $(MESA_SRC)/include/GL/gl.h $(MESA_SRC)/include/GL/glext.h \
+	    $(MESA_SRC)/include/GL/glcorearb.h apps/mesa/GL/osmesa.h \
+	    $(LIBS64)/include/GL/
+	cp $(MESA_SRC)/include/KHR/khrplatform.h $(LIBS64)/include/KHR/
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: osmesa\nDescription: Mesa off-screen rendering: OpenGL with llvmpipe and softpipe\nVersion: %s\nLibs: -L$${libdir} -Wl,-u,pthread_mutexattr_init,-u,pthread_mutexattr_settype,-u,pthread_mutexattr_destroy -lOSMesa -lz -lm\nCflags: -I$${includedir}\n' \
+	    $(abspath $(LIBS64)) $(MESA_VER) > $(LIBS64)/lib/pkgconfig/osmesa.pc
+
+mesa: $(MESA_A)
+
+# gltest: OpenGL through OSMesa on ThreadOS, drawn with both drivers and
+# held by t_gl to pixels worked out by hand. Mesa is C++: the C++
+# runtime goes in after it. LLVM's std::error_code pulls libstdc++'s
+# system_error object in, with a std::__throw_system_error of its own
+# beside cxxrt.o's - the first, cxxrt.o's, is the one wanted, as in
+# WebKit's programs (apps/webkit/threados.cmake).
+$(BUILD)/user64/gltest.elf: libc/tests/gltest.c $(MESA_A) $(TOS_CC) $(LIBC64) \
+                            $(BUILD)/libc64/cxxrt.o | $(BUILD)/user64
+	$(TOS_CC) -O2 -Wall -Wextra -c -o $(MESA_DIR)/gltest.o $< \
+	    $$($(LIBS64_PC) pkg-config --cflags osmesa)
+	$(TOS_CC) -s -Wl,--gc-sections -Wl,--allow-multiple-definition \
+	    -o $@ $(MESA_DIR)/gltest.o \
+	    $$($(LIBS64_PC) pkg-config --static --libs osmesa) \
+	    $(BUILD)/libc64/cxxrt.o $(LIBSTDCXX)
 
 # --- Java: OpenJDK ------------------------------------------------------
 # OpenJDK 25's release (third_party/README.md): HotSpot with both of its

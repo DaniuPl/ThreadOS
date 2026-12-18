@@ -1,0 +1,63 @@
+JIT code mapped executable from the start (ThreadOS)
+
+llvmpipe compiles shaders with LLVM's MCJIT, whose section memory
+manager maps code read-write, writes it, and makes it executable with
+mprotect when the module is finalized. ThreadOS runs code only from
+memory asked for as code when it was mapped (USER64_EXEC_BASE's
+window); mprotect cannot make other memory executable, says EACCES,
+and MCJIT does not look at the answer - the first shader then faults
+on its first instruction. The default memory manager gets a mapper
+that asks for code memory readable, writable and executable from the
+start, and does everything else as LLVM's default mapper does; the
+finalize then narrows it to read and execute as before.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -661,12 +661,46 @@
+    ShaderMemoryManager::freeGeneratedCode(code);
+ }
+ 
++/*
++ * ThreadOS: code runs only from memory that was asked for as code when
++ * it was mapped, and mprotect cannot make other memory executable later.
++ * LLVM's section manager maps code read-write and makes it executable
++ * when it is finalized, so memory for code is asked for executable from
++ * the start; the rest is done as LLVM does it.
++ */
++class ExecutableCodeMapper : public llvm::SectionMemoryManager::MemoryMapper {
++public:
++   llvm::sys::MemoryBlock
++   allocateMappedMemory(llvm::SectionMemoryManager::AllocationPurpose Purpose,
++                        size_t NumBytes,
++                        const llvm::sys::MemoryBlock *const NearBlock,
++                        unsigned Flags, std::error_code &EC) override {
++      if (Purpose == llvm::SectionMemoryManager::AllocationPurpose::Code)
++         Flags |= llvm::sys::Memory::MF_EXEC;
++      return llvm::sys::Memory::allocateMappedMemory(NumBytes, NearBlock,
++                                                     Flags, EC);
++   }
++
++   std::error_code
++   protectMappedMemory(const llvm::sys::MemoryBlock &Block,
++                       unsigned Flags) override {
++      return llvm::sys::Memory::protectMappedMemory(Block, Flags);
++   }
++
++   std::error_code
++   releaseMappedMemory(llvm::sys::MemoryBlock &M) override {
++      return llvm::sys::Memory::releaseMappedMemory(M);
++   }
++};
++
++static ExecutableCodeMapper executable_code_mapper;
++
+ extern "C"
+ LLVMMCJITMemoryManagerRef
+ lp_get_default_memory_manager()
+ {
+    BaseMemoryManager *mm;
+-   mm = new llvm::SectionMemoryManager();
++   mm = new llvm::SectionMemoryManager(&executable_code_mapper);
+    return reinterpret_cast<LLVMMCJITMemoryManagerRef>(mm);
+ }
+ 

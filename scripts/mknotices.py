@@ -107,6 +107,18 @@ SOURCES = {
     "gstreamer": [("gstreamer/*.tar.xz", "COPYING", "file")],
     "opus": [("opus/opus-*.tar.gz", "COPYING", "file")],
     "brotli-rfc7932": [("brotli-rfc7932", "README.md", "file")],
+    # docs/license.rst says how Mesa is licensed: MIT, the core, and
+    # each file's SPDX tag for the rest. Of what ThreadOS builds, BLAKE3
+    # (src/util/blake3) is Apache-2.0, the C11 threads BSL-1.0 and the
+    # soft floating point Berkeley's own; OSMesa, which Mesa dropped and
+    # ThreadOS keeps (apps/mesa), is MIT, as its header says
+    "mesa": [("mesa/mesa-*.tar.xz", p, "file") for p in (
+        "docs/license.rst", "licenses/MIT", "licenses/Apache-2.0",
+        "licenses/BSL-1.0")] + [
+        ("mesa/mesa-*.tar.xz", "src/util/softfloat.c", "comment"),
+        ("mesa/mesa-*.tar.xz", "OSMesa (apps/mesa/osmesa.c, from Mesa "
+         "25.0.7): Copyright (c) 2013 Brian Paul, under the MIT licence "
+         "above.", "note")],
     "llvm": [("llvm/llvm-project-*.src.tar.xz", p, "file") for p in (
         "llvm/LICENSE.TXT",
         "llvm/lib/Support/COPYRIGHT.regex",
