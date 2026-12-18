@@ -15301,3 +15301,139 @@ works and is checked by `make test`.
       faults, threads, swap64, shm64 and the library groups pass;
       swapruns fails on this machine with the kernel before this
       change too.
+- [x] **Java: OpenJDK 25 built for ThreadOS** (third_party/openjdk/,
+      apps/java/, Makefile, libc/overlay/src/ldso/,
+      libc/overlay/src/threados/syscall.c, scripts/mknotices.py;
+      t_java)
+      ThreadOS ran no Java. OpenJDK 25.0.5.1 is now in the tree: the
+      release's source, without its test suites, under GPL-2.0 with the
+      Classpath Exception. `make java` builds it with ThreadOS's musl
+      into build/java-sdk, laid out as an installed system has it:
+      /usr/lib/jvm/java-25, with /usr/bin/java a link into it. It is
+      not part of the default build. It takes an hour on four cores
+      and needs a boot JDK of the same release (BOOT_JDK).
+      Why 25: it is the release Minecraft 26.1 requires, and the first
+      with the static JDK image (JDK-8339480). That image is one
+      program, java, with HotSpot and every native library of the JDK
+      linked in. ThreadOS loads no shared objects, so nothing else
+      would run here.
+      OpenJDK's own make builds it, configured for x86_64-linux-musl
+      (its musl port). It is configured without:
+        - ZGC and Shenandoah, whose heaps are mapped more than once;
+        - JVMCI and the flight recorder;
+        - X11 (it is headless).
+      Its compiler is a front, apps/java/jdk-cc.in, in front of
+      threados-cc:
+        - a shared library is made as an archive of its objects, and
+          -lNAME finds that archive;
+        - C++ is linked with libstdc++ and cxxrt;
+        - java's --export-dynamic link is done twice. The second link
+          adds a table of the symbols the first one exported, which is
+          how the JDK finds its native methods by name.
+        - That link also keeps four functions of the C library that
+          HotSpot only looks up by name. Without sched_getcpu it calls
+          Linux's vsyscall page and dies at 0xffffffffff600800.
+      Two patches (apps/java/patches) and a few linux/*.h headers
+      cover the rest:
+        - no CUPS and no ALSA under musl;
+        - the code cache reserved executable, since ThreadOS runs code
+          only from memory that was mapped as code.
+      The C library learned what a static JVM asks of it:
+        - dlopen(NULL) and dlsym search the program's table.
+        - dladdr answers addresses in the program's code with its
+          file and the nearest symbol below them.
+        - readlink("/proc/self/exe") finds the program's file again
+          the way the kernel found it (argv[0], /usr/bin, every link
+          resolved). HotSpot takes its home from this.
+        - A read of a file now returns everything asked for, up to the
+          end of the file, as Linux does. The kernel moves 4096 bytes
+          per call, and jimage reads a whole class with one pread.
+          Before, java stopped at "Unknown constant tag 0 in class file
+          java/lang/String".
+        - A shared read-only map of a file is the private copy. A
+          write to the file afterwards is the only thing that could
+          tell the two apart. The JDK's class library, lib/modules
+          (137 MB), is mapped this way.
+      t_java puts the SDK on a disk, boots ThreadOS and runs the
+      following. It then reads jprog.out off the disk.
+        - java -version.
+        - java.home, which must be found through /usr/bin/java.
+        - JProg.java, run from source. Its 51 lines must be, in order,
+          what the same release of OpenJDK prints on this machine's
+          Linux. JProg covers: big integers and floating point, Unicode
+          and regular expressions, streams, records with pattern
+          matching, method handles, loops hot enough for both JITs, the
+          exceptions HotSpot finds through faults (a stack overflow
+          twice), eight threads, a pool and a thousand virtual threads,
+          400 MiB through the garbage collector, SHA-2, SHA-3, HMAC,
+          AES-GCM, Ed25519 and gzip, dates in Warsaw and New York,
+          files, and TCP to a server on the host.
+        - JBad.java, which must fail with its file and line, and code 1.
+      Results:
+        - It passes all 9 checks in about two minutes.
+        - With the kernel from before mprotect it fails 6 of them
+          ("unknown system call 143", the heap not committed).
+        - Each change to the C library above was seen failing before
+          it was made.
+        - The groups of the musl libraries pass with the changed C
+          library. jsc's check that DFG compiled each function failed
+          on a loaded machine, as it did before this change.
+      Open: sometimes a JVM reference goes stale after a GC.
+        - When to expect it: only with dense preemption - QEMU's
+          -icount shift=6 (2 runs of 10), or a host running three other
+          machines (2 runs of 7). A normal run does not show it.
+        - What happens: javac stops with "not primitive: float". The
+          float mirror moved in a young collection, and Float.TYPE and
+          a MethodType's return type no longer agree. Once it ended in
+          a crash in DefNewGeneration::copy_to_survivor_space instead.
+        - Ruled out so far: the vector state on a switch (the kernel
+          saves it with fxsave and never enables AVX); the signal
+          frame and its return (iretq, all registers); the FS base;
+          stacks of threads that ended themselves.
+        - Not seen with C1 alone (6 runs), C2 alone (6), the
+          interpreter alone (4) or heap verification around every
+          collection (6). At 2 in 10 that is too few runs to rule any
+          of them in or out. It is being looked for.
+      Still to do:
+        - javac as a program of its own. For now `java -m
+          jdk.compiler` compiles, and java runs source files.
+        - lib/modules is read whole when java starts, not mapped page
+          by page.
+        - os.name says "ThreadOS".
+        - A pkg package.
+        - The ARM64 build.
+- [x] **pread and pwrite at an offset, from several threads at once**
+      (kernel64/syscall64.c, libc/overlay/src/threados/syscall.c,
+      libc/tests/preadrace.c; t_libc)
+      The C library made pread and pwrite out of lseek, read and lseek.
+      A thread stopped between those calls went on from wherever
+      another thread had just put the descriptor's place. It then read
+      another part of the file, and afterwards left the place somewhere
+      neither had asked for. HotSpot loads every class it reads from
+      lib/modules with one pread on one descriptor, from whichever
+      thread needs it.
+      Two new calls fix this:
+        - T_PREAD (144) and T_PWRITE (145) read and write at the offset
+          they are given, a page per call. The descriptor's place is
+          not touched.
+        - Like read and write, they go through a copy and do not hold
+          the big lock.
+        - The library loops over them until the count is reached or the
+          file ends, as do_read does.
+        - A pipe answers ESPIPE.
+        - A kernel without the calls (ARM64's, so far) gets the old way.
+      libc/tests/preadrace.c:
+        - Four threads make 3000 preads each, through one descriptor,
+          of up to 9000 bytes at their own offsets. Every byte is
+          checked against the offset it should have come from.
+        - Four more threads pwrite a quarter each of a second file, in
+          pieces.
+        - Both times the descriptor's place must stay where it was put.
+        - Then the edges: the end of the file, an offset of -1, a pipe,
+          a closed descriptor, and a write past the end.
+      Results:
+        - t_libc compares its ten lines with its glibc build on this
+          machine, and they match.
+        - With the kernel from before this change (the library then
+          falls back to lseek), 4 reads got another offset's bytes and
+          the place ended at 651214 instead of 12345.

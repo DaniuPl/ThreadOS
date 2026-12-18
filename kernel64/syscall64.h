@@ -284,6 +284,11 @@ struct machstat64 {
    runs code), -3 when the range is not memory the program was given
    there, -4 when no more ranges can be remembered (kernel64/paging64.c) */
 #define SYS64_PROTECT 143
+/* pread and pwrite: a1 = descriptor, a2 = buffer, a3 = length (4096 at
+   most), a4 = offset; the descriptor's own place stays as it was -> the
+   count, -1, or -2 for a descriptor with no place (a pipe: ESPIPE) */
+#define SYS64_PREAD   144
+#define SYS64_PWRITE  145
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

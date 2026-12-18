@@ -42,7 +42,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/ioctl.h>
@@ -57,6 +59,7 @@
 #include <sys/wait.h>
 #include "syscall.h"
 #include "kstat.h"
+#include "libc.h"
 
 /* src/threados/socket.c: sockets, poll and select, and descriptors that
    are not the kernel's */
@@ -129,6 +132,8 @@ void __tos_crash_kill(long target, int thread, void *frame, void *from);
 #define T_PROTECT  143               /* (at, len, PROT_*): 0, -2 EACCES,
                                         -3 not the mapping area, -4 full;
                                         -1 from a kernel without it */
+#define T_PREAD    144               /* (fd, buf, len, offset), the fd's */
+#define T_PWRITE   145               /* place left: -2 ESPIPE */
 #define T_IPC      105
 #define T_FDCTL    106               /* FD_CLOEXEC: (fd, -1 ask / 0 / 1) */
 #define T_SIGMASK  110               /* (how, bits, &old) */
@@ -420,6 +425,24 @@ static long do_read(int fd, void *buf, size_t n)
 	   wait reads the way a socket does) */
 	if (k == K_USOCK || (k == K_PIPE_R && (flags_of(fd) & O_NONBLOCK)))
 		return __tos_unix(SYS_read, fd, (long)buf, n, 0, 0, 0);
+	/* A file gives all that was asked for, up to its end, as Linux's
+	   does: the kernel moves a page at a time, and a program that
+	   reads a class out of an archive with one pread (OpenJDK's
+	   jimage) takes what came back for the whole of it. A console or
+	   a pipe gives what it has. */
+	if (k == K_FILE) {
+		size_t done = 0;
+		while (done < n) {
+			size_t part = n - done > T_CHUNK ? T_CHUNK : n - done;
+			long r = tos(T_READ, fd, (long)buf + done, part, 0);
+			if (r < 0)
+				return done ? (long)done : -EIO;
+			done += r;
+			if ((size_t)r < part)
+				break;               /* its end */
+		}
+		return done;
+	}
 	if (n > T_CHUNK)
 		n = T_CHUNK;
 	long r = tos(T_READ, fd, (long)buf, n, 0);
@@ -453,6 +476,54 @@ static long do_write(int fd, const void *buf, size_t n)
 			return k == K_PIPE_W ? -EPIPE : r == 0 ? -ENOSPC : -EIO;
 		}
 		done += r;
+	}
+	return done;
+}
+
+/* pread and pwrite, by the kernel at the offset given, a page per call
+   (T_PREAD, T_PWRITE): the descriptor's place is not moved, so two
+   threads reading one file at once - HotSpot loading classes out of
+   lib/modules - read what each asked for. Made of lseek, read and
+   lseek, one thread's read could go on from where another had just
+   moved the place. A file gives all that was asked, up to its end, as
+   do_read does. -ENOSYS: a kernel without the calls (ARM64's, so far),
+   and the caller makes them of lseek as before. */
+static long do_pread(int reading, int fd, void *buf, size_t n, long off)
+{
+	if (fd < 0 || fd >= T_FDS)
+		return -EBADF;
+	if (off < 0)
+		return -EINVAL;
+	int k = kind_of(fd);
+	if (k < 0)
+		return -EBADF;
+	if (k != K_FILE && k != K_MEMFD && k != K_NULL)
+		return k == K_NONE && fd > 2 ? -EBADF : -ESPIPE;
+	if (!n)
+		return 0;
+	touch(buf, n);
+	size_t done = 0;
+	while (done < n) {
+		size_t part = n - done > T_CHUNK ? T_CHUNK : n - done;
+		long r = tos(reading ? T_PREAD : T_PWRITE, fd, (long)buf + done,
+		             part, off + (long)done);
+		if (r < 0) {
+			if (done)
+				break;
+			if (r == -2)
+				return -ESPIPE;
+			/* -1 from the first call: an error, or a kernel that
+			   does not know the call; the old way tells which */
+			return -ENOSYS;
+		}
+		if (!r) {
+			if (done || reading)
+				break;           /* the end of the file */
+			return -ENOSPC;
+		}
+		done += r;
+		if ((size_t)r < part && reading)
+			break;
 	}
 	return done;
 }
@@ -1029,11 +1100,56 @@ static long do_utimens(int fd, const char *path, const struct timespec *t)
 	return path_call(T_UTIMES, path, (long)out, 0, 0);
 }
 
+/* /proc/self/exe: the file the program was started from, as Linux
+   gives it - every link on the way resolved. ThreadOS has no /proc, but
+   the kernel finds a program by its name the way kernel/prog.c says -
+   a bare name in the initrd, then in /usr/bin, then where the task
+   stands; a path where it points - and the same search over argv[0]
+   finds the file again. A program of the initrd has none (ENOENT),
+   unless /usr/bin has one of its name too, which the library, blind to
+   the initrd, then names. A JVM finds its home so (OpenJDK's launcher
+   and the dladdr of src/ldso). */
+static long self_exe(char *buf, long size)
+{
+	const char *arg = __progname_full;
+	char path[PATH_MAX], real[PATH_MAX];
+	struct kstat st;
+
+	if (!arg || !*arg)
+		return -ENOENT;
+	if (!strchr(arg, '/')) {
+		static const char dir[] = "/usr/bin/";
+		size_t n = strlen(arg);
+		if (n < sizeof(path) - sizeof(dir)) {
+			memcpy(path, dir, sizeof(dir) - 1);
+			memcpy(path + sizeof(dir) - 1, arg, n + 1);
+			if (do_stat(path, &st) == 0)
+				arg = path;
+		}
+	}
+	/* realpath leaves EINVAL in errno from each part that is not a
+	   link; the call this answers sets errno only if it fails */
+	int was = errno;
+	if (!realpath(arg, real)) {
+		long e = -errno;
+		errno = was;
+		return e;
+	}
+	errno = was;
+	size_t n = strlen(real);
+	if (n > (size_t)size)
+		n = size;
+	memcpy(buf, real, n);
+	return n;
+}
+
 static long do_readlink(const char *path, char *buf, long size)
 {
 	if (size <= 0)
 		return -EINVAL;
 	touch(buf, size);
+	if (path && !strcmp(path, "/proc/self/exe"))
+		return self_exe(buf, size);
 	return path_call(T_READLINK, path, (long)buf, size, -EINVAL);
 }
 
@@ -1409,8 +1525,9 @@ static long map_code(unsigned long len)
    checks a font is usable by mapping it, and with every map of a file
    refused it took no font of the system's for its own and drew all
    text with fallbacks: right letters, but metrics of nought, and so
-   list markers with no height. A shared mapping of a file is still
-   refused; there is no page cache here to share. */
+   list markers with no height. A shared mapping of a file that may be
+   written is still refused - there is no page cache here to share; a
+   read-only one is the same copy (do_mmap). */
 static long map_copy(int fd, unsigned long len, long off)
 {
 	if (off < 0 || (off & 4095))
@@ -1499,7 +1616,11 @@ static long do_mmap(unsigned long addr, unsigned long len, int prot,
 	if (!(flags & MAP_ANONYMOUS)) {
 		if (kind_of(fd) == K_MEMFD)
 			return map_memfd(fd, len, flags, off);
-		if ((flags & 3) != MAP_PRIVATE)
+		/* Shared and read-only is the file's bytes as a private
+		   copy is - only a write to the file after the mapping
+		   would tell the two apart. OpenJDK maps its class library
+		   (lib/modules) so. */
+		if ((flags & 3) != MAP_PRIVATE && (prot & PROT_WRITE))
 			return -ENODEV;
 		r = map_copy(fd, len, off);
 	} else if (prot & PROT_EXEC) {
@@ -1987,10 +2108,13 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_writev:     return do_writev(a, (const struct iovec *)b, c);
 	case SYS_pread64:
 	case SYS_pwrite64: {
+		long r = do_pread(n == SYS_pread64, a, (void *)b, c, d);
+		if (r != -ENOSYS)
+			return r;
 		long at = do_lseek(a, 0, SEEK_CUR);
 		if (at < 0)
 			return at;
-		long r = do_lseek(a, d, SEEK_SET);
+		r = do_lseek(a, d, SEEK_SET);
 		if (r < 0)
 			return r;
 		r = n == SYS_pread64 ? do_read(a, (void *)b, c)

@@ -46,6 +46,7 @@ as code of our own around it (`apps/js`).
 | `brotli-rfc7932/` | Brotli's fixed data - the static dictionary, the word transforms and the context tables of RFC 7932 - for ThreadOS's own WOFF2 decoder (`user/ubrotli.h`) | libbrotlicommon 1.1.0 | MIT (`README.md`) | Debian's libbrotli1 1.1.0, dumped unchanged (the static dictionary's SHA-256 in `README.md`) |
 | `llvm/` | The LLVM project: clang, a C and C++ compiler, lld, a linker, the binary tools beside them (`llvm-ar`, `nm`, `objdump`, `objcopy`, `size`, `readelf`) and compiler-rt's builtins - a compiler that runs on ThreadOS (`llvm-project-23.1.6.src.tar.xz`, in four parts `.0` to `.3`) | 23.1.6 | Apache-2.0 with LLVM Exceptions (`llvm/LICENSE.TXT`; the regular expressions in `llvm/lib/Support/` BSD-style, `COPYRIGHT.regex`; BLAKE3 CC0-1.0 or Apache-2.0, `llvm/lib/Support/BLAKE3/LICENSE`) | https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/llvm-project-23.1.6.src.tar.xz (SHA-256 `d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da` of the whole, computed on download; its signature, `llvm-project-23.1.6.src.tar.xz.sig` on the release page, checked against LLVM's release keys, https://releases.llvm.org/release-keys.asc: a good signature by Tobias Hieta, key `D574BD5D1D0E98895E3BF90044F2485E45D59042`) |
 | `python/` | CPython, the Python language's interpreter and its standard library (`Python-3.15.3.tar.xz`), with what it carries inside: libmpdec (`decimal`), expat (XML), mimalloc and the HACL* digests | 3.15.3 | PSF-2.0 (`LICENSE`; `Doc/license.rst` repeats it and adds the notices of the software inside - libmpdec BSD-2-Clause, expat MIT, mimalloc MIT and others; HACL* MIT, the header of each `Modules/_hacl/` file) | https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz (SHA-256 `56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8`, computed on download; its Sigstore bundle, `Python-3.15.3.tar.xz.sigstore` beside it, verified with `sigstore verify identity` as signed by hugo@python.org through https://github.com/login/oauth - the release manager and issuer python.org lists for 3.15) |
+| `openjdk/` | OpenJDK, Java SE's reference implementation: the HotSpot virtual machine (its interpreter and both JITs), the class library and the tools (`javac`, `jar`, `jshell`), with the native libraries it carries inside - zlib, libjpeg, giflib, libpng, Little CMS, FreeType and HarfBuzz for the headless `java.desktop` (`openjdk-25.0.5.1-ga-notest.tar.xz`) | 25.0.5.1 (jdk25u, tag `jdk-25.0.5.1-ga`) | GPL-2.0 with the Classpath Exception (`LICENSE`), so a program it runs or links keeps its own licence; `ASSEMBLY_EXCEPTION` and `ADDITIONAL_LICENSE_INFO` beside it, and each module's `legal/` the notices of the libraries inside (zlib, libpng and the rest under their own licences) | https://github.com/openjdk/jdk25u, tag `jdk-25.0.5.1-ga` (commit `d748fac9683a445a8d76c40f132a83604df82efb`), packed with `git archive`; SHA-256 of the archive `06a8bd7f6edcd0dea607bd928c75c90205606f17254be2dbeb71d3f0a5baac76` |
 
 Trimmed, not modified:
 
@@ -250,6 +251,14 @@ Trimmed, not modified:
   level of three. The C modules that need a library ThreadOS does not
   have - curses, readline, the dbm databases, bz2, lzma, zstd, uuid -
   are not built.
+
+- **OpenJDK**: the tag's tree as `git archive` packs it, without
+  `test/` (the jtreg suites: 44,668 of the tree's 69,977 files and
+  nearly half its size, which run only under jtreg on the machine
+  that builds the JDK). Nothing else is left out. Of what it builds,
+  ThreadOS's copy has no ZGC or Shenandoah, no JVMCI and no flight
+  recorder, and no X11 or CUPS (`--enable-headless-only`; the
+  Makefile's Java section and apps/java/patches say why).
 
 ## Fonts, outside this directory
 

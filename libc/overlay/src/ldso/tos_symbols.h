@@ -1,0 +1,26 @@
+/* A static program's own symbols, by name (libc/overlay/src/ldso)
+ *
+ * ThreadOS loads no shared objects, so dlopen of a file cannot work.
+ * dlopen(0) - the program itself - and dlsym on it can, given a table
+ * of its symbols, which a program that wants it links in: a static
+ * link knows nothing of --export-dynamic, so apps/java/jdk-cc.in links
+ * such a program twice and puts the second time a table, sorted by
+ * name, of what the first exported (OpenJDK's static java launcher
+ * finds its native methods so). A program without one has neither
+ * symbol - the weak references are null - and gets musl's answers. */
+#ifndef TOS_SYMBOLS_H
+#define TOS_SYMBOLS_H
+
+struct tos_symbol {
+	const char *name;
+	void *at;
+};
+
+extern const struct tos_symbol __tos_symbols[] __attribute__((__weak__));
+extern const unsigned long __tos_nsymbols __attribute__((__weak__));
+
+/* the handle dlopen(0) gives back, when the program has a table */
+#define TOS_SELF ((void *)__tos_symbols)
+#define TOS_HAVE_SYMBOLS (&__tos_nsymbols != 0)
+
+#endif

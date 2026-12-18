@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java
 
 all: kernel64
 
@@ -720,6 +720,13 @@ $(BUILD)/user64/memprot.elf: libc/tests/memprot.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/memprot.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/memprot.o) -o $@
 
+# pread and pwrite from four threads through one descriptor (HotSpot's
+# class loading) - compared with its glibc build too
+$(BUILD)/user64/preadrace.elf: libc/tests/preadrace.c $(LIBC64) libc/libc64.ld \
+                               | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/preadrace.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/preadrace.o) -o $@
+
 $(BUILD)/user64/nettest.elf: libc/tests/nettest.c $(LIBC64) libc/libc64.ld \
                              | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/nettest.o
@@ -981,7 +988,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/abortwhere.elf $(BUILD)/user64/jitmem.elf \
-               $(BUILD)/user64/memprot.elf \
+               $(BUILD)/user64/memprot.elf $(BUILD)/user64/preadrace.elf \
                $(BUILD)/user64/pulook.elf $(BUILD)/user64/pudemo.elf \
                $(BUILD)/user64/shuttledemo.elf \
                $(BUILD)/user64/bigram.elf \
@@ -2449,6 +2456,112 @@ $(PY_SDK)/done.stamp: $(PY_OBJ)/python
 
 python: $(PY_SDK)/done.stamp
 
+# --- Java: OpenJDK ------------------------------------------------------
+# OpenJDK 25's release (third_party/README.md): HotSpot with both of its
+# JITs and the whole class library, built against musl as the static JDK
+# image (JDK-8339480) - one program, java, with every native library of
+# the JDK linked in, which finds their functions by name through dlsym
+# on itself (libc/overlay/src/ldso). The compiler its build is given is
+# apps/java/jdk-cc.in, written out twice (jdk-cc, jdk-c++) with this
+# build's paths: threados-cc or threados-c++, an archive where a shared
+# library is asked for, and a table of the program's own symbols where
+# it is linked to export them. apps/java/include has the few numbers it
+# takes from Linux's own headers; apps/java/patches what ThreadOS needs
+# changed, each saying why, applied to a copy unpacked afresh.
+#
+# OpenJDK's build runs Java itself, so it needs a JDK 25 on this machine
+# (BOOT_JDK; Ubuntu's openjdk-25-jdk-headless): it compiles the class
+# library and runs jlink and jmod in place of the one being built. It
+# takes an hour and more on four cores and is not part of the default
+# build: `make java`. What it leaves in $(JDK_SDK) is the tree as it
+# lies on a system - /usr/lib/jvm/java-25 and /usr/bin/java, pointing
+# into it - which t_java puts on a disk.
+JDK_VERSION := 25.0.5.1
+JDK_TAR     := third_party/openjdk/openjdk-$(JDK_VERSION)-ga-notest.tar.xz
+JDK_DIR     := $(BUILD)/java
+JDK_SRC     := $(JDK_DIR)/jdk-$(JDK_VERSION)-ga
+JDK_OUT     := $(JDK_DIR)/out
+JDK_PATCHES := $(sort $(wildcard apps/java/patches/*.patch))
+JDK_TOOLS   := $(JDK_DIR)/tools/jdk-cc $(JDK_DIR)/tools/jdk-c++
+JDK_SDK     := $(BUILD)/java-sdk
+JDK_HOME    := /usr/lib/jvm/java-25
+BOOT_JDK    ?= /usr/lib/jvm/java-25-openjdk-amd64
+# What a ThreadOS machine has none of, or needs no copy of: no ZGC or
+# Shenandoah (their multi-mapped heaps), no JVMCI, no flight recorder;
+# no X11 (headless), no debug symbols; the image libraries the JDK
+# carries its own copies of. The version is the release's - the GA
+# tag is build 2 - not marked "internal", with "threados" after it
+# (25.0.5.1+2-threados)
+JDK_CONFIGURE := --openjdk-target=$(TCPU)-linux-musl \
+                 --with-boot-jdk=$(BOOT_JDK) --with-build-jdk=$(BOOT_JDK) \
+                 --with-jvm-variants=server --with-debug-level=release \
+                 --with-jvm-features=-zgc,-shenandoahgc,-jvmci,-jfr \
+                 --with-native-debug-symbols=none --enable-headless-only \
+                 --disable-warnings-as-errors --disable-precompiled-headers \
+                 --with-zlib=bundled --with-libjpeg=bundled \
+                 --with-giflib=bundled --with-libpng=bundled \
+                 --with-lcms=bundled --with-harfbuzz=bundled \
+                 --with-freetype=bundled \
+                 --with-fontconfig-include=$(abspath $(LIBS64))/include \
+                 --without-version-pre --with-version-build=2 \
+                 --with-version-opt=threados
+
+$(JDK_DIR)/unpacked.stamp: $(JDK_TAR) $(JDK_PATCHES)
+	rm -rf $(JDK_SRC) && mkdir -p $(JDK_DIR)
+	tar -C $(JDK_DIR) -xf $(JDK_TAR)
+	for p in $(JDK_PATCHES); do \
+	    patch -s -d $(JDK_SRC) -p1 < $$p || exit 1; done
+	touch $@
+
+$(JDK_TOOLS) &: apps/java/jdk-cc.in $(TOS_CC) $(TOS_CXX)
+	mkdir -p $(JDK_DIR)/tools
+	for l in cc c++; do \
+	    sed -e "s|@LANG@|$$l|" -e 's|@TOOLCHAIN@|$(abspath $(TOOLCHAIN64))|' \
+	        -e 's|@CXXRT@|$(abspath $(BUILD)/libc64/cxxrt.o)|' \
+	        -e 's|@LIBSTDCXX@|$(LIBSTDCXX)|' $< > $(JDK_DIR)/tools/jdk-$$l && \
+	    chmod +x $(JDK_DIR)/tools/jdk-$$l || exit 1; done
+
+# Configured again from nothing whenever the sources or the compiler
+# changed; OpenJDK's make then knows which of its files to build again.
+# Run with JAVA_TOOL_OPTIONS and _JAVA_OPTIONS unset: the boot JDK
+# prints a line about either on every start, and configure reads what
+# it prints.
+$(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS)
+	rm -rf $(JDK_OUT) && mkdir -p $(JDK_OUT)
+	cd $(JDK_OUT) && env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS \
+	    bash $(abspath $(JDK_SRC))/configure $(JDK_CONFIGURE) \
+	    --with-extra-cflags=-I$(abspath apps/java/include) \
+	    --with-extra-cxxflags=-I$(abspath apps/java/include) \
+	    CC=$(abspath $(JDK_DIR))/tools/jdk-cc \
+	    CXX=$(abspath $(JDK_DIR))/tools/jdk-c++ AR=$(AR) NM=nm \
+	    OBJCOPY=objcopy OBJDUMP=objdump STRIP=$(STRIP) BUILD_CC=gcc \
+	    BUILD_CXX=g++ BUILD_NM=nm BUILD_AR=ar BUILD_OBJCOPY=objcopy \
+	    BUILD_STRIP=strip > $(abspath $(JDK_DIR))/configure.log 2>&1 || \
+	    { tail -40 $(abspath $(JDK_DIR))/configure.log; exit 1; }
+
+# The static image is the program and the class library; jdk-image is
+# built on the way, its launchers each a program of their own that is
+# not needed here. What a system needs to run and compile Java is
+# installed: not the modules' jmods (for jlink, which makes images on
+# the machine that builds them), the sources of the class library, the
+# demos or the manual page. OpenJDK's make knows nothing of the C
+# library, so java is linked again each time, with the one there is now.
+$(JDK_SDK)/done.stamp: $(JDK_OUT)/spec.gmk $(LIBC64) $(BUILD)/libc64/cxxrt.o
+	rm -f $(JDK_OUT)/support/static-native/launcher/java
+	env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(MAKE) -C $(JDK_OUT) \
+	    static-jdk-image LOG=warn > $(JDK_DIR)/make.log 2>&1 || \
+	    { tail -60 $(JDK_DIR)/make.log; exit 1; }
+	rm -rf $(JDK_SDK)
+	mkdir -p $(JDK_SDK)$(JDK_HOME) $(JDK_SDK)/usr/bin
+	cd $(JDK_OUT)/images/static-jdk && \
+	    cp -a bin conf include legal lib release $(abspath $(JDK_SDK))$(JDK_HOME)
+	rm -f $(JDK_SDK)$(JDK_HOME)/lib/src.zip
+	$(STRIP) $(JDK_SDK)$(JDK_HOME)/bin/java
+	ln -s ../lib/jvm/java-25/bin/java $(JDK_SDK)/usr/bin/java
+	touch $@
+
+java: $(JDK_SDK)/done.stamp
+
 # VERSION orders signed updates monotonically. VERSION_LABEL is the
 # SemVer-style version shown to people; releases stay in the 0.x
 # pre-release series until ThreadOS is ready for daily use.
@@ -2588,6 +2701,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    abortwhere=$(BUILD)/user64/abortwhere.elf \
 	    jitmem=$(BUILD)/user64/jitmem.elf \
 	    memprot=$(BUILD)/user64/memprot.elf \
+	    preadrace=$(BUILD)/user64/preadrace.elf \
 	    bigram=$(BUILD)/user64/bigram.elf \
 	    glibtest=$(BUILD)/user64/glibtest.elf \
 	    imgtest=$(BUILD)/user64/imgtest.elf \

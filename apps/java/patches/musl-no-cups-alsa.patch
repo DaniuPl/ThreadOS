@@ -1,0 +1,61 @@
+No CUPS and no ALSA where the C library is musl (ThreadOS)
+
+java.desktop prints through CUPS and plays sound through ALSA, both
+libraries a Linux machine has, and configure stops without their
+headers. ThreadOS has neither: nothing prints, and sound is its own
+system call. A JDK built for musl here - the only musl target this
+tree is built for - does without them: libjsound is not built, and
+the headless libawt leaves out CUPSfuncs.c, the only file of it that
+names CUPS. javax.print then finds no print service and
+javax.sound.sampled no mixer, as on a Linux machine without either.
+
+--- a/make/autoconf/libraries.m4
++++ b/make/autoconf/libraries.m4
+@@ -65,6 +65,9 @@
+   if test "x$OPENJDK_TARGET_OS" = xwindows; then
+     # Windows have a separate print system
+     NEEDS_LIB_CUPS=false
++  elif test "x$OPENJDK_TARGET_LIBC" = xmusl; then
++    # ThreadOS: no printing system - it has no CUPS to load
++    NEEDS_LIB_CUPS=false
+   else
+     NEEDS_LIB_CUPS=true
+   fi
+@@ -75,7 +78,10 @@
+   fi
+ 
+   # Check if alsa is needed
+-  if test "x$OPENJDK_TARGET_OS" = xlinux; then
++  if test "x$OPENJDK_TARGET_LIBC" = xmusl; then
++    # ThreadOS: its sound is its own system call, not ALSA
++    NEEDS_LIB_ALSA=false
++  elif test "x$OPENJDK_TARGET_OS" = xlinux; then
+     NEEDS_LIB_ALSA=true
+   else
+     NEEDS_LIB_ALSA=false
+--- a/make/modules/java.desktop/Lib.gmk
++++ b/make/modules/java.desktop/Lib.gmk
+@@ -37,7 +37,8 @@
+ include lib/AwtLibraries.gmk
+ include lib/ClientLibraries.gmk
+ 
+-ifeq ($(call isTargetOs, aix), false)
++# ThreadOS (musl) has no ALSA to play through (make/autoconf/libraries.m4)
++ifeq ($(call isTargetOs, aix)-$(filter musl, $(OPENJDK_TARGET_LIBC)), false-)
+   ##############################################################################
+   # Build libjsound
+   ##############################################################################
+--- a/make/modules/java.desktop/lib/AwtLibraries.gmk
++++ b/make/modules/java.desktop/lib/AwtLibraries.gmk
+@@ -179,6 +179,11 @@
+       X11SurfaceData.c \
+       #
+ 
++  # ThreadOS (musl) has no CUPS to print through (make/autoconf/libraries.m4)
++  ifeq ($(OPENJDK_TARGET_LIBC), musl)
++    LIBAWT_HEADLESS_EXCLUDE_FILES += CUPSfuncs.c
++  endif
++
+   LIBAWT_HEADLESS_EXTRA_HEADER_DIRS := \
+       $(LIBAWT_DEFAULT_HEADER_DIRS) \
+       common/awt/debug \

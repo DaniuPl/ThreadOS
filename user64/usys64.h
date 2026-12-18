@@ -129,6 +129,10 @@
 /* a1 = address, a2 = length, a3 = PROT_* -> 0, -2 (executable asked of
    data), -3 (not the program's mapping area), -4 (no room) */
 #define SYS64_PROTECT  143
+/* a1 = fd, a2 = buffer, a3 = length (4096 at most), a4 = offset; the
+   fd's own place stays -> the count, -1, -2 (no place: a pipe) */
+#define SYS64_PREAD    144
+#define SYS64_PWRITE   145
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */

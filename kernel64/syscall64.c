@@ -714,6 +714,67 @@ static void handle(struct regs *r)
         r->rax = (uint64_t)(int64_t)n;
         return;
     }
+    case SYS64_PREAD:
+    case SYS64_PWRITE: {
+        /* pread and pwrite: at a4, with the descriptor's own place left
+           where it is. A C library that made them of lseek, read and
+           lseek had two threads reading one file move each other's
+           place between the three - HotSpot reads every class it loads
+           out of lib/modules so, from whichever thread wants it. */
+        int write = nr == SYS64_PWRITE;
+        if (a3 > 4096)
+            a3 = 4096;
+        if (write ? !paging64_user_range(a2, a3)
+                  : !paging64_user_writable(a2, a3)) {
+            r->rax = (uint64_t)-1;
+            return;
+        }
+        int kind = task64_fd_kind((int)a1);
+        if (kind == FDK_NULL) {
+            r->rax = write ? a3 : 0;
+            return;
+        }
+        if (kind == FDK_MEMFD) {
+            long n = a4 + a3 < a4 || a4 + a3 > 0xFFFFFFFFULL
+                         ? -1
+                         : memfd64_rw(task64_fd_slot((int)a1), (uint32_t)a4,
+                                      (void *)(uintptr_t)a2, (uint32_t)a3,
+                                      write);
+            r->rax = (uint64_t)(int64_t)(n < 0 ? -1 : n);
+            return;
+        }
+        if (kind != FDK_FILE) {
+            r->rax = (uint64_t)-2;   /* no place to read at: ESPIPE */
+            return;
+        }
+        int slot = task64_fd_slot((int)a1);
+        uint64_t at = a4;
+        /* Through a copy, without the big kernel lock, as read and
+           write do: the program's page may go to the swap file in the
+           meantime */
+        void *copy = a3 ? kmalloc((uint32_t)a3) : 0;
+        int n;
+        if (copy) {
+            if (write)
+                memcpy(copy, (const void *)(uintptr_t)a2, (uint32_t)a3);
+            n = write ? fs_write_away(slot, &at, copy, (uint32_t)a3)
+                      : fs_read_away(slot, &at, copy, (uint32_t)a3);
+            if (!write && n > 0) {
+                if (paging64_user_writable(a2, (uint64_t)n))
+                    memcpy((void *)(uintptr_t)a2, copy, (uint32_t)n);
+                else
+                    n = -1;
+            }
+            kfree(copy);
+        } else {
+            n = write ? fs_write_at(slot, at, (const void *)(uintptr_t)a2,
+                                    (uint32_t)a3)
+                      : fs_read_at(slot, at, (void *)(uintptr_t)a2,
+                                   (uint32_t)a3);
+        }
+        r->rax = (uint64_t)(int64_t)n;
+        return;
+    }
     case SYS64_OPEN: {
         char *name = path_from_ring3(a1, a2);
         if (!name) {

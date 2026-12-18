@@ -35,6 +35,12 @@ Both are checked from outside:
   handler giving a page write back; a fork's child; a thread's guard
   page - and every touch faults, or not, as on this machine
 
+  preadrace reads one file from four threads at once through one
+  descriptor with pread, and writes another from four with pwrite,
+  checking every byte and that the descriptor's place stays where it
+  was put - as HotSpot loads classes out of lib/modules; built on this
+  machine too, it prints the same there
+
   js runs scripts whose output Node.js computes on this machine, and
   has to print exactly the same: number formatting, Unicode strings,
   regular expressions, JSON, sorting, classes, closures, generators,
@@ -175,6 +181,43 @@ def mem_rights(q, work):
     check("a fork's child has the parent's rights",
           "fork: the child found the parent's rights (exit 42)" in got)
     check(f"memprot ends with 0 (got {code})", code == 0)
+
+
+def host_preadrace(work):
+    """preadrace (libc/tests/preadrace.c) built against glibc and run
+    here: its lines, or None when it does not build"""
+    exe = os.path.join(work, "preadrace-host")
+    src = os.path.join(ROOT, "libc", "tests", "preadrace.c")
+    if subprocess.run(["gcc", "-O2", "-w", "-pthread", "-o", exe,
+                       src]).returncode:
+        return None
+    p = subprocess.run([exe], cwd=work, capture_output=True, text=True,
+                       timeout=120)
+    return p.stdout.splitlines() + p.stderr.splitlines()
+
+
+def pread_threads(q, work):
+    """pread and pwrite from four threads through one descriptor,
+    against glibc's build"""
+    want = host_preadrace(work)
+    check("preadrace builds and runs on this machine", want is not None)
+    if want is None:
+        return
+    got, code = run(q, "run preadrace", timeout=180)
+    diff = [(w, g) for w, g in zip(want, got) if w != g]
+    check(f"preadrace prints what glibc's build on Linux prints, line for "
+          f"line ({len(got)} lines; first differences: {diff[:4]})",
+          not diff and len(want) == len(got))
+    check("four threads' preads each got the bytes of the offset asked for",
+          "pread: 4 threads, 3000 reads each of up to 9000 bytes: 0 wrong"
+          in got)
+    check("and the descriptor's place stayed where it was put",
+          got.count("the descriptor's place after them: 12345") == 1 and
+          got.count("the descriptor's place after them: 777") == 1)
+    check("four threads' pwrites each landed where they were asked to",
+          "pwrite: 4 threads, each its quarter in pieces: 0 failed, "
+          "0 wrong bytes in the file" in got)
+    check(f"preadrace ends with 0 (got {code})", code == 0)
 
 
 def libc(q, work):
@@ -376,6 +419,7 @@ def main():
             crashes(q)
             jit_memory(q, work)
             mem_rights(q, work)
+            pread_threads(q, work)
             q.wait_serial("[net] DHCP", timeout=40)
             javascript(q, http_port)
             console(q)

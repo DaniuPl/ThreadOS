@@ -1,0 +1,135 @@
+#!/bin/sh
+# The compiler OpenJDK's build is given for ThreadOS (apps/java/jdk-cc.in)
+#
+# threados-cc and threados-c++ compile as every other library here is
+# compiled; this script stands in front of them for what is OpenJDK's
+# own. The Makefile writes two copies, jdk-cc and jdk-c++ (@LANG@),
+# with the paths in.
+#
+# - A shared library is an archive of its objects. Nothing on ThreadOS
+#   loads a .so, and the build links its launchers against libjli.so:
+#   an empty file there (what threados-cc makes) stops the link, an
+#   archive under that name is linked in like any other - named by its
+#   path, since a static link's -ljli looks for libjli.a alone.
+# - A C++ program is linked with libstdc++ and the runtime pieces of
+#   libc/cxx/cxxrt.cpp, as the Makefile links every C++ program
+#   (CXX64_LINK).
+# - A program linked with --export-dynamic is linked twice. The static
+#   java launcher is, and the JDK finds its natives in it by name -
+#   JNI_OnLoad_java, Java_java_io_FileInputStream_open0 - with dlsym on
+#   the program itself. A static program has no table of its symbols
+#   to look in, so the first link lists them (those a dynamic program
+#   would have exported: global, default visibility, not thread-local)
+#   and the second links in a table of them, sorted by name, which
+#   libc/overlay/src/ldso/__dlsym.c searches.
+
+LANG=@LANG@
+TOOLCHAIN=@TOOLCHAIN@
+CXXRT=@CXXRT@
+LIBSTDCXX=@LIBSTDCXX@
+
+if [ "$LANG" = c++ ]; then
+    front=$TOOLCHAIN/threados-c++
+else
+    front=$TOOLCHAIN/threados-cc
+fi
+
+link=1
+header=0
+shared=0
+export=0
+out=a.out
+prev=
+for a in "$@"; do
+    case "$a" in
+    -c|-S|-E|-M|-MM) link=0 ;;
+    # a precompiled header is made without -c, which the toolchain's
+    # front would take for a link
+    c-header|c++-header) link=0; header=1 ;;
+    -shared) shared=1 ;;
+    -rdynamic|-Wl,--export-dynamic|-Wl,-E) export=1 ;;
+    --version|-v|-dumpversion|-dumpmachine|-dumpfullversion|-print-*|--print-*)
+        exec $front "$@" ;;
+    esac
+    [ "$prev" = -o ] && out=$a
+    prev=$a
+done
+
+if [ $link = 0 ]; then
+    [ $header = 1 ] && exec $front -c "$@"
+    exec $front "$@"
+fi
+
+if [ $shared = 1 ]; then
+    objs=
+    for a in "$@"; do
+        case "$a" in
+        *.o) objs="$objs $a" ;;
+        esac
+    done
+    rm -f "$out"
+    exec ar rcs "$out" $objs
+fi
+
+# -lNAME, where a -L directory has the archive libNAME.so made above
+# and no libNAME.a, is that file
+dirs=
+for a in "$@"; do
+    case "$a" in
+    -L?*) dirs="$dirs ${a#-L}" ;;
+    esac
+done
+n=$#
+for a in "$@"; do
+    case "$a" in
+    -l?*)
+        for d in $dirs; do
+            if [ -f "$d/lib${a#-l}.so" ] && [ ! -f "$d/lib${a#-l}.a" ]; then
+                a=$d/lib${a#-l}.so
+                break
+            fi
+        done ;;
+    esac
+    set -- "$@" "$a"
+done
+shift $n
+
+# (threados-c++ hands a link to threados-cc, which links C)
+cxx=
+if [ "$LANG" = c++ ]; then
+    cxx="$CXXRT $LIBSTDCXX"
+fi
+
+if [ $export = 0 ]; then
+    exec $TOOLCHAIN/threados-cc "$@" $cxx
+fi
+
+# What HotSpot asks dlsym for of the C library, as a dynamic program
+# finds anything of libc.so so: a static link takes in only what is
+# called, and these, never called by name, would not be there.
+# sched_getcpu above all - without it HotSpot calls Linux's vsyscall
+# page, which ThreadOS has not got. The clock for timed waits, thread
+# names, the check of signal handlers; the rest it asks for is glibc's
+# alone or optional.
+set -- "$@" -Wl,-u,sched_getcpu -Wl,-u,pthread_condattr_setclock \
+    -Wl,-u,pthread_setname_np -Wl,-u,sigaction
+
+$TOOLCHAIN/threados-cc "$@" $cxx || exit 1
+tab=$out.symbols
+readelf -sW "$out" | awk '
+    $5 != "GLOBAL" && $5 != "WEAK" { next }
+    $4 != "FUNC" && $4 != "OBJECT" && $4 != "NOTYPE" { next }
+    $6 != "DEFAULT" || $7 == "UND" || $7 == "ABS" || NF < 8 { next }
+    { print $8 }' | LC_ALL=C sort -u > "$tab.txt" || exit 1
+awk '
+    BEGIN { print "/* the symbols of the program, for dlsym (apps/java/jdk-cc.in) */" }
+    { printf "extern char __tos_s%d[] __asm__(\"%s\");\n", NR, $1; name[NR] = $1 }
+    END {
+        print "const struct { const char *name; void *at; } __tos_symbols[] = {"
+        for (i = 1; i <= NR; i++)
+            printf "    { \"%s\", __tos_s%d },\n", name[i], i
+        print "};"
+        printf "const unsigned long __tos_nsymbols = %d;\n", NR
+    }' "$tab.txt" > "$tab.c" || exit 1
+$TOOLCHAIN/threados-cc -c -w "$tab.c" -o "$tab.o" || exit 1
+exec $TOOLCHAIN/threados-cc "$@" "$tab.o" $cxx

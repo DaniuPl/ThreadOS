@@ -119,6 +119,14 @@ SOURCES = {
                ("python/Python-*.tar.xz", "Doc/license.rst", "file"),
                ("python/Python-*.tar.xz", "Modules/_hacl/Hacl_Hash_SHA2.c",
                 "comment")],
+    # LICENSE is GPL-2.0 with the Classpath Exception; each module's
+    # legal/ has the notices of the libraries it carries (zlib, libpng,
+    # FreeType, HarfBuzz, the Unicode data ...) - only those the Linux
+    # build takes, not Windows' or macOS's
+    "openjdk": [("openjdk/openjdk-*.tar.xz", p, "file") for p in (
+        "LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO",
+        "src/*/share/legal/*.md", "src/*/unix/legal/*.md",
+        "src/*/linux/legal/*.md")],
 }
 
 # Not under third_party/, so not in its table, but handed out all the same
