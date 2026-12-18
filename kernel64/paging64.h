@@ -81,6 +81,19 @@ int paging64_entry_empty(uint64_t virt);
 uint64_t paging64_unmap(uint64_t virt);
 int paging64_discard(uint64_t virt, uint64_t len);
 
+/* The rights a program gives a range of its memory (mprotect), Linux's
+   PROT_* values. paging64_protect() changes the pages there and
+   remembers the range for those a fault brings later; 'dflt' is the
+   area's own, which is not remembered. 0, or -4 when nothing more can
+   be remembered. paging64_refused(): is this page one its program shut
+   (PROT_NONE)? */
+#define PROT64_READ  1
+#define PROT64_WRITE 2
+#define PROT64_EXEC  4
+int paging64_protect(uint64_t start, uint64_t len, uint32_t prot,
+                     uint32_t dflt);
+int paging64_refused(uint64_t va);
+
 /* The physical address behind a virtual one (0 = not mapped) */
 uint64_t paging64_lookup(uint64_t virt);
 

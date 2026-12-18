@@ -126,6 +126,9 @@ void __tos_crash_kill(long target, int thread, void *frame, void *from);
 #define T_FDINODE   89
 #define T_GETRANDOM 98
 #define T_DISCARD  104
+#define T_PROTECT  143               /* (at, len, PROT_*): 0, -2 EACCES,
+                                        -3 not the mapping area, -4 full;
+                                        -1 from a kernel without it */
 #define T_IPC      105
 #define T_FDCTL    106               /* FD_CLOEXEC: (fd, -1 ask / 0 / 1) */
 #define T_SIGMASK  110               /* (how, bits, &old) */
@@ -1167,6 +1170,36 @@ static void scrub(unsigned long at, unsigned long len)
 		memset((void *)at, 0, len);
 }
 
+/* The rights a range is given (mprotect, and mmap's prot): the kernel
+   keeps them, so that a page a fault brings later gets them too. A
+   kernel that does not know the call (-1: the ARM64 one, so far) leaves
+   memory as it always was here - readable and writable, executable
+   where it was asked for as code - and the callers carry on as before
+   it. */
+static int protect(unsigned long at, unsigned long len, int prot)
+{
+	long r = tos(T_PROTECT, at, len, prot & (PROT_READ | PROT_WRITE |
+	                                          PROT_EXEC), 0);
+	switch (r) {
+	case 0:  return 0;
+	case -1: return -ENOSYS;
+	case -2: return -EACCES;
+	case -3: return -EFAULT;     /* not memory of the mapping area */
+	default: return -ENOMEM;     /* no room for one more range */
+	}
+}
+
+/* Memory handed out again: its old rights go, and its old contents with
+   them - dropped rather than cleared, which would bring in every page
+   of a reservation never touched (HotSpot reserves and gives back
+   gigabytes looking for the place it wants) */
+static void renew(unsigned long at, unsigned long len, int code)
+{
+	protect(at, len, code ? PROT_READ | PROT_WRITE | PROT_EXEC
+	                      : PROT_READ | PROT_WRITE);
+	scrub(at, len);
+}
+
 static void hole_add(unsigned long at, unsigned long len)
 {
 	for (int i = 0; i < nholes; i++) {
@@ -1192,6 +1225,36 @@ static void hole_add(unsigned long at, unsigned long len)
 		nholes++;
 	}
 	/* (with no room left the range is simply forgotten) */
+}
+
+/* [at, at + len) is somebody's again (MAP_FIXED): out of the holes */
+static void hole_take(unsigned long at, unsigned long len)
+{
+	unsigned long end = at + len;
+	for (int i = 0; i < nholes; ) {
+		unsigned long s = holes[i].at, e = s + holes[i].len;
+		if (e <= at || s >= end) {
+			i++;
+		} else if (s < at && e > end) {
+			holes[i].len = at - s;
+			if (nholes < HOLES) {
+				holes[nholes].at = end;
+				holes[nholes].len = e - end;
+				nholes++;
+			}
+			/* (with no room the tail is forgotten) */
+			i++;
+		} else if (s < at) {
+			holes[i].len = at - s;
+			i++;
+		} else if (e > end) {
+			holes[i].at = end;
+			holes[i].len = e - end;
+			i++;
+		} else {
+			holes[i] = holes[--nholes];   /* look at what moved here */
+		}
+	}
 }
 
 /* The stacks of detached threads that ended themselves (__unmapself):
@@ -1244,7 +1307,7 @@ static long do_mmap_locked(unsigned long len)
 		holes[best].len -= len;
 		if (!holes[best].len)
 			holes[best] = holes[--nholes];
-		memset((void *)at, 0, len);
+		renew(at, len, 0);
 		return at;
 	}
 	long at = tos(T_MMAP, len, 0, 0, 0);
@@ -1300,6 +1363,7 @@ static long map_memfd(int fd, unsigned long len, int flags, long off)
 }
 
 static long do_munmap(unsigned long addr, unsigned long len);
+static void unmap_shared(unsigned long at, unsigned long end);
 
 /* Memory asked for executable (PROT_EXEC) - a JIT's, for code it
    writes and runs. The kernel hands it out from a window of its own
@@ -1383,26 +1447,77 @@ static long map_copy(int fd, unsigned long len, long off)
 	return at;
 }
 
+/* Memory at an address the program names. Only memory it was given
+   already - the mapping area is handed out in order, by the kernel -
+   and that is what HotSpot does all the time: it reserves its heap
+   PROT_NONE, commits a piece by mapping it again, fixed, readable and
+   writable, and uncommits one by mapping it fixed PROT_NONE. What was
+   there goes, and the range has the rights asked for. The kernel says
+   whether the range is the program's: back to the area's own rights
+   first, which also lets what has to be cleared by hand be written. */
+static long map_fixed(unsigned long addr, unsigned long len, int prot,
+                      int flags)
+{
+	if (addr & 4095)
+		return -EINVAL;
+	if (!(flags & MAP_ANONYMOUS))
+		return -ENOMEM;              /* no file is mapped in place */
+	lock();
+	int code = in_code(addr, len);
+	unlock();
+	if ((prot & PROT_EXEC) && !code)
+		return -EACCES;              /* data runs nothing, see mprotect */
+	int r = protect(addr, len, code ? PROT_READ | PROT_WRITE | PROT_EXEC
+	                                : PROT_READ | PROT_WRITE);
+	if (r < 0)
+		return r == -EACCES ? r : -ENOMEM;
+	lock();
+	if (nshared)
+		unmap_shared(addr, addr + len);
+	hole_take(addr, len);
+	unlock();
+	scrub(addr, len);
+	r = protect(addr, len, prot);
+	return r < 0 ? r : (long)addr;
+}
+
 static long do_mmap(unsigned long addr, unsigned long len, int prot,
                     int flags, int fd, long off)
 {
-	(void)addr;
 	if (!len)
 		return -EINVAL;
-	if (flags & MAP_FIXED)
-		return -ENOMEM;
 	len = (len + 4095) & ~4095UL;
+	if (flags & MAP_FIXED)
+		return map_fixed(addr, len, prot, flags);
+	/* "There and nowhere else, or not at all": never there, as the
+	   kernel picks every address - so not at all, and the caller looks
+	   elsewhere (HotSpot trying the places it would like its heap at)
+	   without a reservation made and given back for every try */
+	if ((flags & MAP_FIXED_NOREPLACE) && addr)
+		return -EEXIST;
+	long r;
 	if (!(flags & MAP_ANONYMOUS)) {
 		if (kind_of(fd) == K_MEMFD)
 			return map_memfd(fd, len, flags, off);
-		return (flags & 3) == MAP_PRIVATE ? map_copy(fd, len, off)
-		                                  : -ENODEV;
+		if ((flags & 3) != MAP_PRIVATE)
+			return -ENODEV;
+		r = map_copy(fd, len, off);
+	} else if (prot & PROT_EXEC) {
+		r = map_code(len);
+	} else {
+		lock();
+		r = do_mmap_locked(len);
+		unlock();
 	}
-	if (prot & PROT_EXEC)
-		return map_code(len);
-	lock();
-	long r = do_mmap_locked(len);
-	unlock();
+	/* Other rights than the area's own (PROT_NONE for a reservation or
+	   a guard page, read-only for a copy of a file). Best effort, as
+	   memory was here before the kernel kept rights at all: a kernel
+	   without them, or with no room for one more range, still gives
+	   the memory. */
+	if (r > 0 && (prot & (PROT_READ | PROT_WRITE | PROT_EXEC)) !=
+	                 ((prot & PROT_EXEC) ? PROT_READ | PROT_WRITE | PROT_EXEC
+	                                     : PROT_READ | PROT_WRITE))
+		protect(r, len, prot);
 	return r;
 }
 
@@ -1449,11 +1564,15 @@ static long do_munmap(unsigned long addr, unsigned long len)
 		if (in_code(addr, len)) {
 			/* its pages go back; the addresses stay code's */
 			unlock();
+			protect(addr, len, PROT_READ | PROT_WRITE | PROT_EXEC);
 			scrub(addr, len);
 			return 0;
 		}
 		if (nshared)
 			unmap_shared(addr, addr + len);
+		/* the rights given go with the memory; filed with them, the
+		   range would stay a range the kernel keeps for nothing */
+		protect(addr, len, PROT_READ | PROT_WRITE);
 		hole_add(addr, len);
 		unlock();
 	}
@@ -2072,15 +2191,25 @@ long __tos_syscall(long n, long a, long b, long c, long d, long e, long f)
 			scrub(a, (b + 4095) & ~4095UL);
 		return 0;
 	case SYS_mprotect: {
-		/* Pages are readable and writable as they are, and the ones
-		   asked for executable are executable as well: only making
-		   other memory executable cannot be done, and saying so lets
-		   a program fall back instead of dying on its first jump */
+		/* The kernel keeps the rights of the mapping area's memory
+		   (T_PROTECT): PROT_NONE and read-only are real there, and
+		   HotSpot's guard pages, musl's below every thread's stack,
+		   fault as they would on Linux. Only making memory not asked
+		   for as code executable cannot be done - code has a window
+		   of its own (map_code) - and saying so lets a program fall
+		   back instead of dying on its first jump. Elsewhere (the
+		   heap, the stack) and on a kernel without the call, pages
+		   stay readable and writable as they are. */
+		if (a & 4095)
+			return -EINVAL;
+		unsigned long len = (b + 4095) & ~4095UL;
+		int r = protect(a, len, c);
+		if (r != -ENOSYS && r != -EFAULT)
+			return r;
 		if (!(c & PROT_EXEC))
 			return 0;
-		unsigned long at = a & ~4095UL, len = ((a & 4095) + b + 4095) & ~4095UL;
 		lock();
-		int ok = in_code(at, len);
+		int ok = in_code(a, len);
 		unlock();
 		return ok ? 0 : -EACCES;
 	}

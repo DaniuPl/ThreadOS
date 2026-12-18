@@ -15263,3 +15263,41 @@ works and is checked by `make test`.
       the headphones Connected, the phone Paired - forgets the phone
       in Settings and finds only the headphones' key in .btkeys. The
       kernel before this change fails both.
+- [x] **The rights a program gives its memory: mprotect, PROT_NONE and
+      MAP_FIXED** (kernel64/paging64.c, isr64.c, syscall64.c,
+      libc/overlay/src/threados/syscall.c, libc/tests/memprot.c;
+      t_libc)
+      mprotect changed nothing of data memory: PROT_NONE memory could
+      be read and written, read-only memory written, and MAP_FIXED was
+      refused. HotSpot, the Java VM, lives on all three: it reserves its
+      heap and its code cache PROT_NONE and commits and uncommits
+      pieces of them with MAP_FIXED, keeps guard pages below each
+      thread's stack and a polling page it shuts to stop the threads at
+      a safepoint, and finds a null pointer or a stack overflow by the
+      fault the access takes.
+      The kernel now keeps, for each address space, a sorted list of the
+      ranges whose rights are not the area's own (read and write in the
+      data area, everything in the code window). A new call (T_PROTECT,
+      143) records a range and changes every page of it already there,
+      present or in the swap file; a page a fault brings later gets the
+      recorded rights, or none - the fault is then the program's
+      SIGSEGV, SEGV_ACCERR, with the address. A page with no rights is
+      one without the user bit. A fork copies the list, and a frame the
+      two sides share stays copy-on-write when it is made writable
+      again. The C library: mprotect is real, mmap's prot is given to
+      what it maps, MAP_FIXED over the program's own mapping range maps
+      fresh memory there with the rights asked for,
+      MAP_FIXED_NOREPLACE with an address answers EEXIST (HotSpot tries
+      the next place), munmap gives a range its rights back, and a
+      reused hole is given back the area's. The ARM64 kernel does not
+      know the call yet; the library then leaves memory as it was.
+      libc/tests/memprot.c shuts never-touched and present pages, opens
+      them in a handler that returns, makes pages read-only and code
+      read-and-execute, reserves 1 GB PROT_NONE and commits, uncommits
+      and commits 1 MB in it, forks, and finds a thread's guard page;
+      t_libc compares its 36 lines with its glibc build on this
+      machine, 14 of them a fault where Linux faults. The kernel before
+      this change fails 4 of its checks. forkrace, swaprace, mmap,
+      faults, threads, swap64, shm64 and the library groups pass;
+      swapruns fails on this machine with the kernel before this
+      change too.

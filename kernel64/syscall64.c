@@ -1579,6 +1579,31 @@ static void handle(struct regs *r)
                      ? (uint64_t)(int64_t)paging64_discard(a1, a2)
                      : (uint64_t)(int64_t)-1;
         return;
+    case SYS64_PROTECT: {
+        uint64_t at = a1 & ~0xFFFULL;
+        uint64_t end = (a1 + a2 + 0xFFF) & ~0xFFFULL;
+        uint32_t prot = (uint32_t)a3 & (PROT64_READ | PROT64_WRITE |
+                                        PROT64_EXEC);
+        int64_t rc = -3;
+        if (!a2)
+            rc = 0;
+        else if (a1 + a2 < a1 || end <= at)
+            rc = -3;
+        else if (at >= USER64_MMAP_BASE && end <= task64_mmap_next() &&
+                 end <= USER64_DATA_MAX)
+            /* Data runs nothing - not even when its program asks:
+               code has the window of its own, and the program knows
+               which of its memory it asked for as such */
+            rc = (prot & PROT64_EXEC)
+                     ? -2
+                     : paging64_protect(at, end - at, prot,
+                                        PROT64_READ | PROT64_WRITE);
+        else if (at >= USER64_EXEC_BASE && end <= task64_exec_next())
+            rc = paging64_protect(at, end - at, prot,
+                                  PROT64_READ | PROT64_WRITE | PROT64_EXEC);
+        r->rax = (uint64_t)rc;
+        return;
+    }
     case SYS64_THREAD:
         /* A thread starts in ring 3, so its entry point has to be the
            program's own code - and the program is the only one that

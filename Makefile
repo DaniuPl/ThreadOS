@@ -712,6 +712,14 @@ $(BUILD)/user64/jitmem.elf: libc/tests/jitmem.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/jitmem.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/jitmem.o) -o $@
 
+# The rights a program gives its memory (mmap's prot, mprotect, MAP_FIXED
+# over a reservation), as HotSpot uses them - compared with its glibc
+# build too
+$(BUILD)/user64/memprot.elf: libc/tests/memprot.c $(LIBC64) libc/libc64.ld \
+                             | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/memprot.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/memprot.o) -o $@
+
 $(BUILD)/user64/nettest.elf: libc/tests/nettest.c $(LIBC64) libc/libc64.ld \
                              | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/nettest.o
@@ -973,6 +981,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/abortwhere.elf $(BUILD)/user64/jitmem.elf \
+               $(BUILD)/user64/memprot.elf \
                $(BUILD)/user64/pulook.elf $(BUILD)/user64/pudemo.elf \
                $(BUILD)/user64/shuttledemo.elf \
                $(BUILD)/user64/bigram.elf \
@@ -2578,6 +2587,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    sigtest=$(BUILD)/user64/sigtest.elf \
 	    abortwhere=$(BUILD)/user64/abortwhere.elf \
 	    jitmem=$(BUILD)/user64/jitmem.elf \
+	    memprot=$(BUILD)/user64/memprot.elf \
 	    bigram=$(BUILD)/user64/bigram.elf \
 	    glibtest=$(BUILD)/user64/glibtest.elf \
 	    imgtest=$(BUILD)/user64/imgtest.elf \

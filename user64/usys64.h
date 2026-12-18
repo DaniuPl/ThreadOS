@@ -126,6 +126,9 @@
 /* a1 = buffer, a2 = its length -> the newest bytes of the kernel's
    kept log (64 KiB at most), oldest first; the count, or -1 */
 #define SYS64_KLOG     142
+/* a1 = address, a2 = length, a3 = PROT_* -> 0, -2 (executable asked of
+   data), -3 (not the program's mapping area), -4 (no room) */
+#define SYS64_PROTECT  143
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */

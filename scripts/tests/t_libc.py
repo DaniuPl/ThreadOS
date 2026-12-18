@@ -29,6 +29,12 @@ Both are checked from outside:
   memory not asked for so (a mapping, the heap, the stack) does not
   run; built on this machine too, it prints the same there
 
+  memprot gives its memory rights and breaks them - PROT_NONE, read-only,
+  a gigabyte reserved shut and a megabyte in it committed and uncommitted
+  in place (MAP_FIXED), as HotSpot keeps its heap; a write barrier's
+  handler giving a page write back; a fork's child; a thread's guard
+  page - and every touch faults, or not, as on this machine
+
   js runs scripts whose output Node.js computes on this machine, and
   has to print exactly the same: number formatting, Unicode strings,
   regular expressions, JSON, sorting, classes, closures, generators,
@@ -128,6 +134,47 @@ def jit_memory(q, work):
     want = host_jitmem(work)
     got, code = run(q, "run jitmem", timeout=90)
     check_jitmem("PC", got, code, want)
+
+
+def host_memprot(work):
+    """memprot (libc/tests/memprot.c) built against this machine's own C
+    library and run: its lines, or None when it does not build"""
+    exe = os.path.join(work, "memprot-host")
+    src = os.path.join(ROOT, "libc", "tests", "memprot.c")
+    if subprocess.run(["gcc", "-O2", "-w", "-pthread", "-o", exe,
+                       src]).returncode:
+        return None
+    p = subprocess.run([exe], cwd=work, capture_output=True, text=True,
+                       timeout=120)
+    return p.stdout.splitlines() + p.stderr.splitlines()
+
+
+def mem_rights(q, work):
+    """The rights a program gives its memory, against glibc's build: what
+    HotSpot reserves PROT_NONE and commits with MAP_FIXED, what a write
+    barrier makes read-only, a thread's guard page"""
+    want = host_memprot(work)
+    check("memprot builds and runs on this machine", want is not None)
+    if want is None:
+        return
+    got, code = run(q, "run memprot", timeout=90)
+    diff = [(w, g) for w, g in zip(want, got) if w != g]
+    check(f"memprot prints what glibc's build on Linux prints, line for "
+          f"line ({len(got)} lines; first differences: {diff[:4]}; "
+          f"ThreadOS's last: {got[-3:]})",
+          not diff and len(want) == len(got))
+    faults = sum(l.count("SIGSEGV at that byte, SEGV_ACCERR") for l in got)
+    check(f"and the comparison is not empty: a shut or read-only page "
+          f"faulted, where it was touched, {faults} times (14 expected)",
+          faults == 14)
+    check("a reservation's piece committed and uncommitted in place "
+          "(MAP_FIXED), as HotSpot's heap",
+          "a gigabyte PROT_NONE; a megabyte in it committed with "
+          "MAP_FIXED: there" in got and
+          "committed again: there, and it reads zeros" in got)
+    check("a fork's child has the parent's rights",
+          "fork: the child found the parent's rights (exit 42)" in got)
+    check(f"memprot ends with 0 (got {code})", code == 0)
 
 
 def libc(q, work):
@@ -328,6 +375,7 @@ def main():
             libc(q, work)
             crashes(q)
             jit_memory(q, work)
+            mem_rights(q, work)
             q.wait_serial("[net] DHCP", timeout=40)
             javascript(q, http_port)
             console(q)

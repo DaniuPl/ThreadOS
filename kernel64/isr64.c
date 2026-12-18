@@ -120,6 +120,8 @@ static int demand_page_nolock(uint64_t addr)
         return 1;
     if (!paging64_entry_empty(page))
         return 0;                   /* on the disk - not ours */
+    if (paging64_refused(page))
+        return 0;                   /* shut by its program: a fault it is */
 
     uint32_t frame = pmm_alloc_user_frame();
     if (!frame)
@@ -153,6 +155,8 @@ static int demand_page_nolock(uint64_t addr)
    the path above. 1 = the page is there now, whoever brought it. */
 static int fresh_page(uint64_t page, uint32_t *count)
 {
+    if (paging64_refused(page))
+        return 0;                   /* PROT_NONE: no page, the fault stands */
     uint32_t frame = pmm_alloc_user_frame();
     if (!frame)
         return 0;
@@ -395,7 +399,9 @@ static void isr64_dispatch(struct regs *r)
                    pages that are not there */
                 sig = SIG_SEGV;
                 where = read_cr2();
-                code = (r->err_code & 0x01) && paging64_user_range(where, 1)
+                code = ((r->err_code & 0x01) &&
+                        paging64_user_range(where, 1)) ||
+                       paging64_refused(where)
                        ? SEGV_ACCERR : SEGV_MAPERR;
                 break;
             case 13:

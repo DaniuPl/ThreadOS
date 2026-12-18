@@ -278,6 +278,12 @@ struct machstat64 {
    its length -> the newest a2 bytes of the kept log (64 KiB at most),
    oldest first, as they were at the call; the count, or -1 */
 #define SYS64_KLOG 142
+/* The rights of a range of the mapping area (mprotect): a1 = address,
+   a2 = length, a3 = Linux's PROT_* -> 0; -2 when executable is asked of
+   memory that was not asked for as code (only USER64_EXEC_BASE's window
+   runs code), -3 when the range is not memory the program was given
+   there, -4 when no more ranges can be remembered (kernel64/paging64.c) */
+#define SYS64_PROTECT 143
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

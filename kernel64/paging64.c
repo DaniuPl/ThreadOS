@@ -250,6 +250,306 @@ static void invalidate(uint64_t addr)
     tlb_invalidate((uintptr_t)paging64_current_space(), (uintptr_t)addr);
 }
 
+/* --- The rights a program gave its memory (mprotect) -----------------
+ *
+ * A page that is there carries its rights in its entry. One that is not
+ * there yet - most of a reservation, which is nothing but addresses
+ * until touched (T_MMAP) - has no entry to carry them, and the fault
+ * that brings it gives it the area's own: writable, and executable only
+ * in the window for code. A program that asked for something else for
+ * a range is remembered here, as runs of pages, so that the page a fault
+ * brings gets what was asked for - or, for PROT_NONE, nothing at all.
+ *
+ * HotSpot lives on that. It reserves its heap and its class space
+ * PROT_NONE and commits them a piece at a time, and it counts on the
+ * fault a touch gives where nothing was committed: in its threads'
+ * guard zones that is a StackOverflowError, in the page before its
+ * heap a NullPointerException, on its polling page a safepoint. musl
+ * keeps a guard page below every thread's stack the same way.
+ *
+ * Only what differs from the area's own rights is kept, so a program
+ * that never asks has no list. A space's runs are sorted, apart, and
+ * never touch with the same rights. They are read under the tables'
+ * lock - a fault, on any core - and changed under it; a list's memory
+ * is taken and given back outside it, under the big lock that every
+ * changer holds (a system call, a fork, an exec, an exit), so no two
+ * changes race for one list.
+ */
+#include "../kernel/include/heap.h"
+
+struct prot_run {
+    uint64_t start, end;         /* whole pages, [start, end) */
+    uint32_t prot;               /* PROT64_READ | _WRITE | _EXEC */
+};
+
+struct prot_list {
+    uint64_t space;              /* 0 = a free slot */
+    struct prot_run *run;
+    int n, cap;
+};
+
+#define PROT_SPACES   128
+#define PROT_RUNS_MAX 16384
+static struct prot_list prots[PROT_SPACES];
+static int prots_used;           /* slots taken: none, and faults look up nothing */
+
+static struct prot_list *prot_list_of(uint64_t space)
+{
+    for (int i = 0; i < PROT_SPACES; i++)
+        if (prots[i].space == space)
+            return &prots[i];
+    return (struct prot_list *)0;
+}
+
+/* The rights recorded for the page at 'va', or -1 for the area's own.
+   Under the tables' lock. */
+static int prot_at(uint64_t space, uint64_t va)
+{
+    if (!__atomic_load_n(&prots_used, __ATOMIC_ACQUIRE))
+        return -1;
+    struct prot_list *l = prot_list_of(space);
+    if (!l)
+        return -1;
+    int lo = 0, hi = l->n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (va < l->run[mid].start)
+            hi = mid;
+        else if (va >= l->run[mid].end)
+            lo = mid + 1;
+        else
+            return (int)l->run[mid].prot;
+    }
+    return -1;
+}
+
+/* Does anything recorded lie in [start, end)? Under the tables' lock. */
+static int prot_overlaps(struct prot_list *l, uint64_t start, uint64_t end)
+{
+    for (int i = 0; l && i < l->n; i++)
+        if (l->run[i].start < end && l->run[i].end > start)
+            return 1;
+    return 0;
+}
+
+/* [start, end) gets 'prot'; 'dflt' is the area's own, which is not
+   kept. The list has room for two runs more (prot_room). */
+static void prot_record(struct prot_list *l, uint64_t start, uint64_t end,
+                        uint32_t prot, uint32_t dflt)
+{
+    struct prot_run mid[3];
+    int m = 0, i = 0, j;
+    while (i < l->n && l->run[i].end <= start)
+        i++;
+    for (j = i; j < l->n && l->run[j].start < end; j++)
+        ;
+    /* runs i..j-1 overlap: what sticks out of the range on either side
+       keeps its rights */
+    if (i < j && l->run[i].start < start)
+        mid[m++] = (struct prot_run){ l->run[i].start, start, l->run[i].prot };
+    if (prot != dflt)
+        mid[m++] = (struct prot_run){ start, end, prot };
+    if (i < j && l->run[j - 1].end > end)
+        mid[m++] = (struct prot_run){ end, l->run[j - 1].end, l->run[j - 1].prot };
+    /* the runs after them move to make room or to close the gap (the
+       kernel has no memmove: the copy goes the safe way round) */
+    int shift = m - (j - i);
+    if (shift > 0)
+        for (int k = l->n - 1; k >= j; k--)
+            l->run[k + shift] = l->run[k];
+    else if (shift < 0)
+        for (int k = j; k < l->n; k++)
+            l->run[k + shift] = l->run[k];
+    for (int k = 0; k < m; k++)
+        l->run[i + k] = mid[k];
+    l->n += shift;
+
+    /* neighbours with the same rights become one */
+    int w = 0;
+    for (int r = 0; r < l->n; r++) {
+        if (w > 0 && l->run[w - 1].end == l->run[r].start &&
+            l->run[w - 1].prot == l->run[r].prot)
+            l->run[w - 1].end = l->run[r].end;
+        else
+            l->run[w++] = l->run[r];
+    }
+    l->n = w;
+}
+
+/* A list for 'space' with room for two runs more: 0, or -1 when there
+   is no memory or no slot. Under the big lock, without the tables'. */
+static int prot_room(uint64_t space)
+{
+    struct prot_list *l = prot_list_of(space);
+    if (l && l->n + 2 <= l->cap)
+        return 0;
+    int cap = l ? l->cap * 2 : 16;
+    if (cap > PROT_RUNS_MAX)
+        return -1;
+    struct prot_run *run = kmalloc((size_t)cap * sizeof *run);
+    if (!run)
+        return -1;
+    if (!l)
+        l = prot_list_of(0);
+    if (!l) {
+        kfree(run);
+        return -1;
+    }
+    struct prot_run *old = l->run;
+    tables_lock();
+    if (old)
+        memcpy(run, old, (size_t)l->n * sizeof *run);
+    if (!l->space) {
+        l->space = space;
+        l->n = 0;
+        __atomic_add_fetch(&prots_used, 1, __ATOMIC_RELEASE);
+    }
+    l->run = run;
+    l->cap = cap;
+    tables_unlock();
+    if (old)
+        kfree(old);
+    return 0;
+}
+
+/* A space going away takes its list along */
+static void prot_drop(uint64_t space)
+{
+    if (!__atomic_load_n(&prots_used, __ATOMIC_ACQUIRE))
+        return;
+    struct prot_list *l = prot_list_of(space);
+    if (!l)
+        return;
+    tables_lock();
+    struct prot_run *run = l->run;
+    l->space = 0;
+    l->run = (struct prot_run *)0;
+    l->n = l->cap = 0;
+    __atomic_sub_fetch(&prots_used, 1, __ATOMIC_RELEASE);
+    tables_unlock();
+    kfree(run);
+}
+
+/* The rights 'prot' make of an entry; 'e' is present or on the disk.
+   Without write the copy-on-write mark goes too: a page that may not be
+   written must not be split for a write either. With it, a frame still
+   shared with another space (a fork's) gets the mark back rather than
+   the write - unless sharing is the point, a file's or shared memory's
+   page, where the write is everybody's. */
+static uint64_t prot_entry(uint64_t e, uint32_t prot)
+{
+    uint64_t w = e & ~(uint64_t)(PG_USER | PG_WRITE | PG_NX | PG_COW);
+    if (!(prot & PROT64_EXEC))
+        w |= PG_NX;
+    if (!prot)
+        return w;                       /* the frame stays, ring 3 is shut out */
+    w |= PG_USER;
+    if (!(prot & PROT64_WRITE))
+        return w;
+    if (!(e & PTE_PRESENT))
+        return w | PG_WRITE;            /* on the disk: the way back decides
+                                           what a shared slot becomes */
+    uint32_t frame = (uint32_t)(e & ADDR_MASK);
+    if ((e & PG_FILE) || shm_is_shared(frame) || pmm_frame_refs(frame) <= 1)
+        return w | PG_WRITE;
+    return w | PG_COW;
+}
+
+/* Gives [start, start + len) of the current space the rights 'prot'
+   (PROT64_*), 'dflt' being the area's own. Pages that are there change
+   now; the rest get them when a fault brings them. 0, or -4 when the
+   list has no room left. */
+int paging64_protect(uint64_t start, uint64_t len, uint32_t prot,
+                     uint32_t dflt)
+{
+    uint64_t space = paging64_current_space();
+    uint64_t end = start + len;
+    if (prot & (PROT64_WRITE | PROT64_EXEC))
+        prot |= PROT64_READ;          /* a page that can be used can be read */
+
+    /* Back to the area's own where nothing else was asked for: every
+       entry there has those rights already. That is munmap's call,
+       made for every range a program gives back. */
+    if (prot == dflt && __atomic_load_n(&prots_used, __ATOMIC_ACQUIRE)) {
+        tables_lock();
+        int any = prot_overlaps(prot_list_of(space), start, end);
+        tables_unlock();
+        if (!any)
+            return 0;
+    } else if (prot == dflt) {
+        return 0;
+    }
+    if (prot_room(space) < 0)
+        return -4;
+
+    tables_lock();
+    prot_record(prot_list_of(space), start, end, prot, dflt);
+    tables_unlock();
+
+    /* The pages there already. A table at a time under the lock, and
+       the tables a range never reached are stepped over whole. */
+    uint64_t *top = root_now();
+    int changed = 0;
+    for (uint64_t va = start; va < end; ) {
+        uint64_t next = (va | 0x1FFFFFULL) + 1;
+        tables_lock();
+        uint64_t e = top[(va >> 39) & 0x1FF];
+        if (!(e & PTE_PRESENT)) {
+            next = (va | ((1ULL << 39) - 1)) + 1;
+            goto skip;
+        }
+        e = table_at(e)[(va >> 30) & 0x1FF];
+        if (!(e & PTE_PRESENT) || (e & PTE_HUGE)) {
+            next = (va | ((1ULL << 30) - 1)) + 1;
+            goto skip;
+        }
+        e = table_at(e)[(va >> 21) & 0x1FF];
+        if (!(e & PTE_PRESENT) || (e & PTE_HUGE))
+            goto skip;
+        uint64_t *pt = table_at(e);
+        for (; va < next && va < end; va += 4096) {
+            uint64_t *w = &pt[(va >> 12) & 0x1FF];
+            /* the processor sets the accessed and dirty bits in the same
+               word without asking for the lock */
+            uint64_t old = __atomic_load_n(w, __ATOMIC_ACQUIRE);
+            for (;;) {
+                if (!(old & PTE_PRESENT) && !is_swapped(old))
+                    break;
+                uint64_t neu = prot_entry(old, prot);
+                if (neu == old ||
+                    __atomic_compare_exchange_n(w, &old, neu, 0,
+                                                __ATOMIC_SEQ_CST,
+                                                __ATOMIC_SEQ_CST)) {
+                    changed |= neu != old && (old & PTE_PRESENT);
+                    break;
+                }
+            }
+        }
+    skip:
+        tables_unlock();
+        va = next;
+    }
+    /* Every core running the space forgets what it remembered of the
+       old rights before the call returns - a thread still writing to a
+       page through a stale entry after mprotect said read-only would
+       be a write the program was promised could not happen */
+    if (changed)
+        tlb_flush_space((uintptr_t)space);
+    return 0;
+}
+
+/* Is the page at 'va' of the current space one its program shut
+   (PROT_NONE)? A fault asks before it takes a frame for it. */
+int paging64_refused(uint64_t va)
+{
+    if (!__atomic_load_n(&prots_used, __ATOMIC_ACQUIRE))
+        return 0;
+    tables_lock();
+    int p = prot_at(paging64_current_space(), va & ~0xFFFULL);
+    tables_unlock();
+    return p == 0;
+}
+
 /* 'only_absent' = 1 means: map only if there is nothing there yet.
  *
  * That is what a page fault needs. Two cores can fault on the SAME page
@@ -291,6 +591,17 @@ static int set_entry(uint64_t *top, uint64_t virt, uint64_t entry,
     int i = (int)((virt >> 12) & 0x1FF);
     if (only_absent && pt[i] != 0)
         goto out;               /* somebody was here first */
+    if (only_absent) {
+        /* A page a fault brings gets the rights its program gave the
+           range, if it gave any - and none at all where it shut it */
+        int p = prot_at((uint64_t)(uintptr_t)top, virt & ~0xFFFULL);
+        if (p == 0) {
+            rc = -2;
+            goto out;
+        }
+        if (p > 0)
+            entry = prot_entry(entry, (uint32_t)p);
+    }
 
     pt[i] = entry;
     rc = 0;
@@ -528,7 +839,10 @@ int paging64_discard(uint64_t virt, uint64_t len)
         uint64_t *pte = page_entry(va);
         if (pte) {
             uint64_t e = *pte;
-            if ((e & PTE_PRESENT) && (e & PG_USER) &&
+            /* (a page its program shut, PROT_NONE, is its own all the
+               same: ring 3 is kept out of it, not the kernel) */
+            if ((e & PTE_PRESENT) &&
+                ((e & PG_USER) || prot_at(paging64_current_space(), va) == 0) &&
                 !(e & (PG_COW | PG_FILE))) {
                 uint32_t f = (uint32_t)(e & ADDR_MASK);
                 if (!shm_is_shared(f) && pmm_frame_refs(f) == 1) {
@@ -774,11 +1088,41 @@ static int clone_swapped(uint64_t *dtop, uint64_t va, uint64_t e)
     return 0;
 }
 
+/* A fork's child has its parent's rights where its parent had them */
+static int prot_copy(uint64_t src, uint64_t dst)
+{
+    if (!__atomic_load_n(&prots_used, __ATOMIC_ACQUIRE))
+        return 0;
+    struct prot_list *from = prot_list_of(src);
+    if (!from || !from->n)
+        return 0;
+    struct prot_run *run = kmalloc((size_t)from->cap * sizeof *run);
+    struct prot_list *to = prot_list_of(0);
+    if (!run || !to) {
+        if (run)
+            kfree(run);
+        return -1;
+    }
+    tables_lock();
+    memcpy(run, from->run, (size_t)from->n * sizeof *run);
+    to->run = run;
+    to->n = from->n;
+    to->cap = from->cap;
+    to->space = dst;
+    __atomic_add_fetch(&prots_used, 1, __ATOMIC_RELEASE);
+    tables_unlock();
+    return 0;
+}
+
 uint64_t paging64_clone_space(uint64_t src)
 {
     uint64_t dst = paging64_new_space();
     if (!dst)
         return 0;
+    if (prot_copy(src, dst) < 0) {
+        paging64_free_space(dst);
+        return 0;
+    }
 
     uint64_t *stop = (uint64_t *)(uintptr_t)src;
     uint64_t *dtop = (uint64_t *)(uintptr_t)dst;
@@ -962,6 +1306,7 @@ void paging64_free_space(uint64_t space)
 
     uint64_t *top = (uint64_t *)(uintptr_t)space;
     uint64_t *pdpt = table_at(top[0]);
+    prot_drop(space);
 
     for (int k = 0; k < USER_PDS; k++) {
         uint64_t base;
