@@ -23,6 +23,13 @@ void mouse_get(int *x, int *y, int *buttons);
    again. On a laptop this is two fingers sliding on the touchpad. */
 int mouse_take_scroll(void);
 int mouse_has_wheel(void);
+/* How far the hand moved the pointer since the last call, in the
+   device's own counts (no pointer speed, no screen edge), with the
+   screen's directions: x to the right, y down. Taking it clears it. */
+void mouse_take_motion(int *dx, int *dy);
+/* Puts the pointer somewhere: a program that has the pointer to
+   itself keeps it in the middle of its window */
+void mouse_warp(int x, int y);
 /* Movement from a pointer that is not on the PS/2 port - a USB mouse,
    or a laptop touchpad on a machine that has no 8042 at all. There is
    one pointer on the screen, so both roads end in the same place. */

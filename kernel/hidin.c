@@ -123,6 +123,30 @@ void hidin_report(const struct hid_map *m, struct hidin *s,
        and would let go of a Shift still held */
     if (keyboard)
         kbdmap_usb_mods(mods);
+    /* As keys first, then as characters (the order PS/2 gives them in):
+       what went down, then what came up - this id's keys that are not
+       in this report any more */
+    for (int i = 0; i < n; i++) {
+        if (now[i] >> 16 != HID_PAGE_KEYBOARD)
+            continue;
+        int seen = 0;
+        for (int j = 0; j < s->ndown; j++)
+            if (s->down[j] == now[i] && s->down_id[j] == id)
+                seen = 1;
+        if (!seen && (now[i] & 0xFFFF) > 3 && (now[i] & 0xFFFF) <= 0xE7)
+            keyboard_raw(now[i] & 0xFFFF, 1);
+    }
+    for (int j = 0; j < s->ndown; j++) {
+        if (s->down_id[j] != id || s->down[j] >> 16 != HID_PAGE_KEYBOARD)
+            continue;
+        int still = 0;
+        for (int i = 0; i < n; i++)
+            if (now[i] == s->down[j])
+                still = 1;
+        if (!still && (s->down[j] & 0xFFFF) > 3 &&
+            (s->down[j] & 0xFFFF) <= 0xE7)
+            keyboard_raw(s->down[j] & 0xFFFF, 0);
+    }
     for (int i = 0; i < n; i++) {
         int seen = 0;
         for (int j = 0; j < s->ndown; j++)

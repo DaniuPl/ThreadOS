@@ -289,6 +289,10 @@ struct machstat64 {
    count, -1, or -2 for a descriptor with no place (a pipe: ESPIPE) */
 #define SYS64_PREAD   144
 #define SYS64_PWRITE  145
+/* A window's own input: a1 = window, a2 = WIN_INPUT_* (keys as keys,
+   the pointer as it moves, the pointer held by the window) -> 0, or -1
+   (see kernel/desktop.c; the events are WEV_KEYDOWN to WEV_FOCUS) */
+#define SYS64_WIN_INPUT 146
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

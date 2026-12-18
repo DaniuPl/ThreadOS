@@ -121,6 +121,30 @@ static void boot_report(struct hep *h, const uint8_t *report)
        right 0x80) - it opens the menu the moment it goes down */
     if ((mods & 0x88) && !(h->prev_mods & 0x88))
         keyboard_inject(KEY_MENU);
+    /* As keys: the modifiers are bits here and usages E0-E7 anywhere
+       else; a held key is in every report, and 1-3 are the keyboard's
+       errors (too many keys at once), not keys */
+    for (int b = 0; b < 8; b++)
+        if ((mods ^ h->prev_mods) & (1 << b))
+            keyboard_raw(0xE0 + b, (mods >> b) & 1);
+    for (int i = 0; i < 6; i++) {
+        uint8_t k = prev[i];
+        int still = 0;
+        for (int j = 0; j < 6; j++)
+            if (report[2 + j] == k)
+                still = 1;
+        if (k > 3 && !still)
+            keyboard_raw(k, 0);
+    }
+    for (int i = 0; i < 6; i++) {
+        uint8_t k = report[2 + i];
+        int seen = 0;
+        for (int j = 0; j < 6; j++)
+            if (prev[j] == k)
+                seen = 1;
+        if (k > 3 && !seen)
+            keyboard_raw(k, 1);
+    }
     h->prev_mods = mods;
     kbdmap_usb_mods(mods);
     /* The report says what is pressed NOW - a new key is one that was

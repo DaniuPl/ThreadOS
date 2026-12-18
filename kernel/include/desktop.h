@@ -58,6 +58,9 @@ int desktop_win_blit(int winid, int owner, int x, int y, int w, int h,
 int desktop_win_truecolour(int winid, int owner);
 /* A program's window to the whole screen (on) and back */
 int desktop_win_full(int winid, int owner, int on);
+/* What of its own input a program's window hears (WIN_INPUT_*: keys
+   as keys, the pointer as it moves, the pointer to itself) */
+int desktop_win_input(int winid, int owner, int flags);
 /* What a program's window plays (state: 0 nothing, 1 playing, 2 paused),
    for the island's play and pause (WEV_MEDIA back to the window) */
 /* state: 0 nothing, 1 playing, 2 paused; or'ed with NP_NAMED, the

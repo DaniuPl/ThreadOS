@@ -48,6 +48,7 @@ static int cycle;
 static uint8_t packet[4];
 static int wheel;              /* the device sends a fourth byte */
 static int scroll_acc;         /* notches since somebody last asked */
+static int motion_x, motion_y; /* the hand's own movement, not yet taken */
 
 /* How far the pointer goes for a movement of the hand, in per cent. A
    touchpad that needs three strokes to cross the screen is the usual
@@ -184,6 +185,8 @@ static void packet_done(void)
 
     mouse_x += scaled(dx, &carry_x);
     mouse_y -= scaled(dy, &carry_y);   /* the screen's Y axis grows downwards */
+    motion_x += dx;
+    motion_y -= dy;
     activity++;
     int mw = video_w(), mh = video_h();   /* clamp to the mode */
     if (mouse_x < 0) mouse_x = 0;
@@ -327,6 +330,27 @@ int mouse_take_scroll(void)
     return natural ? -n : n;
 }
 
+/* The movement itself, as the device counted it: no pointer speed, and
+   no screen edge to stop at - a game turning its view wants the hand's
+   movement, and a pointer pressed against the edge would not give it */
+void mouse_take_motion(int *dx, int *dy)
+{
+    uint32_t flags = irq_save();
+    *dx = motion_x;
+    *dy = motion_y;
+    motion_x = motion_y = 0;
+    irq_restore(flags);
+}
+
+void mouse_warp(int x, int y)
+{
+    uint32_t flags = irq_save();
+    mouse_x = x;
+    mouse_y = y;
+    carry_x = carry_y = 0;
+    irq_restore(flags);
+}
+
 int mouse_has_wheel(void)
 {
     return wheel;
@@ -348,6 +372,8 @@ void mouse_inject(int dx, int dy, int buttons, int wheel_notches)
 {
     mouse_x += scaled(dx, &carry_x);
     mouse_y += scaled(dy, &carry_y);   /* HID's Y already grows downwards */
+    motion_x += dx;
+    motion_y += dy;
     activity++;
     int mw = video_w(), mh = video_h();
     if (mouse_x < 0) mouse_x = 0;

@@ -34,6 +34,13 @@ int kbdmap_more(char *out_char);
 #define KBD_MOD_ALT   4
 int kbdmap_mods(void);
 
+/* The same byte as a key rather than a character: its HID usage (the
+   USB HID Usage Tables' keyboard page - what a USB keyboard sends for
+   it), and in *down whether it went down or came up. 0 = a prefix, or
+   a key that has no usage. It keeps its own state, apart from
+   kbdmap_feed's: both are given every byte. */
+int kbdmap_usage(uint8_t scancode, int *down);
+
 /* What the USB keyboard's last report held (its modifier byte) */
 void kbdmap_usb_mods(uint8_t mods);
 

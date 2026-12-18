@@ -15503,3 +15503,57 @@ works and is checked by `make test`.
           (3 checks failed).
         - pkg without the check under links: both were installed, and
           their links were on the disk afterwards (3 checks failed).
+- [x] **A window's own input: keys as keys, the pointer as it moves, the pointer held** (kernel/kbdmap.c, kernel/hidin.c, kernel/usbkbd.c, kernel/mouse.c, kernel64/keyboard64.c, kernel/desktop.c, SYS64_WIN_INPUT; t_wininput)
+      A window heard characters and clicks, which is what a program
+      that is typed at wants. A game - GLFW's programs, and Minecraft
+      through LWJGL - needs more: each key going down and coming up,
+      the pointer as it moves with no button held, the buttons going
+      down and up, and the pointer to itself while it turns a view.
+      win_input(win, WIN_INPUT_KEYS | POINTER | CAPTURE) asks for them,
+      on top of what the window heard before:
+        - WEV_KEYDOWN/WEV_KEYUP carry the key's HID usage (the USB HID
+          Usage Tables' keyboard page) whatever keyboard it came from:
+          kbdmap_usage turns PS/2 set-1 bytes into usages (with its own
+          E0 state, leaving out the fake Shifts round the arrows and
+          Pause's six bytes), and the USB boot reports and the HID
+          report path give theirs by comparing what is held with the
+          last report. The key comes before its character, as on every
+          window system; the modifiers are the state before the key.
+        - WEV_MOVE goes to the window under the pointer, or to the one a
+          button went down in while it is held; WEV_BUTTON carries the
+          button, down or up, and where.
+        - WIN_INPUT_CAPTURE: while the window has the focus the arrow
+          is not drawn, the pointer is kept in the middle of the window
+          and the desktop does not see it, and WEV_MOTION carries the
+          device's own counts (mouse_take_motion: no pointer speed and
+          no screen edge).
+        - WEV_FOCUS tells the window it has the keys or lost them, so
+          it can let go of keys it thought held.
+      None of it reaches a window under the lock screen, or while the
+      menu, search, a question or Threads have the keys: each takes the
+      focus away, and the held pointer is given back for the menu.
+      The event queue grew from 8 to 64; moves and motions not yet read
+      are merged, so a program that reads late is not left with a queue
+      of steps that pushed its keys out.
+      t_wininput drives user64/wininput.c, which prints every event it
+      hears:
+        - Fourteen keys from QEMU, compared with the usages in the HID
+          specification (not the kernel's table): letters, digits,
+          Escape, F5, Home, Delete, the arrows, the keypad's Enter and 5,
+          the right Ctrl. Each is down, then its character, then up.
+          Shift+a: Shift down, then a with Shift held, typing A.
+        - The pointer at a place in the content, both buttons there, a
+          drag out of the window that stays the window's, and nothing
+          for the pointer outside with no button held.
+        - Capture: the arrow is gone from the window (read off the
+          screen) and the movement adds up to exactly what QEMU sent,
+          past where the screen's edge would have stopped a pointer. A
+          click is the window's, at its middle, with no WEV_CLICK from
+          the desktop. Given back, the arrow is in the middle again.
+        - A click on the desktop takes the focus and a key is not the
+          window's; a click in it gives both back. Locked, the window
+          loses the focus and a key typed at the lock is not its.
+        - The keys again from a USB keyboard.
+      Results: t_wininput 51/51. Negative control, the kernel without
+      input_step and the raw-key handler: 32 checks failed (no key ups
+      or downs, no moves, buttons, motion, focus or capture).

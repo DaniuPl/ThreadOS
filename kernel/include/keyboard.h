@@ -74,6 +74,17 @@ void keyboard_set_override(keyboard_char_handler_t handler);
 typedef void (*keyboard_fkey_handler_t)(int fkey);
 void keyboard_set_fkey_override(keyboard_fkey_handler_t handler);
 
+/* Keys as keys, for a program that plays rather than types (it has to
+   hear a key let go): the key's HID usage (the keyboard page of the USB
+   HID Usage Tables, whatever keyboard it came from) and whether it went
+   down. Given to the handler alongside the character, which still goes
+   its own way; called with interrupts off. */
+typedef void (*keyboard_raw_handler_t)(int usage, int down);
+void keyboard_set_raw_handler(keyboard_raw_handler_t handler);
+
+/* A key from a source other than PS/2 (a USB keyboard) */
+void keyboard_raw(int usage, int down);
+
 /* A character from a source other than PS/2 (a USB keyboard) - the
    road onward is the same */
 void keyboard_inject(char c);

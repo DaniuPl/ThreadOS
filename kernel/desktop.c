@@ -675,7 +675,30 @@ struct wevent {
    its back is the program's own button, its zoom the keys'. */
 #define WEV_BACK    14
 #define WEV_PINCH   15
-#define WEV_QLEN  8
+/* A program's own input, for a window that asked for it (SYS64_WIN_INPUT,
+   WIN_INPUT_* below) - a game's: it has to hear a key let go, and the
+   pointer move with no button down, and a view turned by the hand has
+   no screen edge to stop at.
+   WEV_KEYDOWN, WEV_KEYUP: val the key's HID usage, x the modifiers held.
+   WEV_MOVE: x, y where the pointer is in the content.
+   WEV_BUTTON: val the button (1 left, 2 right, 4 middle), with
+   WEV_BUTTON_DOWN when it went down, and the modifiers from bit 8; x, y
+   where. WEV_MOTION: x, y how far the hand moved the pointer the window
+   holds. WEV_FOCUS: val 1 the window has the keys now, 0 no more. */
+#define WEV_KEYDOWN 16
+#define WEV_KEYUP   17
+#define WEV_MOVE    18
+#define WEV_BUTTON  19
+#define WEV_MOTION  20
+#define WEV_FOCUS   21
+#define WEV_BUTTON_DOWN 0x80
+#define WIN_INPUT_KEYS    1
+#define WIN_INPUT_POINTER 2
+#define WIN_INPUT_CAPTURE 4
+/* A frame can bring a window a key down, its character and a key up,
+   the pointer's move, a button and a drag at once: eight was a queue
+   for clicks and characters */
+#define WEV_QLEN  64
 
 struct window {
     int x, y, w, h;
@@ -747,6 +770,7 @@ struct window {
        itself in either; theme_on 0 dark, 1 light. The desktop draws it
        and moves it when clicked, so the program need only hear which. */
     int theme_bar, theme_on;
+    int input;             /* WIN_INPUT_*: what of its own input it hears */
     struct wevent evq[WEV_QLEN];  /* the event queue for the application */
     int ev_head, ev_tail;
 };
@@ -788,6 +812,9 @@ static int resize_idx = -1;
    window itself - here the window stays put and the application is
    told where the pointer goes. */
 static int content_drag = -1;
+/* The window holding the pointer (WIN_INPUT_CAPTURE), or -1: the
+   pointer is not drawn, and what the hand does is that window's */
+static int captured = -1;
 static int drag_dx, drag_dy;
 /* A press on a maximised window's bar: it becomes a drag - and the
    window its own size again - only once the pointer really moves.
@@ -1638,6 +1665,30 @@ static void win_enqueue(struct window *w, int type, int x, int y, int val)
     irq_restore(flags);
 }
 
+/* The same, for an event that says where the pointer is (WEV_MOVE: a
+   newer one replaces one not yet read) or how far it went (WEV_MOTION:
+   added to one not yet read). A program that reads late is owed where
+   the pointer is and the sum of the movement, not a queue full of steps
+   that pushes its keys out. */
+static void win_enqueue_merge(struct window *w, int type, int x, int y,
+                              int add)
+{
+    if (!w->content)
+        return;
+    uint32_t flags = irq_save();
+    if (w->ev_head != w->ev_tail) {
+        struct wevent *last = &w->evq[(w->ev_head + WEV_QLEN - 1) % WEV_QLEN];
+        if (last->type == type) {
+            last->x = add ? last->x + x : x;
+            last->y = add ? last->y + y : y;
+            irq_restore(flags);
+            return;
+        }
+    }
+    irq_restore(flags);
+    win_enqueue(w, type, x, y, 0);
+}
+
 #define GRIP_SZ  10         /* the resize grip (bottom right corner) */
 #define BTN_W 44
 #define BTN_H 18
@@ -1756,6 +1807,8 @@ static void draw_arrow(int mx, int my)
 
 static void draw_cursor(int mx, int my)
 {
+    if (captured >= 0)
+        return;
     if (video_k() != 16) {
         draw_arrow(mx, my);
         return;
@@ -9681,6 +9734,7 @@ int desktop_win_create(int owner, int cw, int ch, const char *title)
         w->full = 0;
         w->minimized = 0;
         w->theme_bar = 0;
+        w->input = 0;
         w->used = 1;
         w->desk = cur_desk;        /* where the person is looking */
         raise_win(i);              /* a new window on top */
@@ -9872,6 +9926,173 @@ int desktop_win_full(int winid, int owner, int on)
     win->minimized = 0;
     focus_idx = w;
     raise_win(w);
+    scene_changed();
+    return 0;
+}
+
+/* --- A program's own input (SYS64_WIN_INPUT) ---------------------------
+ *
+ * Characters and clicks are what a program that is typed at wants. A
+ * game wants the keys themselves - held, let go - the pointer as it
+ * moves, and, to turn a view, the pointer to itself: hidden, kept in
+ * the middle of its window, the hand's movement told as movement. A
+ * window asks for these and hears them besides what it heard before.
+ *
+ * They go to the window only while it could be typed at anyway: not
+ * under the lock screen (the password's keys are the lock's alone),
+ * nor while the menu, search or a question has the keys. Each of those
+ * takes the focus from the window, which hears so (WEV_FOCUS 0) and
+ * lets go of what it thought held; the pointer is let go too, so that
+ * the menu can be clicked. */
+static int screen_off(void);
+static int input_focus = -1;    /* the window last told it has the keys */
+static int input_buttons;       /* the buttons as the windows last heard */
+static int button_win = -1;     /* where the buttons held went down */
+static int move_win = -1, move_x, move_y;    /* the last WEV_MOVE */
+
+static int input_open(void)
+{
+    return !locked && ask < 0 && !menu_open && !search_open && !loom_view &&
+           !threads_open && !context_open && !screen_off() && !setup_mode;
+}
+
+/* The window the keys are going to, or -1 */
+static int input_window(void)
+{
+    int f = focus_idx;
+    if (f < 0 || f >= MAX_WIN || !here(f) || !wins[f].content ||
+        wins[f].minimized || !input_open())
+        return -1;
+    return f;
+}
+
+static void desktop_on_raw(int usage, int down)
+{
+    int f = input_window();
+    if (f >= 0 && (wins[f].input & WIN_INPUT_KEYS))
+        win_enqueue(&wins[f], down ? WEV_KEYDOWN : WEV_KEYUP,
+                    kbdmap_mods() << 8, 0, usage);
+}
+
+/* A point on the screen in a window's content; 1 = it is inside it */
+static int content_xy(const struct window *w, int mx, int my, int *cx,
+                      int *cy)
+{
+    *cx = mx - (w->x + 1);
+    *cy = my - (w->y + TH + 1);
+    return *cx >= 0 && *cy >= 0 && *cx < w->cw && *cy < w->ch;
+}
+
+/* The window that hears the pointer at (mx, my), or -1 */
+static int pointer_window(int mx, int my)
+{
+    int k = window_at(mx, my), cx, cy;
+    if (k < 0 || !wins[k].content || !(wins[k].input & WIN_INPUT_POINTER) ||
+        !content_xy(&wins[k], mx, my, &cx, &cy) || !input_open())
+        return -1;
+    return k;
+}
+
+static void tell_buttons(struct window *w, int now, int cx, int cy)
+{
+    int changed = (now ^ input_buttons) & 7;
+    for (int b = 1; b <= 4; b <<= 1)
+        if (changed & b)
+            win_enqueue(w, WEV_BUTTON, cx, cy,
+                        b | (now & b ? WEV_BUTTON_DOWN : 0) |
+                        kbdmap_mods() << 8);
+}
+
+/* Once a frame, before the desktop looks at the pointer: the windows'
+   own input. A window holding the pointer takes it from the desktop -
+   *mx, *my become the middle of that window and *buttons none. */
+static void input_step(int *mx, int *my, int *buttons)
+{
+    int dx, dy;
+    mouse_take_motion(&dx, &dy);
+
+    int f = input_window();
+    if (f != input_focus) {
+        if (input_focus >= 0 && wins[input_focus].used &&
+            wins[input_focus].input)
+            win_enqueue(&wins[input_focus], WEV_FOCUS, 0, 0, 0);
+        if (f >= 0 && wins[f].input)
+            win_enqueue(&wins[f], WEV_FOCUS, 0, 0, 1);
+        input_focus = f;
+    }
+
+    int cap = f >= 0 && (wins[f].input & WIN_INPUT_CAPTURE) ? f : -1;
+    if (cap != captured) {
+        captured = cap;
+        dx = dy = 0;               /* the hand's way here was not the window's */
+        scene_changed();
+    }
+    int now = *buttons & 7;
+    if (captured >= 0) {
+        struct window *w = &wins[captured];
+        int cx = w->cw / 2, cy = w->ch / 2;
+        if (dx || dy)
+            win_enqueue_merge(w, WEV_MOTION, dx, dy, 1);
+        tell_buttons(w, now, cx, cy);
+        input_buttons = now;
+        button_win = now ? captured : -1;
+        move_win = -1;
+        /* The pointer waits in the middle of the window: let go, it
+           comes back there and not at whatever edge the hand drove it */
+        *mx = w->x + 1 + cx;
+        *my = w->y + TH + 1 + cy;
+        mouse_warp(*mx, *my);
+        *buttons = 0;
+        return;
+    }
+
+    /* Where the pointer is - to the window it is over, or, while a
+       button is held, to the one it went down in, wherever it is now
+       (so a drag out of the window is still that window's) */
+    int t = button_win >= 0 && wins[button_win].used ? button_win
+                                                     : pointer_window(*mx, *my);
+    int cx = 0, cy = 0;
+    if (t >= 0 && (wins[t].input & WIN_INPUT_POINTER)) {
+        content_xy(&wins[t], *mx, *my, &cx, &cy);
+        if (t != move_win || cx != move_x || cy != move_y) {
+            win_enqueue_merge(&wins[t], WEV_MOVE, cx, cy, 0);
+            move_win = t;
+            move_x = cx;
+            move_y = cy;
+        }
+    } else {
+        move_win = -1;
+    }
+
+    /* The buttons: a press to the window under the pointer, the rest
+       of the hold to that same window */
+    if (now != input_buttons) {
+        int b = button_win;
+        if ((b < 0 || !wins[b].used) && (now & ~input_buttons))
+            b = pointer_window(*mx, *my);
+        if (b >= 0 && wins[b].used && (wins[b].input & WIN_INPUT_POINTER)) {
+            content_xy(&wins[b], *mx, *my, &cx, &cy);
+            tell_buttons(&wins[b], now, cx, cy);
+        }
+        input_buttons = now;
+        button_win = now ? b : -1;
+    }
+}
+
+int desktop_win_input(int winid, int owner, int flags)
+{
+    struct window *win = app_window(winid, owner);
+    if (!win || (flags & ~(WIN_INPUT_KEYS | WIN_INPUT_POINTER |
+                           WIN_INPUT_CAPTURE)))
+        return -1;
+    uint32_t irq = irq_save();
+    int had = win->input;
+    win->input = flags;
+    /* A window that already has the keys hears it now: the next frame
+       sees no change of focus to tell it of */
+    if (!had && flags && win - wins == input_focus)
+        win_enqueue(win, WEV_FOCUS, 0, 0, 1);
+    irq_restore(irq);
     scene_changed();
     return 0;
 }
@@ -10801,6 +11022,12 @@ static void dock_magnify_step(void)
     }
 }
 
+/* Whether the screen went dark with nobody there */
+static int screen_off(void)
+{
+    return dark == 2;
+}
+
 /* A key. 1 = it was there only to wake the screen. */
 static int idle_key(void)
 {
@@ -10922,6 +11149,7 @@ static void desktop_thread(void *arg)
         int mx, my, buttons;
         mouse_get(&mx, &my, &buttons);
         buttons = idle_frame(buttons);
+        input_step(&mx, &my, &buttons);
         if (dock_moved) {               /* Settings moved the dock */
             dock_moved = 0;
             relayout();
@@ -11130,6 +11358,7 @@ void desktop_start(void)
 
     prev_key_handler = keyboard_console_handler();  /* the shell of the visible console */
     keyboard_set_override(desktop_on_key);          /* keys -> the focused window */
+    keyboard_set_raw_handler(desktop_on_raw);       /* ... and as keys, if it asks */
     keyboard_set_fkey_override(desktop_on_fkey);    /* ...and Alt+F4 */
     task_create("desktop", desktop_thread, (void *)0);
 }

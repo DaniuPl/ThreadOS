@@ -174,6 +174,16 @@ void keyboard_inject_switch(int vc)
     keyboard64_inject_switch(vc);
 }
 
+void keyboard_raw(int usage, int down)
+{
+    keyboard64_raw(usage, down);
+}
+
+void keyboard_set_raw_handler(keyboard_raw_handler_t handler)
+{
+    keyboard64_set_raw_handler(handler);
+}
+
 /* The desktop asks how many tasks are running - it puts the number on
    the bar */
 int task_count(void)

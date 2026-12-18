@@ -133,6 +133,9 @@
    fd's own place stays -> the count, -1, -2 (no place: a pipe) */
 #define SYS64_PREAD    144
 #define SYS64_PWRITE   145
+/* a1 = win, a2 = WIN_INPUT_* below -> 0, or -1: what of its own input
+   the window hears besides characters and clicks (win_input) */
+#define SYS64_WIN_INPUT 146
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */
@@ -754,6 +757,34 @@ struct win_text_cmd {
    the first did) - the pinch is over. A program that does not zoom
    can let them go. */
 #define WEV_PINCH   15
+/* A window's own input, for a program that plays rather than is typed
+   at - when it asked for it with win_input():
+   WEV_KEYDOWN, WEV_KEYUP: val the key's HID usage (the keyboard page of
+     the USB HID Usage Tables, whatever keyboard it was), x the WEV_MOD_*
+     held. A key held down on a PS/2 keyboard repeats its WEV_KEYDOWN.
+     The character it types still comes as WEV_KEY, after it.
+   WEV_MOVE: x, y where the pointer is in the content - while a button
+     is held, wherever it is, even outside.
+   WEV_BUTTON: val the button (1 left, 2 right, 4 middle) or'ed with
+     WEV_BUTTON_DOWN when it went down, and the WEV_MOD_* held; x, y
+     where.
+   WEV_MOTION: x, y how far the hand moved the pointer the window holds
+     (WIN_INPUT_CAPTURE), in the mouse's own counts.
+   WEV_FOCUS: val 1 the window has the keys, 0 it no longer has: what
+     it thought held is not any more (the key ups went elsewhere). */
+#define WEV_KEYDOWN 16
+#define WEV_KEYUP   17
+#define WEV_MOVE    18
+#define WEV_BUTTON  19
+#define WEV_MOTION  20
+#define WEV_FOCUS   21
+#define WEV_BUTTON_DOWN 0x80
+/* What win_input asks for. CAPTURE: the pointer is the window's while
+   it has the focus - not drawn, kept in the middle, its movement told
+   as WEV_MOTION; the window gives it back by asking without it. */
+#define WIN_INPUT_KEYS    1
+#define WIN_INPUT_POINTER 2
+#define WIN_INPUT_CAPTURE 4
 /* What a WEV_PRESS's val holds besides its buttons: the press came
    soon after the last one ended, near it - the second of a double tap
    (the phone's shell says so; it has the finger's own times, which a
@@ -1095,6 +1126,11 @@ static inline int64_t win_full(int win, int on)
 static inline int64_t win_keyboard(int win, int on)
 {
     return syscall64(SYS64_WIN_KEYBOARD, win, on);
+}
+
+static inline int64_t win_input(int win, int flags)
+{
+    return syscall64(SYS64_WIN_INPUT, win, flags);
 }
 
 /* Whether back is the window's now (SYS64_WIN_BACK, WEV_BACK) */

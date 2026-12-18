@@ -21,6 +21,11 @@ void keyboard64_to_console(char c);
    console the calling task types on. */
 void keyboard64_set_intr_target(int id);
 
+/* Keys going down and up, as HID usages (see keyboard_set_raw_handler
+   in kernel/include/keyboard.h); keyboard64_raw is a USB keyboard's */
+void keyboard64_set_raw_handler(void (*handler)(int usage, int down));
+void keyboard64_raw(int usage, int down);
+
 /* A character and a console switch from a source other than PS/2 (a
    USB keyboard) */
 void keyboard64_inject(char c);

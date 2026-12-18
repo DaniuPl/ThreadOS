@@ -55,6 +55,12 @@ static struct queue *console(int n)
    shell reads from. */
 static void (*override)(char c);
 static void (*fkey_override)(int fkey);
+static void (*raw_handler)(int usage, int down);
+
+void keyboard64_set_raw_handler(void (*handler)(int usage, int down))
+{
+    raw_handler = handler;
+}
 
 void keyboard64_set_override(void (*handler)(char c))
 {
@@ -129,7 +135,14 @@ static void keyboard_irq(struct regs *r)
 
     char c = 0;
     int fkey = -1;
-    int co = kbdmap_feed(inb(KBD_DATA_PORT), &c, &fkey);
+    uint8_t sc = inb(KBD_DATA_PORT);
+    /* The key first and its character after, the order a USB keyboard
+       and every window system give them in */
+    int down;
+    int usage = kbdmap_usage(sc, &down);
+    if (usage && raw_handler)
+        raw_handler(usage, down);
+    int co = kbdmap_feed(sc, &c, &fkey);
 
     if (co == KBD_FKEY) {
         /* In graphics mode there are no consoles to switch between, so
@@ -155,6 +168,14 @@ void keyboard64_inject(char c)
 {
     irqflags_t flags = irq_save();
     dorecz(c);
+    irq_restore(flags);
+}
+
+void keyboard64_raw(int usage, int down)
+{
+    irqflags_t flags = irq_save();
+    if (raw_handler)
+        raw_handler(usage, down);
     irq_restore(flags);
 }
 
