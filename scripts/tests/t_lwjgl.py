@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""ThreadOS test: LWJGL - Minecraft's way to GLFW and OpenGL - from Java.
+"""ThreadOS test: LWJGL - Minecraft's way to GLFW, OpenGL and OpenAL -
+from Java.
 
 LWJGL 3.4.1 (third_party/lwjgl), the release Minecraft 26.1 runs on.
 Its native code - liblwjgl and the OpenGL, stb and tinyfd bindings -
-is linked into java with GLFW and OSMesa (apps/lwjgl; the Makefile's
-`make java`), since nothing on ThreadOS loads a shared library; its
+is linked into java with GLFW, OSMesa and OpenAL Soft (apps/lwjgl;
+the Makefile's `make java`), since nothing on ThreadOS loads a shared
+library; its
 Java half is a jar of the release's sources built as LWJGL builds it
 (`make lwjgl`), which a program brings along as Minecraft brings its
 own. On Java 25 LWJGL calls native code through java.lang.foreign:
@@ -22,6 +24,12 @@ the JDK, started as Minecraft's launcher starts it
   java's own: not a word from the VM about them, no exception;
 - stb_image (liblwjgl_stb, through JNI) decodes a PNG that the JDK's
   javax.imageio wrote, to the pixels the program set;
+- OpenAL, through dlopen("libopenal.so") on java itself: OpenAL Soft
+  refuses a device it has not got (its backend throws, it catches -
+  C++ exceptions inside java, libc/libceh.ld), opens ThreadOS's sound
+  at the stream's 48 kHz, reports a call made wrong, and plays a tone
+  to its end - which QEMU's HDA, writing what it plays into a file,
+  plays: 600 Hz, a second and a half, resampled from 22050 Hz;
 - and then everything t_glfw holds glfwtest to (t_glfw.exercise),
   with GLFW reached through dlopen("libglfw.so") and OpenGL through
   dlopen("libGL.so.1") on java itself: the monitor, llvmpipe's core
@@ -38,10 +46,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
-from ptest import check, summary, no64
+from ptest import check, summary, no64, wav_tone
 from t_glfw import Events, exercise, glfw_constants
 
 BUILD = os.path.dirname(os.path.abspath(KERNEL64 or "build/x"))
@@ -55,6 +64,36 @@ RUN = ("run %s --enable-native-access=ALL-UNNAMED -cp /w/lwjgl.jar:/w "
        "LwjglTest" % JAVA)
 # LwjglTest.stb()'s pixels, 0xRRGGBB, left to right and top to bottom
 PIXELS = [0x102030, 0x405060, 0x708090, 0xA0B0C0, 0xD0E0F0, 0x123456]
+# What LwjglTest.openal() says, in order, when LWJGL finds OpenAL Soft
+# in java and it plays on ThreadOS's sound (the answers are those of
+# the OpenAL 1.1 specification; altest, t_openal, has them from C)
+OPENAL = [
+    "openal another device refused ALC_INVALID_VALUE",
+    "openal device ThreadOS Sound at 48000 Hz, OpenAL Soft 1.1 ALSOFT 1.25.2",
+    "openal a source that is not there AL_INVALID_NAME",
+    "openal played to the end, the offset moved, AL_NO_ERROR",
+    "openal closed true",
+]
+TONE_HZ = 600
+
+
+def played(wav, since, timeout=20):
+    """What QEMU wrote of the sound from byte 'since' on, once it has
+    written all that was played. OpenAL says a source has stopped when
+    its mixer has taken the last samples, and closing the device lets
+    the stream play them out; QEMU writes the file on its own timer,
+    and only while a stream runs. So: once the file has not grown for
+    a second and a half."""
+    end = time.time() + timeout
+    last, still = -1, time.time()
+    while time.time() < end:
+        size = os.path.getsize(wav) if os.path.exists(wav) else 0
+        if size != last:
+            last, still = size, time.time()
+        elif time.time() - still >= 1.5:
+            break
+        time.sleep(0.25)
+    return wav_tone(wav, since) if os.path.exists(wav) else None
 
 
 def compile_test(work):
@@ -112,8 +151,9 @@ def main():
         if classes is None:
             return summary()
         img = make_disk(work, classes)
+        wav = os.path.join(work, "out.wav")
         q = Qemu(KERNEL, INITRD, img, sata=True, cpu_model="max", cpus=2,
-                 ram_mib=2048, serial=os.path.join(work, "s.log"))
+                 ram_mib=2048, serial=os.path.join(work, "s.log"), audio=wav)
         try:
             check("the desktop came up", q.wait_desktop())
             W, H = q.size()
@@ -121,8 +161,21 @@ def main():
             q.mouse_goto(W - 60, H // 2)
             q.click_desktop()
             ev = Events(q, "lwjgltest")
-            out = q.command(RUN, ["[lwjgltest] drawn",
-                                  "[%s] done, exit code" % JAVA], timeout=600)
+            # command(), with the sound read between: the tone plays
+            # before the window opens, and is heard to its end before
+            # the program goes on to the window
+            q.shells_up()
+            start = len(q.serial())
+            before = max(os.path.getsize(wav) - 44, 0) \
+                if os.path.exists(wav) else 0
+            q.type_line(RUN)
+            q.wait_after(start, ["[lwjgltest] openal closed",
+                                 "[%s] done, exit code" % JAVA],
+                         timeout=600, line=True)
+            tone = played(wav, before)
+            out = q.wait_after(start, ["[lwjgltest] drawn",
+                                       "[%s] done, exit code" % JAVA],
+                               timeout=600)
             out = out.replace("\r", "")
             if "[lwjgltest] drawn" not in out:
                 print(out[-4000:])
@@ -147,6 +200,20 @@ def main():
             check("stb_image, through JNI, decodes the PNG javax.imageio "
                   "wrote: 3x2, RGB, the pixels set (%s)" % line("stb"),
                   line("stb") == want)
+            said = [l.strip()[len("[lwjgltest] "):]
+                    for l in out.split("\n")
+                    if l.strip().startswith("[lwjgltest] openal ")]
+            for want in OPENAL:
+                check("OpenAL: " + want[len("openal "):], want in said)
+            check("... in that order, and nothing else (%d lines)" %
+                  len(said), said == OPENAL)
+            if said != OPENAL:
+                print("\n".join("  said: " + l for l in said))
+            peak, ms, hz = tone if tone else (0, 0, 0)
+            check("QEMU played the tone: %.1f Hz for %.0f ms, peak %d" %
+                  (hz, ms, peak),
+                  tone is not None and abs(hz - TONE_HZ) <= 12 and
+                  1300 <= ms <= 1800 and peak >= 2000)
             check("LWJGL's native libraries load as java's own: no word "
                   "from the VM, no exception",
                   "WARNING" not in out and "Exception" not in out and

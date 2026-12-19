@@ -15931,3 +15931,57 @@ works and is checked by `make test`.
         - altest linked as C++ was before, without exceptions: OpenAL's
           first throw, at the device of another name, ends it, and 16
           checks fail.
+- [x] **OpenAL in Java, through LWJGL** (`Makefile`, `apps/lwjgl/builtin.c`,
+      `libc/cxx/cxxrt.cpp`, `third_party/lwjgl/`;
+      `scripts/tests/java/LwjglTest.java`, `t_lwjgl`)
+      Minecraft plays its sound through LWJGL's OpenAL binding. That
+      binding has no native code of its own: ALC.create() loads
+      "libopenal.so" and finds every function by name. java now
+      carries OpenAL Soft, as it carries GLFW and OSMesa:
+        - The LWJGL archive is packed again from the same tag with
+          modules/lwjgl/openal added, and lwjgl.jar holds its classes.
+        - `__tos_libraries` names libopenal.so and libopenal.so.1, so
+          dlopen gives java itself and dlsym finds OpenAL's functions
+          in java's table of its symbols.
+        - libopenal.a is not linked whole. alcGetProcAddress keeps a
+          table of every AL and ALC function, so asking for that one
+          symbol brings in all of them. The whole archive would also
+          bring in OpenAL's own number printing.
+      OpenAL Soft throws C++ exceptions inside itself, so java's last
+      link is now made as CXX64_EH_LINK makes one: cxxrt-eh.o,
+      libgcc_eh, and libc/libceh.ld given before the program's linker
+      script. jdk-c++-eh is jdk-cc.in written out again for that link,
+      in front of a copy of threados-cc in toolchain/eh that gives both
+      scripts. The JDK's own compiles keep jdk-cc and jdk-c++, because
+      changing those would configure and build OpenJDK again.
+      java is linked whole for dlsym, with no --gc-sections. That brings
+      in libstdc++'s floating_to_chars.o (OpenAL prints a float with
+      std::to_chars), and with it the _Float128 printer, which calls
+      glibc's strfromf128. cxxrt.cpp now has strfromf128. It prints
+      through long double, because musl's printf has no quad precision.
+      Nothing here prints a _Float128.
+      LwjglTest plays a tone before it opens its window, as a game plays
+      its sounds:
+        - a device of another name, refused with ALC_INVALID_VALUE
+          (OpenAL Soft's backend throws and OpenAL catches it, inside
+          java);
+        - ThreadOS's device by its name (ALC_ALL_DEVICES_SPECIFIER:
+          OpenAL Soft gives ALC_DEVICE_SPECIFIER its own name for
+          every device) at 48 kHz;
+        - AL_INVALID_NAME for a source that is not there;
+        - a 600 Hz tone, mono at 22050 Hz, played to its end with its
+          offset moving;
+        - the device closed.
+      t_lwjgl reads those five lines, in order. QEMU's HDA writes what
+      it plays to a file, and the test reads that file once it stops
+      growing: the tone must be there at 600 Hz (give or take 12), for
+      1.3 to 1.8 s.
+      Results: t_lwjgl 74/74 (the tone 604.1 Hz for 1500 ms; QEMU writes
+      at 44.1 kHz, where 600 Hz is 73.5 samples a cycle).
+      Negative controls, java linked again in a scratch directory:
+        - without OpenAL Soft: LWJGL stops at "A core ALC function is
+          missing", the program ends before its window, and 18 checks
+          fail;
+        - through jdk-c++ as before (cxxrt.o, no unwinder): OpenAL's
+          first throw, at the device of another name, ends java with
+          SIGABRT, and 17 checks fail.

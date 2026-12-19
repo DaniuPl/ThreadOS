@@ -2843,6 +2843,32 @@ $(JDK_TOOLS) &: apps/java/jdk-cc.in $(TOS_CC) $(TOS_CXX) | $(LIBSTDCXX)
 	        -e 's|@LIBSTDCXX@|$(abspath $(LIBSTDCXX))|' $< > $(JDK_DIR)/tools/jdk-$$l && \
 	    chmod +x $(JDK_DIR)/tools/jdk-$$l || exit 1; done
 
+# java's last link, made by jdk-c++-eh: what it links in after the JDK
+# throws C++ exceptions inside itself (OpenAL Soft), so the program is
+# linked as CXX64_EH_LINK links one - the runtime built for exceptions,
+# GCC's unwinder, the unwinding tables kept. That needs libc/libceh.ld
+# given before the program's linker script, where threados-cc gives
+# that script; the copy in toolchain/eh gives both. The JDK's own
+# compiles keep jdk-cc and jdk-c++: a change to them would configure
+# and build OpenJDK again, and none of its code throws.
+TOS_CC_EH   := $(TOOLCHAIN64)/eh/threados-cc
+JDK_CXX_EH  := $(JDK_DIR)/tools/jdk-c++-eh
+
+$(TOS_CC_EH): $(TOS_CC) libc/libceh.ld
+	mkdir -p $(TOOLCHAIN64)/eh
+	sed -e 's|-T "$$REPO/|-Wl,--eh-frame-hdr -T "$$REPO/libc/libceh.ld" -T "$$REPO/|' \
+	    $< > $@.new
+	grep -q 'libceh.ld' $@.new
+	chmod +x $@.new && mv $@.new $@
+
+$(JDK_CXX_EH): apps/java/jdk-cc.in $(TOS_CC_EH) $(TOS_CXX) | $(LIBSTDCXX)
+	mkdir -p $(JDK_DIR)/tools
+	ln -sf ../threados-c++ $(TOOLCHAIN64)/eh/threados-c++
+	sed -e "s|@LANG@|c++|" -e 's|@TOOLCHAIN@|$(abspath $(TOOLCHAIN64))/eh|' \
+	    -e 's|@CXXRT@|$(abspath $(BUILD)/libc64/cxxrt-eh.o)|' \
+	    -e 's|@LIBSTDCXX@|"$(abspath $(LIBSTDCXX)) $(LIBGCC_EH)"|' $< > $@.new
+	chmod +x $@.new && mv $@.new $@
+
 # Configured again from nothing whenever the sources or the compiler
 # changed; OpenJDK's make then knows which of its files to build again.
 # Run with JAVA_TOOL_OPTIONS and _JAVA_OPTIONS unset: the boot JDK
@@ -2876,14 +2902,17 @@ $(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS) | $(FONTCONFIG_A)
 # are elsewhere, so java carries them. That link is made each time:
 # OpenJDK's make knows nothing of the C library or of these, and java
 # has to have the ones there are now.
-$(JDK_SDK)/done.stamp: $(JDK_OUT)/spec.gmk $(LIBC64) $(BUILD)/libc64/cxxrt.o
+$(JDK_SDK)/done.stamp: $(JDK_OUT)/spec.gmk $(LIBC64) $(BUILD)/libc64/cxxrt.o \
+                       $(BUILD)/libc64/cxxrt-eh.o $(JDK_CXX_EH)
 	env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(MAKE) -C $(JDK_OUT) \
 	    static-jdk-image LOG=warn > $(JDK_DIR)/make.log 2>&1 || \
 	    { tail -60 $(JDK_DIR)/make.log; exit 1; }
 	{ sed -e 's| -o [^ ]*/launcher/java | -o $(abspath $(JDK_DIR))/java |' \
+	      -e 's|^[^ ]*/tools/jdk-c++ |$(abspath $(JDK_CXX_EH)) |' \
 	    $(JDK_OUT)/support/static-native/launcher/BUILD_LAUNCHER_java_run_ld.cmdline | \
 	    tr -d '\n'; echo " $(LWJGL_LINK)"; } > $(JDK_DIR)/link-java.sh
 	grep -q -- ' -o $(abspath $(JDK_DIR))/java ' $(JDK_DIR)/link-java.sh
+	grep -q '^$(abspath $(JDK_CXX_EH)) ' $(JDK_DIR)/link-java.sh
 	rm -f $(JDK_DIR)/java && sh $(JDK_DIR)/link-java.sh > $(JDK_DIR)/link-java.log 2>&1 || \
 	    { grep -v '^Removed property' $(JDK_DIR)/link-java.log | tail -30; exit 1; }
 	rm -rf $(JDK_SDK)
@@ -2900,25 +2929,27 @@ java: $(JDK_SDK)/done.stamp
 
 # --- LWJGL --------------------------------------------------------------
 # LWJGL 3.4.1 (third_party/README.md), what Minecraft and other Java
-# games reach GLFW, OpenGL and the rest through. Its native code -
-# liblwjgl and the bindings' liblwjgl_opengl, _stb and _tinyfd - is
-# linked into java with GLFW and OSMesa (the JDK's rules above), and
-# apps/lwjgl/builtin.c makes each of them found where LWJGL looks for
-# it. LWJGL's own JNI_OnLoad is compiled under another name, for
-# builtin.c's JNI_OnLoad_lwjgl to call: the JDK takes a library for
-# built in by that name alone, and a JNI_OnLoad would be any library's.
+# games reach GLFW, OpenGL, OpenAL and the rest through. Its native
+# code - liblwjgl and the bindings' liblwjgl_opengl, _stb and _tinyfd -
+# is linked into java with GLFW, OSMesa and OpenAL Soft (the JDK's
+# rules above), and apps/lwjgl/builtin.c makes each of them found where
+# LWJGL looks for it. LWJGL's own JNI_OnLoad is compiled under another
+# name, for builtin.c's JNI_OnLoad_lwjgl to call: the JDK takes a
+# library for built in by that name alone, and a JNI_OnLoad would be
+# any library's.
 # Of the core, what LWJGL builds for Linux, less io_uring (liburing),
 # which ThreadOS has not got. JNI's headers are the build's JDK's - the
 # same release's, and the same as the source's - so that LWJGL need not
 # wait for OpenJDK's sources to be unpacked, or be built again with them.
 #
-# The Java half, lwjgl.jar - the core, GLFW, OpenGL, stb and tinyfd,
-# compiled as LWJGL's own build compiles them: Java 8 with the core's
-# Java 11, 17 and 25 classes in META-INF/versions, those of 25 calling
-# native code through java.lang.foreign - is for t_lwjgl, compiled with
-# the JDK this build runs on; a program brings its own LWJGL jars, as
-# Minecraft does. Their sources name JSpecify's annotations, declared
-# for the compiler in apps/lwjgl/jspecify and not put in the jar.
+# The Java half, lwjgl.jar - the core, GLFW, OpenGL, OpenAL, stb and
+# tinyfd, compiled as LWJGL's own build compiles them: Java 8 with the
+# core's Java 11, 17 and 25 classes in META-INF/versions, those of 25
+# calling native code through java.lang.foreign - is for t_lwjgl,
+# compiled with the JDK this build runs on; a program brings its own
+# LWJGL jars, as Minecraft does. Their sources name JSpecify's
+# annotations, declared for the compiler in apps/lwjgl/jspecify and not
+# put in the jar.
 LWJGL_VER    := 3.4.1
 LWJGL_TAR    := third_party/lwjgl/lwjgl3-$(LWJGL_VER).tar.xz
 LWJGL_DIR    := $(BUILD)/lwjgl
@@ -2932,16 +2963,23 @@ LWJGL_CFLAGS := -std=gnu11 -O2 -pthread -Wall -DNDEBUG -DLWJGL_LINUX \
                 -I$(LWJGL_M)/core/src/main/c -I$(LWJGL_M)/core/src/main/c/linux
 # What java is linked with after the JDK. Whole archives, for nothing
 # in the JDK calls them: a program reaches them by name, through dlsym
-# on java itself. libstdc++'s members that cxxrt.o (linked after these)
-# also defines are taken from cxxrt.o, as for every Mesa program.
+# on java itself. So does LWJGL's OpenAL binding, which has no native
+# code - OpenAL Soft's functions are all in the table its
+# alcGetProcAddress keeps, and asking for that one brings in every
+# other; the whole of its archive would bring in its own printing of
+# numbers too, and libstdc++'s of _Float128, which wants glibc's
+# strfromf128. libstdc++'s members that cxxrt-eh.o (linked after
+# these) also defines are taken from cxxrt-eh.o, as for every Mesa
+# program.
 LWJGL_LINK    = -Wl,--whole-archive $(abspath $(LWJGL_A)) $(abspath $(GLFW_A)) \
                 -Wl,--no-whole-archive \
+                -Wl,-u,alcGetProcAddress $(abspath $(OPENAL_A)) \
                 $$($(LIBS64_PC) pkg-config --static --libs osmesa) \
                 $(abspath $(LIBFFI_A)) -Wl,--allow-multiple-definition
 LWJGL_JAVAC  := env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(BOOT_JDK)/bin/javac \
                 -nowarn -Xlint:-options,-removal -XDignore.symbol.file -encoding UTF-8
 
-$(JDK_SDK)/done.stamp: $(LWJGL_A) $(GLFW_A) $(MESA_A) $(LIBFFI_A)
+$(JDK_SDK)/done.stamp: $(LWJGL_A) $(GLFW_A) $(MESA_A) $(LIBFFI_A) $(OPENAL_A)
 
 $(LWJGL_SRC)/unpacked.stamp: $(LWJGL_TAR)
 	rm -rf $(LWJGL_SRC) && mkdir -p $(LWJGL_DIR)
@@ -2984,6 +3022,7 @@ $(LWJGL_JAR): $(LWJGL_SRC)/unpacked.stamp $(wildcard apps/lwjgl/jspecify/org/jsp
 	find $$m/core/src/main/java $$m/core/src/generated/java \
 	     $$m/glfw/src/main/java $$m/glfw/src/generated/java \
 	     $$m/opengl/src/main/java $$m/opengl/src/generated/java \
+	     $$m/openal/src/main/java $$m/openal/src/generated/java \
 	     $$m/stb/src/generated/java $$m/tinyfd/src/generated/java \
 	     -name '*.java' ! -name module-info.java ! -name GLFWVulkan.java \
 	     | LC_ALL=C sort > $$j/sources.txt; \

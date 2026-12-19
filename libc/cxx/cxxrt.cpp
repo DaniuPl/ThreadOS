@@ -183,6 +183,33 @@ char *__gnu_strerror_r(int e, char *buf, size_t n)
     return buf;
 }
 
+#ifdef __SIZEOF_FLOAT128__
+// glibc's strfromf128: the library's std::to_chars for _Float128 calls
+// it, in the member that holds to_chars for float and double as well,
+// so a program printing a float with to_chars (OpenAL Soft) links it
+// in - and java, linked whole for dlsym, cannot leave it out. musl's
+// printf knows no quad precision, so the value is printed as a long
+// double: to its 64 bits of mantissa, not the quad's 113, which only a
+// _Float128 printed to more than 19 digits would show.
+int strfromf128(char *str, size_t n, const char *format, __float128 f)
+{
+    // strfrom*'s format is "%[.precision]conversion"; long double's is
+    // the same with an L before the conversion
+    char fmt[32];
+    size_t len = std::strlen(format);
+    if (len < 2 || len > sizeof fmt - 2) {
+        if (n)
+            str[0] = 0;
+        return 0;
+    }
+    std::memcpy(fmt, format, len - 1);
+    fmt[len - 1] = 'L';
+    fmt[len] = format[len - 1];
+    fmt[len + 1] = 0;
+    return std::snprintf(str, n, fmt, (long double)f);
+}
+#endif
+
 // glibc's checked and renamed variants, referenced by the library's
 // members built with _FORTIFY_SOURCE or for C23
 int __sprintf_chk(char *s, int, size_t, const char *fmt, ...)
