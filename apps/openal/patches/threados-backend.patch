@@ -1,0 +1,67 @@
+ThreadOS's backend named in OpenAL Soft's build and list (ThreadOS)
+
+OpenAL Soft keeps its backends in alc/backends/ and the list it opens a
+device from in alc/alc.cpp, each taken in by an option of its build and
+a HAVE_ flag in config_backends.h. ALSOFT_BACKEND_THREADOS adds
+alc/backends/threados.cpp and .h - ThreadOS's own code, apps/openal,
+which the Makefile copies there - and puts the backend first in the
+list, before the ones the build has no library for.
+
+This is an altered version of OpenAL Soft 1.25.2 (LGPL-2, section 2).
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1054,6 +1054,7 @@
+ set(HAVE_WAVE       0)
+ set(HAVE_SDL2       0)
+ set(HAVE_SDL3       0)
++set(HAVE_THREADOS   0)
+ 
+ if(WIN32 OR HAVE_DLFCN_H)
+     set(IS_LINKED "")
+@@ -1430,6 +1431,15 @@
+     list(APPEND ALC_HDRS alc/backends/wave.h)
+ endif()
+ 
++# ThreadOS's sound stream (apps/openal in ThreadOS's tree)
++option(ALSOFT_BACKEND_THREADOS "Enable ThreadOS backend" OFF)
++if(ALSOFT_BACKEND_THREADOS)
++    set(HAVE_THREADOS 1)
++    set(BACKENDS  "${BACKENDS} ThreadOS,")
++    list(APPEND ALC_SRCS alc/backends/threados.cpp)
++    list(APPEND ALC_HDRS alc/backends/threados.h)
++endif()
++
+ # This is always available
+ set(BACKENDS  "${BACKENDS} Null")
+ 
+--- a/alc/alc.cpp
++++ b/alc/alc.cpp
+@@ -163,6 +163,9 @@
+ #if HAVE_WAVE
+ #include "backends/wave.h"
+ #endif
++#if HAVE_THREADOS
++#include "backends/threados.h"
++#endif
+ 
+ #if ALSOFT_EAX
+ #include "al/eax/api.h"
+@@ -232,6 +235,9 @@
+ };
+ 
+ std::array BackendList{
++#if HAVE_THREADOS
++    BackendInfo{"threados"sv, ThreadOSBackendFactory::getFactory},
++#endif
+ #if HAVE_PIPEWIRE
+     BackendInfo{"pipewire"sv, PipeWireBackendFactory::getFactory},
+ #endif
+--- a/config_backends.h.in
++++ b/config_backends.h.in
+@@ -33,3 +33,5 @@
+ #cmakedefine01 HAVE_SDL3
+ 
+ #cmakedefine01 HAVE_SDL2
++
++#cmakedefine01 HAVE_THREADOS

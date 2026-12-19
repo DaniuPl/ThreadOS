@@ -124,6 +124,19 @@ SOURCES = {
               "(apps/glfw) is ThreadOS's own code; the line that adds it "
               "to GLFW's list (apps/glfw/patches) makes this an altered "
               "version of GLFW, as its licence asks to be said.", "note")],
+    # OpenAL Soft's LGPL, and the licences of what it carries: the BSD
+    # 3-clause parts (their authors in BSD-3Clause),
+    # its PFFFT, {fmt} and Microsoft's GSL
+    "openal-soft": [("openal-soft/openal-soft-*.tar.bz2", p, "file") for p in (
+        "COPYING", "BSD-3Clause", "LICENSE-pffft", "fmt-11.2.0/LICENSE",
+        "gsl/LICENSE")] + [
+        ("openal-soft/openal-soft-*.tar.bz2", "OpenAL Soft's backend for "
+         "ThreadOS's sound (apps/openal) is ThreadOS's own code; the lines "
+         "that add it to OpenAL Soft's build and list of backends "
+         "(apps/openal/patches) make this an altered version of the "
+         "library, as the LGPL asks to be said. The HRTF data set built "
+         "in is based on the KEMAR measurements MIT's Media Lab provides "
+         "(docs/hrtf.txt in the archive).", "note")],
     # LWJGL's own licence, the Khronos notice of the OpenGL bindings and
     # tinyfd's; stb (each header, the same text) and miniz keep theirs
     # in their sources. What of the archive is built is linked into java

@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl openal
 
 all: kernel64
 
@@ -121,6 +121,7 @@ CXX     := aarch64-linux-gnu-g++
 AR      := aarch64-linux-gnu-ar
 RANLIB  := aarch64-linux-gnu-ranlib
 STRIP   := aarch64-linux-gnu-strip
+OBJCOPY := aarch64-linux-gnu-objcopy
 # no fused multiply-add: what the C library computes is what it does
 # on the PC, where the tests compare it with glibc
 TFLAGS  := -march=armv8-a -mno-outline-atomics -ffp-contract=off
@@ -132,6 +133,7 @@ else ifeq ($(TARGET),x86_64)
 AR      := ar
 RANLIB  := ranlib
 STRIP   := strip
+OBJCOPY := objcopy
 TFLAGS  := -m64 $(ARCH64) -mno-red-zone
 THOST   := x86_64-pc-linux-musl
 TLD     := libc/libc64.ld
@@ -580,7 +582,7 @@ LIBC64_CFLAGS := $(TFLAGS) -std=gnu11 -O2 -fno-stack-protector \
 LIBC64_CFLAGS_ABS := $(subst -isystem $(MUSL_ROOT)/include,-isystem $(abspath $(MUSL_ROOT))/include,$(LIBC64_CFLAGS))
 LIBC64_LINK = $(CC) $(TFLAGS) -static -no-pie -nostdlib -s \
               -Wl,--build-id=none -Wl,-z,max-page-size=0x1000 \
-              -T $(TLD) $(MUSL_ROOT)/lib/crt1.o \
+              $(2) -T $(TLD) $(MUSL_ROOT)/lib/crt1.o \
               $(MUSL_ROOT)/lib/crti.o $(1) $(LIBC64) \
               $(shell $(CC) -print-libgcc-file-name) $(MUSL_ROOT)/lib/crtn.o
 
@@ -997,7 +999,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/abortwhere.elf $(BUILD)/user64/jitmem.elf \
-               $(BUILD)/user64/straddle.elf \
+               $(BUILD)/user64/straddle.elf $(BUILD)/user64/cxxeh.elf \
                $(BUILD)/user64/memprot.elf $(BUILD)/user64/preadrace.elf \
                $(BUILD)/user64/pulook.elf $(BUILD)/user64/pudemo.elf \
                $(BUILD)/user64/shuttledemo.elf \
@@ -1021,7 +1023,17 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
 # pieces (operator new, std::string, the __throw_* family ending the
 # program) and libc/cxx/compat.h the glibc names the headers expect.
 CXX64_INCS := $(shell echo | $(CXX) -xc++ -E -v - 2>&1 | sed -n 's/^ \(.*c++.*\)$$/-isystem \1/p')
-LIBSTDCXX  := $(shell $(CXX) -print-file-name=libstdc++.a)
+# The library is a copy with one name changed: built for glibc, it
+# calls strerror_r for glibc's, which returns the message, and musl's
+# - the standard's - returns a number, which std::error_code::message
+# took for the message's address. The copy calls cxxrt.cpp's
+# __gnu_strerror_r instead. Every rule that links the library builds
+# cxxrt.o first, which waits for the copy.
+LIBSTDCXX_HOST := $(shell $(CXX) -print-file-name=libstdc++.a)
+LIBSTDCXX      := $(BUILD)/libc64/libstdc++.a
+$(LIBSTDCXX): $(LIBSTDCXX_HOST) | $(BUILD)/libc64
+	$(OBJCOPY) --redefine-sym strerror_r=__gnu_strerror_r $< $@.new
+	mv $@.new $@
 # -Os and a section per function: whatever is in the initrd is memory
 # the machine never gets back, and the swap test runs in 16 MiB
 CXX64_FLAGS := $(TFLAGS) -std=gnu++17 -Os -ffunction-sections -fdata-sections \
@@ -1033,8 +1045,22 @@ CXX64_FLAGS := $(TFLAGS) -std=gnu++17 -Os -ffunction-sections -fdata-sections \
                -include libc/cxx/compat.h -DTHREADOS_LIBC
 
 $(BUILD)/libc64/cxxrt.o: libc/cxx/cxxrt.cpp libc/cxx/compat.h $(MUSL_HEADERS) \
-                         | $(BUILD)/libc64
+                         | $(BUILD)/libc64 $(LIBSTDCXX)
 	$(CXX) $(CXX64_FLAGS) -Wall -c $< -o $@
+
+# C++ with exceptions, for the programs that throw and catch: built
+# with them on, linked with the runtime built for them and GCC's
+# unwinder, and the unwinding tables kept (libc/libceh.ld,
+# --eh-frame-hdr). -fno-asynchronous-unwind-tables stays: exceptions
+# need the tables only where a call can throw, which -fexceptions
+# gives.
+CXX64_EH_FLAGS := $(filter-out -fno-exceptions,$(CXX64_FLAGS)) -fexceptions
+LIBGCC_EH      := $(shell $(CC) -print-file-name=libgcc_eh.a)
+LIBC64_EH_LD   := -Wl,--eh-frame-hdr -T libc/libceh.ld
+
+$(BUILD)/libc64/cxxrt-eh.o: libc/cxx/cxxrt.cpp libc/cxx/compat.h $(MUSL_HEADERS) \
+                            | $(BUILD)/libc64 $(LIBSTDCXX)
+	$(CXX) $(CXX64_EH_FLAGS) -DTHREADOS_CXX_EXCEPTIONS -Wall -c $< -o $@
 
 # litehtml (third_party/litehtml, upstream unchanged) lays out HTML and
 # CSS; gumbo, inside it, parses the HTML. The files in LH_PATCHED are
@@ -1105,6 +1131,18 @@ $(BUILD)/litehtml/gumbo-%.o: $(LH_DIR)/src/gumbo/src/%.c $(MUSL_HEADERS) \
 # the headers do not carry, and the C library after it
 CXX64_LINK = $(call LIBC64_LINK,$(1) $(BUILD)/libc64/cxxrt.o \
                                 $(LIBSTDCXX)) -Wl,--gc-sections
+CXX64_EH_LINK = $(call LIBC64_LINK,$(1) $(BUILD)/libc64/cxxrt-eh.o \
+                                   $(LIBSTDCXX) $(LIBGCC_EH),$(LIBC64_EH_LD)) \
+                -Wl,--gc-sections
+
+# cxxeh: C++'s exceptions - thrown, caught, through a thousand frames,
+# from the library and between threads - held by t_cxxeh to what the
+# same program prints built for this machine
+$(BUILD)/user64/cxxeh.elf: libc/tests/cxxeh.cpp $(BUILD)/libc64/cxxrt-eh.o \
+                           libc/libc64.ld libc/libceh.ld $(LIBC64) \
+                           | $(BUILD)/user64
+	$(CXX) $(CXX64_EH_FLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/cxxeh.o
+	$(call CXX64_EH_LINK,$(BUILD)/libc64/cxxeh.o) -o $@
 
 # --- ICU, for WebKit ------------------------------------------------
 # ICU 78.3 as unicode.org releases it (third_party/README.md). Its
@@ -2672,6 +2710,74 @@ $(BUILD)/user64/glfwtest.elf: libc/tests/glfwtest.c $(GLFW_A) $(TOS_CC) $(LIBC64
 	    $$($(LIBS64_PC) pkg-config --static --libs glfw3) \
 	    $(BUILD)/libc64/cxxrt.o $(LIBSTDCXX)
 
+# --- OpenAL Soft --------------------------------------------------------
+# OpenAL Soft's release (third_party/README.md): OpenAL, the 3D sound
+# LWJGL gives Java games - every sound of Minecraft's. It plays through
+# a backend of ThreadOS's own, apps/openal/threados.cpp: a mixer thread
+# writing sixteen-bit stereo at 48 kHz into the sound stream
+# (SYS64_SND_STREAM). The Makefile copies it in beside OpenAL's
+# backends; apps/openal/patches names it in OpenAL's build and its list
+# of backends, and is the only change to OpenAL's own files. A static
+# library, built by OpenAL's CMake with the other backends off, the
+# default HRTF data set (for headphones, MIT's KEMAR measurements) built
+# in. OpenAL is C++20 and reports every error by throwing and catching
+# it: what links it is linked as a C++ program that throws
+# (CXX64_EH_LINK).
+OPENAL_VER     := 1.25.2
+OPENAL_SHA256  := 1dbaac44e7579d5bc8847ca8db4b2e8b9fd3961041f35ee20def4958301e1089
+OPENAL_TAR     := third_party/openal-soft/openal-soft-$(OPENAL_VER).tar.bz2
+OPENAL_PATCHES := $(sort $(wildcard apps/openal/patches/*.patch))
+OPENAL_OWN     := apps/openal/threados.cpp apps/openal/threados.h
+OPENAL_DIR     := $(BUILD)/openal
+OPENAL_SRC     := $(OPENAL_DIR)/openal-soft-$(OPENAL_VER)
+OPENAL_A       := $(LIBS64)/lib/libopenal.a
+
+$(OPENAL_SRC)/unpacked.stamp: $(OPENAL_TAR) $(OPENAL_PATCHES) $(OPENAL_OWN)
+	sha256sum $< | grep -q '^$(OPENAL_SHA256) ' || \
+	    { echo "third_party/openal-soft: not OpenAL Soft $(OPENAL_VER)'s archive"; exit 1; }
+	rm -rf $(OPENAL_SRC) && mkdir -p $(OPENAL_DIR)
+	tar -xjf $< -C $(OPENAL_DIR)
+	for p in $(OPENAL_PATCHES); do \
+	    patch -s -d $(OPENAL_SRC) -p1 < $$p || exit 1; done
+	cp $(OPENAL_OWN) $(OPENAL_SRC)/alc/backends/
+	touch $@
+
+# usys64.h by -isystem: its C casts are not OpenAL's to be warned of
+$(OPENAL_A): $(OPENAL_SRC)/unpacked.stamp user64/usys64.h $(TOS_CC) $(TOS_CXX) \
+             $(CMAKE_CROSS) $(MUSL_HEADERS)
+	rm -rf $(OPENAL_DIR)/build
+	cmake -S $(OPENAL_SRC) -B $(OPENAL_DIR)/build -G Ninja \
+	    -DCMAKE_TOOLCHAIN_FILE=$(abspath $(CMAKE_CROSS)) \
+	    -DCMAKE_CXX_COMPILER=$(abspath $(TOS_CXX)) \
+	    -DCMAKE_CXX_FLAGS="-isystem $(abspath user64)" \
+	    -DCMAKE_BUILD_TYPE=Release -DLIBTYPE=STATIC \
+	    -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF -DALSOFT_TESTS=OFF \
+	    -DALSOFT_INSTALL=OFF -DALSOFT_ENABLE_MODULES=OFF -DALSOFT_DLOPEN=OFF \
+	    -DALSOFT_UPDATE_BUILD_VERSION=OFF -DALSOFT_EAX=OFF -DALSOFT_RTKIT=OFF \
+	    -DALSOFT_BACKEND_THREADOS=ON \
+	    $(foreach b,PIPEWIRE PULSEAUDIO ALSA OSS JACK PORTAUDIO SNDIO SOLARIS \
+	        WAVE SDL2 SDL3,-DALSOFT_BACKEND_$(b)=OFF) \
+	    > $(OPENAL_DIR)/cmake.log 2>&1 \
+	    || { tail -40 $(OPENAL_DIR)/cmake.log; exit 1; }
+	ninja -C $(OPENAL_DIR)/build > $(OPENAL_DIR)/ninja.log 2>&1 \
+	    || { tail -40 $(OPENAL_DIR)/ninja.log; exit 1; }
+	mkdir -p $(LIBS64)/include/AL $(LIBS64)/lib/pkgconfig
+	cp $(OPENAL_SRC)/include/AL/*.h $(LIBS64)/include/AL/
+	cp $(OPENAL_DIR)/build/libopenal.a $@
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: OpenAL\nDescription: OpenAL Soft, 3D sound, on the ThreadOS sound stream\nVersion: %s\nLibs: -L$${libdir} -lopenal\nCflags: -I$${includedir} -DAL_LIBTYPE_STATIC\n' \
+	    $(abspath $(LIBS64)) $(OPENAL_VER) > $(LIBS64)/lib/pkgconfig/openal.pc
+
+openal: $(OPENAL_A) $(BUILD)/user64/altest.elf
+
+# altest: OpenAL as a game uses it - a device opened, a source playing a
+# buffer, the errors OpenAL reports - held by t_openal to what it says
+# and to the tone QEMU hears
+$(BUILD)/user64/altest.elf: libc/tests/altest.c $(OPENAL_A) $(BUILD)/libc64/cxxrt-eh.o \
+                            libc/libc64.ld libc/libceh.ld $(LIBC64) | $(BUILD)/user64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -DAL_LIBTYPE_STATIC -I$(LIBS64)/include \
+	    -c $< -o $(OPENAL_DIR)/altest.o
+	$(call CXX64_EH_LINK,$(OPENAL_DIR)/altest.o $(OPENAL_A)) -o $@
+
 # --- Java: OpenJDK ------------------------------------------------------
 # OpenJDK 25's release (third_party/README.md): HotSpot with both of its
 # JITs and the whole class library, built against musl as the static JDK
@@ -2729,12 +2835,12 @@ $(JDK_DIR)/unpacked.stamp: $(JDK_TAR) $(JDK_PATCHES)
 	    patch -s -d $(JDK_SRC) -p1 < $$p || exit 1; done
 	touch $@
 
-$(JDK_TOOLS) &: apps/java/jdk-cc.in $(TOS_CC) $(TOS_CXX)
+$(JDK_TOOLS) &: apps/java/jdk-cc.in $(TOS_CC) $(TOS_CXX) | $(LIBSTDCXX)
 	mkdir -p $(JDK_DIR)/tools
 	for l in cc c++; do \
 	    sed -e "s|@LANG@|$$l|" -e 's|@TOOLCHAIN@|$(abspath $(TOOLCHAIN64))|' \
 	        -e 's|@CXXRT@|$(abspath $(BUILD)/libc64/cxxrt.o)|' \
-	        -e 's|@LIBSTDCXX@|$(LIBSTDCXX)|' $< > $(JDK_DIR)/tools/jdk-$$l && \
+	        -e 's|@LIBSTDCXX@|$(abspath $(LIBSTDCXX))|' $< > $(JDK_DIR)/tools/jdk-$$l && \
 	    chmod +x $(JDK_DIR)/tools/jdk-$$l || exit 1; done
 
 # Configured again from nothing whenever the sources or the compiler
@@ -3039,6 +3145,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    abortwhere=$(BUILD)/user64/abortwhere.elf \
 	    jitmem=$(BUILD)/user64/jitmem.elf \
 	    straddle=$(BUILD)/user64/straddle.elf \
+	    cxxeh=$(BUILD)/user64/cxxeh.elf \
 	    memprot=$(BUILD)/user64/memprot.elf \
 	    preadrace=$(BUILD)/user64/preadrace.elf \
 	    bigram=$(BUILD)/user64/bigram.elf \

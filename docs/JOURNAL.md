@@ -15817,3 +15817,117 @@ works and is checked by `make test`.
       GLFW error came, passed in both: it looked only for complaints,
       and nothing had run. It now also wants the OpenGL version line,
       which the program prints after every lookup.
+- [x] **C++ exceptions for programs on musl**
+      (`libc/cxx/cxxrt.cpp`, `libc/libceh.ld`,
+      `libc/overlay/src/ldso/dl_find_object.c`, `Makefile`,
+      `libc/tests/cxxeh.cpp`; `t_cxxeh`)
+      C++ programs were built without exceptions, and every throw
+      ended the program: libstdc++'s __throw_* printed what went wrong
+      and aborted, and the unwinder was a set of stubs. OpenAL Soft
+      reports each error by throwing it and catching it at the API's
+      edge, so it needs the real thing. A program can now be linked to
+      throw and catch (CXX64_EH_LINK); the others are linked as before.
+      What it takes:
+        - GCC's unwinder, libgcc_eh. Built for glibc 2.35 or later, it
+          finds the unwinding tables for an address by calling
+          _dl_find_object. The overlay now has one: a ThreadOS program
+          is one object, so the answer is its code's bounds and its
+          .eh_frame_hdr.
+        - The tables kept. libc/libc64.ld drops .eh_frame for every
+          program; libc/libceh.ld, given before it, puts
+          .gcc_except_table, .eh_frame_hdr and .eh_frame after the
+          read-only data (INSERT AFTER .rodata) and names the index for
+          _dl_find_object. --gc-sections drops .eh_frame unless it is
+          kept with KEEP: nothing refers to it.
+        - cxxrt.cpp built a second time, as cxxrt-eh.o
+          (THREADOS_CXX_EXCEPTIONS): without its __throw_* and
+          unwinder stubs, so libstdc++'s own, which throw, are linked.
+          Both builds now carry the over-aligned operator new and
+          delete (libstdc++'s bring a second std::nothrow) and
+          __memmove_chk and __memset_chk, which libstdc++'s number
+          formatting calls.
+      A bug this brought out: the host's libstdc++ is built for glibc
+      and calls strerror_r expecting glibc's version, which returns the
+      message. musl's returns an error number, which the library then
+      used as the message's address. std::error_code::message and a
+      system_error's what() read address 0 in every C++ program. The
+      Makefile now links a copy of the library with that one call
+      renamed to __gnu_strerror_r (objcopy --redefine-sym), defined in
+      cxxrt.cpp in glibc's way. This covers every program the Makefile
+      links; WebKit and LLVM, whose CMake finds the library itself
+      (apps/webkit/threados.cmake), still get the host's.
+      The cost falls only on programs that throw: cxxeh is 244 KB, and
+      t_cxxeh checks that fonttest (C++ without exceptions) and
+      straddle (C) carry no tables.
+      libc/tests/cxxeh.cpp throws:
+        - by type, through a class hierarchy and past handlers of
+          other types;
+        - through 1000 frames, running each frame's destructor;
+        - rethrown, nested, from a constructor's try block and through
+          std::function;
+        - out of the standard library: at(), stoi, map::at, a failed
+          allocation, a bad cast, variant, optional, function, and an
+          error_code's message;
+        - between threads in an exception_ptr, and from 8 threads at
+          once, 2000 throws each.
+      t_cxxeh runs it on two cores. Every one of its 29 lines must be
+      the line the same source prints when built and run on the host.
+      Thrown with nothing to catch it, std::terminate must name the
+      exception and its what() as it does on the host, and the program
+      must die of SIGABRT.
+      Results: t_cxxeh 13/13; with openal, libc, pthread, dynlink, gl,
+      glfw, sound, fonts, licences, web, browser, straddle and wpedeps
+      - the C++ programs among them linked with the renamed library -
+      307 assertions, all passed.
+      Negative controls, cxxeh linked again:
+        - without libceh.ld and --eh-frame-hdr: the first throw ends
+          the program, and 8 checks fail;
+        - with the host's libstdc++ instead of the copy: the program
+          dies reading address 0 at the error_code line, after 20 of
+          its 29 lines, and 5 checks fail.
+- [x] **OpenAL Soft 1.25.2, with a backend for ThreadOS's sound**
+      (`third_party/openal-soft/`, `apps/openal/`, `Makefile`,
+      `libc/tests/altest.c`; `t_openal`)
+      LWJGL gives Java games OpenAL for sound, and Minecraft plays all
+      of its sound through it. OpenAL Soft is the OpenAL that LWJGL
+      ships. `make openal` builds the release as a static library with
+      a backend of ThreadOS's own, apps/openal/threados.cpp:
+        - It opens one device, "ThreadOS Sound", and mixes into
+          sixteen-bit stereo at 48 kHz, the format the sound stream
+          (SYS64_SND_STREAM) takes on the PC's HDA and on the phone's
+          virtio-sound. OpenAL Soft converts anything else to that.
+        - A mixer thread renders blocks of 1024 frames and writes
+          them. A write waits for room, and that sets the pace.
+        - Only one program can hold the stream. If another program has
+          it, or there is no sound device, the backend keeps mixing at
+          the clock's pace without playing. A game's sources keep
+          moving, and the stream is requested again before each block.
+      apps/openal/patches adds the backend to OpenAL Soft's CMake build
+      and puts it first in its list of backends. That is the only
+      change to OpenAL Soft's files; the Makefile copies the backend in
+      beside the others. The other backends, EAX, the utilities and the
+      examples are not built. The default HRTF data set (MIT's KEMAR,
+      for headphones) is built in, as upstream does by default. Turning
+      it off fails in OpenAL Soft's CMake (add_dependencies with no
+      targets).
+      OpenAL Soft needs C++20 and real exceptions (the entry above):
+      altest is linked with CXX64_EH_LINK.
+      libc/tests/altest.c checks what a game relies on:
+        - the default device;
+        - a device of another name, refused with ALC_INVALID_VALUE
+          (the backend throws, and OpenAL catches it);
+        - the mixing rate;
+        - the errors of four AL calls made wrong, as the specification
+          gives them;
+        - a 1000 Hz tone, recorded at 44.1 kHz, played to its end, with
+          its offset checked while it plays.
+      t_openal runs it with QEMU's HDA writing what it plays to a file.
+      The tone must be there: 1000 Hz, give or take 20, for about two
+      seconds.
+      Results: t_openal 17/17 (the tone 1002.3 Hz for 1986 ms).
+      Negative controls:
+        - OpenAL built without the backend: the null backend's "No
+          Output" device, no sound, and 4 checks fail;
+        - altest linked as C++ was before, without exceptions: OpenAL's
+          first throw, at the device of another name, ends it, and 16
+          checks fail.

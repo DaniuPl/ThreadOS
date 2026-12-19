@@ -9,13 +9,18 @@
 // new and std::string, below, whose library copies drag the exception
 // runtime in).
 //
-// Exceptions are not among the things C++ gets here: programs are
-// built with -fno-exceptions, and wherever the library would throw
-// (std::__throw_*, below), it says what went wrong and ends the
-// program instead. So the unwinder and its personality routine are
-// never needed; the stubs below only satisfy the library members that
-// were compiled with exceptions on, and end the program if anything
-// ever does reach them.
+// It is built twice. Most programs are built with -fno-exceptions,
+// and wherever the library would throw (std::__throw_*, below), it
+// says what went wrong and ends the program instead; the unwinder and
+// its personality routine are never needed, and the stubs below only
+// satisfy the library members that were compiled with exceptions on,
+// ending the program if anything ever does reach them. A program that
+// throws and catches - OpenAL Soft reports every error so, the tests
+// of C++ itself - is linked with cxxrt-eh.o, built with
+// THREADOS_CXX_EXCEPTIONS: none of those, the library's own throwing
+// __throw_* and personality routine, and GCC's unwinder (libgcc_eh),
+// which finds its way up the stack through the tables libc/libceh.ld
+// keeps and _dl_find_object (libc/overlay/src/ldso) points it at.
 
 #include <cstdarg>
 #include <cstdio>
@@ -38,6 +43,7 @@
     std::abort();
 }
 
+#ifndef THREADOS_CXX_EXCEPTIONS
 namespace std {
 [[noreturn]] void __throw_bad_alloc() { die("out of memory", 0); }
 [[noreturn]] void __throw_bad_array_new_length() { die("bad array length", 0); }
@@ -59,6 +65,7 @@ namespace std {
 [[noreturn]] void __throw_bad_variant_access(const char *s) { die("bad variant access", s); }
 [[noreturn]] void __throw_bad_variant_access(bool) { die("bad variant access", 0); }
 }
+#endif
 
 // operator new and delete, on malloc. The library's own versions would
 // do as well, but the nothrow ones are built with exceptions on and
@@ -87,6 +94,34 @@ void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
 void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
 
+// The over-aligned ones (C++17), for types aligned past what malloc
+// gives - OpenAL Soft's mixer state, for one. The library's would
+// bring its own std::nothrow, a second one beside the one below.
+void *operator new(std::size_t n, std::align_val_t a)
+{
+    std::size_t al = static_cast<std::size_t>(a);
+    void *p = std::aligned_alloc(al, (n + al - 1) / al * al ?: al);
+    if (!p)
+        std::__throw_bad_alloc();
+    return p;
+}
+void *operator new[](std::size_t n, std::align_val_t a) { return operator new(n, a); }
+void *operator new(std::size_t n, std::align_val_t a, const std::nothrow_t &) noexcept
+{
+    std::size_t al = static_cast<std::size_t>(a);
+    return std::aligned_alloc(al, (n + al - 1) / al * al ?: al);
+}
+void *operator new[](std::size_t n, std::align_val_t a, const std::nothrow_t &t) noexcept
+{
+    return operator new(n, a, t);
+}
+void operator delete(void *p, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void *p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void *p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void *p, std::size_t, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void *p, std::align_val_t, const std::nothrow_t &) noexcept { std::free(p); }
+void operator delete[](void *p, std::align_val_t, const std::nothrow_t &) noexcept { std::free(p); }
+
 namespace std {
 const nothrow_t nothrow{};
 
@@ -114,6 +149,7 @@ void *__dso_handle = &__dso_handle;
 [[noreturn]] void __cxa_pure_virtual() { die("pure virtual function called", 0); }
 [[noreturn]] void __cxa_deleted_virtual() { die("deleted virtual function called", 0); }
 
+#ifndef THREADOS_CXX_EXCEPTIONS
 // Never reached: nothing throws (see above). The library's exception
 // code names the rest of the unwinder too.
 [[noreturn]] void _Unwind_Resume(void *) { die("unwinding", 0); }
@@ -133,6 +169,19 @@ int __gxx_personality_v0(int, int, unsigned long, void *, void *)
 // unwinder's register calls - a program linked with --gc-sections drops
 // those again, java (linked whole, for dlsym) cannot.
 [[noreturn]] void __cxa_call_unexpected(void *) { die("unwinding", 0); }
+#endif
+
+// glibc's strerror_r, which returns the message, where musl's - the
+// standard's - returns a number and only fills the buffer. The library
+// asks for glibc's (std::error_code::message, a system_error's what());
+// the Makefile renames the one name it calls in its copy of the
+// library to this one.
+char *__gnu_strerror_r(int e, char *buf, size_t n)
+{
+    if (strerror_r(e, buf, n) != 0 && n)
+        buf[0] = 0;
+    return buf;
+}
 
 // glibc's checked and renamed variants, referenced by the library's
 // members built with _FORTIFY_SOURCE or for C23
@@ -159,6 +208,14 @@ int __fprintf_chk(FILE *f, int, const char *fmt, ...)
 void *__memcpy_chk(void *d, const void *s, size_t n, size_t)
 {
     return std::memcpy(d, s, n);
+}
+void *__memmove_chk(void *d, const void *s, size_t n, size_t)
+{
+    return std::memmove(d, s, n);
+}
+void *__memset_chk(void *d, int c, size_t n, size_t)
+{
+    return std::memset(d, c, n);
 }
 wchar_t *__wmemset_chk(wchar_t *d, wchar_t c, size_t n, size_t)
 {
