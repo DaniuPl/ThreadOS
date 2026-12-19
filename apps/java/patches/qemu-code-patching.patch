@@ -1,0 +1,177 @@
+Code rewritten in place, shown to QEMU's translator (ThreadOS)
+
+HotSpot rewrites compiled code where it lies: an oop embedded in an
+instruction once the GC has moved the object (nmethod::oops_do),
+relocated values (Relocation::pd_set_data_value), the targets of calls,
+the jump that closes a method's entry and the rest of NativeInstruction's
+patching (ICache::invalidate_word and invalidate_range). On a processor
+that is all it takes. QEMU's TCG - 8.2.2, the release ThreadOS is tested
+on and often run on - gets two cases wrong:
+
+- It translates an x86 instruction that begins on one page and ends on
+  the next, and yet a store that reaches only the second page leaves the
+  translation in place: the old bytes go on running. A store into the
+  first page is noticed. Linux under the same QEMU shows it as ThreadOS
+  does; libc/tests/straddle.c is the case alone (t_straddle). Java on
+  ThreadOS hit it a few runs in a hundred: java.lang.CharacterData.of
+  returned the address its object had had before the first GC (the
+  instruction's REX byte the last of a page) and Character.isWhitespace
+  crashed on it; a MatchException out of a correct switch, "not
+  primitive: float".
+- With a host thread for each processor (MTTCG), a store throws away
+  the translations of what it overwrites before it writes (cputlb.c's
+  notdirty_write runs ahead of the store), and another processor running
+  that code in between translates the old bytes again and keeps them.
+
+So after each store into code the byte stored to is stored to again - by
+then the first store is in memory, and what is translated afterwards is
+the new code - and, when it lies in the first 14 bytes of a page, the
+byte before the page as well. Or-ed with zero, an atomic operation, so
+that a change another thread makes to the byte at the same moment is not
+undone.
+
+--- a/src/hotspot/cpu/x86/relocInfo_x86.cpp
++++ b/src/hotspot/cpu/x86/relocInfo_x86.cpp
+@@ -26,6 +26,7 @@
+ #include "code/relocInfo.hpp"
+ #include "memory/universe.hpp"
+ #include "nativeInst_x86.hpp"
++#include "runtime/icache.hpp"
+ #include "oops/compressedKlass.inline.hpp"
+ #include "oops/compressedOops.inline.hpp"
+ #include "oops/klass.inline.hpp"
+@@ -47,6 +48,7 @@
+       guarantee(*pd_address_in_code() == x, "instructions must match");
+     } else {
+       *pd_address_in_code() = x;
++      ICache::touch_patched((address)pd_address_in_code());
+     }
+   } else if (which == Assembler::narrow_oop_operand) {
+     address disp = Assembler::locate_operand(addr(), which);
+@@ -57,12 +59,14 @@
+         guarantee(*(uint32_t*) disp == encoded, "instructions must match");
+       } else {
+         *(int32_t*) disp = encoded;
++        ICache::touch_patched(disp);
+       }
+     } else {
+       if (verify_only) {
+         guarantee(*(uint32_t*) disp == CompressedKlassPointers::encode((Klass*)x), "instructions must match");
+       } else {
+         *(int32_t*) disp = CompressedKlassPointers::encode((Klass*)x);
++        ICache::touch_patched(disp);
+       }
+     }
+   } else {
+@@ -74,6 +78,7 @@
+       guarantee(*(int32_t*) disp == (x - next_ip), "instructions must match");
+     } else {
+       *(int32_t*) disp = checked_cast<int32_t>(x - next_ip);
++      ICache::touch_patched(disp);
+     }
+   }
+ #else
+--- a/src/hotspot/share/code/nmethod.cpp
++++ b/src/hotspot/share/code/nmethod.cpp
+@@ -65,6 +65,7 @@
+ #include "runtime/flags/flagSetting.hpp"
+ #include "runtime/frame.inline.hpp"
+ #include "runtime/handles.inline.hpp"
++#include "runtime/icache.hpp"
+ #include "runtime/jniHandles.inline.hpp"
+ #include "runtime/orderAccess.hpp"
+ #include "runtime/os.hpp"
+@@ -2463,7 +2464,13 @@
+                (r->oop_addr() >= oops_begin() && r->oop_addr() < oops_end()),
+                "oop must be found in exactly one place");
+         if (r->oop_is_immediate() && r->oop_value() != nullptr) {
++          // ThreadOS: a GC that moves the object rewrites the instruction
++          // in place, and QEMU has to be shown it (ICache::touch_patched)
++          const uintptr_t was = *(uintptr_t*)r->oop_addr();
+           f->do_oop(r->oop_addr());
++          if (*(uintptr_t*)r->oop_addr() != was) {
++            ICache::touch_patched((address)r->oop_addr());
++          }
+         }
+       }
+     }
+--- a/src/hotspot/share/runtime/icache.cpp
++++ b/src/hotspot/share/runtime/icache.cpp
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include "code/codeBlob.hpp"
++#include "code/codeCache.hpp"
+ #include "memory/resourceArea.hpp"
+ #include "runtime/icache.hpp"
+ #include "runtime/java.hpp"
+@@ -77,7 +78,48 @@
+   ++magic;
+ }
+ 
++// ThreadOS: two things QEMU's TCG (8.2.2, which ThreadOS is tested on and
++// often run on) gets wrong about code rewritten where it lies, which
++// HotSpot does all the time - an oop embedded in compiled code once the GC
++// has moved the object, the target of a call, the jump that closes a
++// method's entry:
++//
++//  - It translates an x86 instruction that begins on one page and ends on
++//    the next, and yet a store that reaches only the second page leaves
++//    that translation in place: the old bytes go on running. A store into
++//    the first page is noticed. A method returned the address its object
++//    had had before the GC moved it.
++//  - With a host thread for each processor (MTTCG), a store throws away
++//    the translations of the code it overwrites before it writes, and a
++//    processor that runs that code in between translates the old bytes
++//    again - and keeps them.
++//
++// So after each store into code, the byte stored to is stored to again -
++// the first store is in memory by then, so what is translated after this
++// one is the new code - and, when it lies in a page's first 14 bytes (x86
++// instructions are at most 15 long), the byte before the page too. Or-ed
++// with zero, an atomic operation, so that a change another thread makes
++// to the byte at the same moment is not undone.
++void AbstractICache::touch_patched(address addr) {
++#ifdef AMD64
++  if (!CodeCache::contains(addr)) {
++    return;
++  }
++  __asm__ volatile("lock; orb $0, %0" : "+m"(*(volatile char*)addr) : : "memory");
++  const uintptr_t page = 4096;     // QEMU's x86 page, whatever the system's
++  const uintptr_t offset = (uintptr_t)addr & (page - 1);
++  if (offset < 15) {
++    address before = addr - offset - 1;
++    if (CodeCache::contains(before)) {
++      __asm__ volatile("lock; orb $0, %0" : "+m"(*(volatile char*)before) : : "memory");
++    }
++  }
++#endif
++}
++
+ void AbstractICache::invalidate_word(address addr) {
++  touch_patched(addr);
++
+   // Because this is called for instruction patching on the fly, long after
+   // bootstrapping, we execute the stub directly.  Account for a 4-byte word
+   // spanning two cache lines by computing a start line address by rounding
+@@ -106,6 +148,7 @@
+   if (nbytes == 0) {
+     return;
+   }
++  touch_patched(start);
+   // Align start address to an icache line boundary and transform
+   // nbytes to an icache line count.
+   const uint line_offset = uintptr_t(start) & (ICache::line_size-1);
+--- a/src/hotspot/share/runtime/icache.hpp
++++ b/src/hotspot/share/runtime/icache.hpp
+@@ -69,6 +69,10 @@
+   static void initialize(int phase);
+   static void invalidate_word(address addr);
+   static void invalidate_range(address start, int nbytes);
++
++  // ThreadOS: a store into code at addr, made known to QEMU's translator
++  // (icache.cpp says why). Called after every store into compiled code.
++  static void touch_patched(address addr);
+ };
+ 
+ 

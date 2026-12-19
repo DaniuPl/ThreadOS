@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl
 
 all: kernel64
 
@@ -713,6 +713,14 @@ $(BUILD)/user64/jitmem.elf: libc/tests/jitmem.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/jitmem.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/jitmem.o) -o $@
 
+# Code rewritten where an instruction crosses a page boundary, and the
+# store that makes QEMU's translator see it (t_straddle; the reason for
+# apps/java/patches/qemu-code-patching.patch)
+$(BUILD)/user64/straddle.elf: libc/tests/straddle.c $(LIBC64) libc/libc64.ld \
+                              | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/straddle.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/straddle.o) -o $@
+
 # The rights a program gives its memory (mmap's prot, mprotect, MAP_FIXED
 # over a reservation), as HotSpot uses them - compared with its glibc
 # build too
@@ -989,6 +997,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/abortwhere.elf $(BUILD)/user64/jitmem.elf \
+               $(BUILD)/user64/straddle.elf \
                $(BUILD)/user64/memprot.elf $(BUILD)/user64/preadrace.elf \
                $(BUILD)/user64/pulook.elf $(BUILD)/user64/pudemo.elf \
                $(BUILD)/user64/shuttledemo.elf \
@@ -2752,23 +2761,143 @@ $(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS) | $(FONTCONFIG_A)
 # not needed here. What a system needs to run and compile Java is
 # installed: not the modules' jmods (for jlink, which makes images on
 # the machine that builds them), the sources of the class library, the
-# demos or the manual page. OpenJDK's make knows nothing of the C
-# library, so java is linked again each time, with the one there is now.
+# demos or the manual page.
+#
+# java is then linked again, by the command OpenJDK's make linked it
+# with (the file it keeps of it) and with what a Java game needs of
+# native code after it: LWJGL's, GLFW and OSMesa (LWJGL_LINK, below).
+# A program on ThreadOS cannot load them as the shared libraries they
+# are elsewhere, so java carries them. That link is made each time:
+# OpenJDK's make knows nothing of the C library or of these, and java
+# has to have the ones there are now.
 $(JDK_SDK)/done.stamp: $(JDK_OUT)/spec.gmk $(LIBC64) $(BUILD)/libc64/cxxrt.o
-	rm -f $(JDK_OUT)/support/static-native/launcher/java
 	env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(MAKE) -C $(JDK_OUT) \
 	    static-jdk-image LOG=warn > $(JDK_DIR)/make.log 2>&1 || \
 	    { tail -60 $(JDK_DIR)/make.log; exit 1; }
+	{ sed -e 's| -o [^ ]*/launcher/java | -o $(abspath $(JDK_DIR))/java |' \
+	    $(JDK_OUT)/support/static-native/launcher/BUILD_LAUNCHER_java_run_ld.cmdline | \
+	    tr -d '\n'; echo " $(LWJGL_LINK)"; } > $(JDK_DIR)/link-java.sh
+	grep -q -- ' -o $(abspath $(JDK_DIR))/java ' $(JDK_DIR)/link-java.sh
+	rm -f $(JDK_DIR)/java && sh $(JDK_DIR)/link-java.sh > $(JDK_DIR)/link-java.log 2>&1 || \
+	    { grep -v '^Removed property' $(JDK_DIR)/link-java.log | tail -30; exit 1; }
 	rm -rf $(JDK_SDK)
 	mkdir -p $(JDK_SDK)$(JDK_HOME) $(JDK_SDK)/usr/bin
 	cd $(JDK_OUT)/images/static-jdk && \
 	    cp -a bin conf include legal lib release $(abspath $(JDK_SDK))$(JDK_HOME)
 	rm -f $(JDK_SDK)$(JDK_HOME)/lib/src.zip
+	cp $(JDK_DIR)/java $(JDK_SDK)$(JDK_HOME)/bin/java
 	$(STRIP) $(JDK_SDK)$(JDK_HOME)/bin/java
 	ln -s ../lib/jvm/java-25/bin/java $(JDK_SDK)/usr/bin/java
 	touch $@
 
 java: $(JDK_SDK)/done.stamp
+
+# --- LWJGL --------------------------------------------------------------
+# LWJGL 3.4.1 (third_party/README.md), what Minecraft and other Java
+# games reach GLFW, OpenGL and the rest through. Its native code -
+# liblwjgl and the bindings' liblwjgl_opengl, _stb and _tinyfd - is
+# linked into java with GLFW and OSMesa (the JDK's rules above), and
+# apps/lwjgl/builtin.c makes each of them found where LWJGL looks for
+# it. LWJGL's own JNI_OnLoad is compiled under another name, for
+# builtin.c's JNI_OnLoad_lwjgl to call: the JDK takes a library for
+# built in by that name alone, and a JNI_OnLoad would be any library's.
+# Of the core, what LWJGL builds for Linux, less io_uring (liburing),
+# which ThreadOS has not got. JNI's headers are the build's JDK's - the
+# same release's, and the same as the source's - so that LWJGL need not
+# wait for OpenJDK's sources to be unpacked, or be built again with them.
+#
+# The Java half, lwjgl.jar - the core, GLFW, OpenGL, stb and tinyfd,
+# compiled as LWJGL's own build compiles them: Java 8 with the core's
+# Java 11, 17 and 25 classes in META-INF/versions, those of 25 calling
+# native code through java.lang.foreign - is for t_lwjgl, compiled with
+# the JDK this build runs on; a program brings its own LWJGL jars, as
+# Minecraft does. Their sources name JSpecify's annotations, declared
+# for the compiler in apps/lwjgl/jspecify and not put in the jar.
+LWJGL_VER    := 3.4.1
+LWJGL_TAR    := third_party/lwjgl/lwjgl3-$(LWJGL_VER).tar.xz
+LWJGL_DIR    := $(BUILD)/lwjgl
+LWJGL_SRC    := $(LWJGL_DIR)/lwjgl3-$(LWJGL_VER)
+LWJGL_M      := $(LWJGL_SRC)/modules/lwjgl
+LWJGL_A      := $(LWJGL_DIR)/liblwjgl.a
+LWJGL_JAR    := $(LWJGL_DIR)/lwjgl.jar
+LWJGL_CFLAGS := -std=gnu11 -O2 -pthread -Wall -DNDEBUG -DLWJGL_LINUX \
+                -DLWJGL_x64 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
+                -I$(BOOT_JDK)/include -I$(BOOT_JDK)/include/linux \
+                -I$(LWJGL_M)/core/src/main/c -I$(LWJGL_M)/core/src/main/c/linux
+# What java is linked with after the JDK. Whole archives, for nothing
+# in the JDK calls them: a program reaches them by name, through dlsym
+# on java itself. libstdc++'s members that cxxrt.o (linked after these)
+# also defines are taken from cxxrt.o, as for every Mesa program.
+LWJGL_LINK    = -Wl,--whole-archive $(abspath $(LWJGL_A)) $(abspath $(GLFW_A)) \
+                -Wl,--no-whole-archive \
+                $$($(LIBS64_PC) pkg-config --static --libs osmesa) \
+                $(abspath $(LIBFFI_A)) -Wl,--allow-multiple-definition
+LWJGL_JAVAC  := env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(BOOT_JDK)/bin/javac \
+                -nowarn -Xlint:-options,-removal -XDignore.symbol.file -encoding UTF-8
+
+$(JDK_SDK)/done.stamp: $(LWJGL_A) $(GLFW_A) $(MESA_A) $(LIBFFI_A)
+
+$(LWJGL_SRC)/unpacked.stamp: $(LWJGL_TAR)
+	rm -rf $(LWJGL_SRC) && mkdir -p $(LWJGL_DIR)
+	tar -C $(LWJGL_DIR) -xf $<
+	touch $@
+
+$(LWJGL_A): $(LWJGL_SRC)/unpacked.stamp apps/lwjgl/builtin.c $(LIBFFI_A) \
+            $(TOS_CC) $(LIBC64)
+	rm -rf $(LWJGL_DIR)/obj && mkdir -p $(LWJGL_DIR)/obj
+	set -e; m=$(LWJGL_M); o=$(LWJGL_DIR)/obj; \
+	for f in $$m/core/src/main/c/*.c $$m/core/src/main/c/dependencies/miniz/miniz.c \
+	         $$m/core/src/generated/c/*.c $$m/core/src/generated/c/linux/*.c; do \
+	    case $$f in *liburing*) continue ;; esac; \
+	    $(TOS_CC) $(LWJGL_CFLAGS) -DJNI_OnLoad=lwjgl_JNI_OnLoad \
+	        -DJNI_OnUnload=lwjgl_JNI_OnUnload -c $$f -o $$o/$$(basename $$f .c).o; \
+	done; \
+	for f in $$m/opengl/src/generated/c/*.c; do \
+	    case $$f in *_WGL.c) continue ;; esac; \
+	    $(TOS_CC) $(LWJGL_CFLAGS) -I$$m/opengl/src/main/c \
+	        -c $$f -o $$o/$$(basename $$f .c).o; \
+	done; \
+	for f in $$m/stb/src/generated/c/*.c; do \
+	    $(TOS_CC) $(LWJGL_CFLAGS) -isystem $$m/stb/src/main/c \
+	        -c $$f -o $$o/$$(basename $$f .c).o; \
+	done; \
+	for f in $$m/tinyfd/src/main/c/*.c $$m/tinyfd/src/generated/c/*.c; do \
+	    $(TOS_CC) $(LWJGL_CFLAGS) -I$$m/tinyfd/src/main/c \
+	        -c $$f -o $$o/$$(basename $$f .c).o; \
+	done
+	$(TOS_CC) $(LWJGL_CFLAGS) -c apps/lwjgl/builtin.c -o $(LWJGL_DIR)/obj/builtin.o
+	rm -f $@ && $(AR) rcs $@ $(LWJGL_DIR)/obj/*.o
+
+# The manifest is the release's own (LWJGL's build.xml), which
+# org.lwjgl.Version reads: 3.4.1+threados
+$(LWJGL_JAR): $(LWJGL_SRC)/unpacked.stamp $(wildcard apps/lwjgl/jspecify/org/jspecify/annotations/*.java)
+	rm -rf $(LWJGL_DIR)/java && mkdir -p $(LWJGL_DIR)/java/ann $(LWJGL_DIR)/java/jar
+	$(LWJGL_JAVAC) -d $(LWJGL_DIR)/java/ann \
+	    apps/lwjgl/jspecify/org/jspecify/annotations/*.java
+	set -e; m=$(LWJGL_M); j=$(LWJGL_DIR)/java; \
+	find $$m/core/src/main/java $$m/core/src/generated/java \
+	     $$m/glfw/src/main/java $$m/glfw/src/generated/java \
+	     $$m/opengl/src/main/java $$m/opengl/src/generated/java \
+	     $$m/stb/src/generated/java $$m/tinyfd/src/generated/java \
+	     -name '*.java' ! -name module-info.java ! -name GLFWVulkan.java \
+	     | LC_ALL=C sort > $$j/sources.txt; \
+	$(LWJGL_JAVAC) -source 8 -target 8 -d $$j/jar -cp $$j/ann @$$j/sources.txt; \
+	for v in 11 17 25; do \
+	    find $$m/core$$v/src/main/java $$m/core$$v/src/generated/java \
+	         -name '*.java' ! -name module-info.java 2>/dev/null \
+	         | LC_ALL=C sort > $$j/sources$$v.txt; \
+	    $(LWJGL_JAVAC) --release $$v -d $$j/jar/META-INF/versions/$$v \
+	        -cp $$j/jar:$$j/ann @$$j/sources$$v.txt; \
+	done; \
+	printf '%s\n' 'Specification-Title: Lightweight Java Game Library - Core' \
+	    'Specification-Version: $(LWJGL_VER)' 'Specification-Vendor: lwjgl.org' \
+	    'Implementation-Title: lwjgl' 'Implementation-Version: threados' \
+	    'Implementation-Vendor: lwjgl.org' 'Multi-Release: true' > $$j/manifest.txt
+	rm -f $@ && env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(BOOT_JDK)/bin/jar \
+	    --create --file $@ --manifest $(LWJGL_DIR)/java/manifest.txt \
+	    -C $(LWJGL_DIR)/java/jar .
+
+lwjgl: $(LWJGL_A) $(LWJGL_JAR)
 
 # VERSION orders signed updates monotonically. VERSION_LABEL is the
 # SemVer-style version shown to people; releases stay in the 0.x
@@ -2909,6 +3038,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    sigtest=$(BUILD)/user64/sigtest.elf \
 	    abortwhere=$(BUILD)/user64/abortwhere.elf \
 	    jitmem=$(BUILD)/user64/jitmem.elf \
+	    straddle=$(BUILD)/user64/straddle.elf \
 	    memprot=$(BUILD)/user64/memprot.elf \
 	    preadrace=$(BUILD)/user64/preadrace.elf \
 	    bigram=$(BUILD)/user64/bigram.elf \

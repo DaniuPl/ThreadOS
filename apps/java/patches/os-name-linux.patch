@@ -1,0 +1,30 @@
+os.name is Linux where the C library is musl (ThreadOS)
+
+The JDK takes os.name from uname's sysname, which on ThreadOS is
+"ThreadOS". It is a JDK built for Linux - the target is
+x86_64-linux-musl, and ThreadOS answers it as Linux does, /proc/self
+and all - and Java programs decide by os.name which of their code
+to run: LWJGL refuses to start on a name it does not know ("Unknown
+platform"), JNA finds no native code for one, Minecraft takes it
+for an unknown system. Named Linux, they run the code that works
+here. os.version stays uname's release, ThreadOS's own, so nothing
+reads it as a Linux kernel's version and turns on features that
+version would have.
+
+--- a/src/java.base/unix/native/libjava/java_props_md.c
++++ b/src/java.base/unix/native/libjava/java_props_md.c
+@@ -415,7 +415,14 @@
+ #else
+         struct utsname name;
+         uname(&name);
++#ifdef MUSL_LIBC
++        /* ThreadOS: the JDK is built for Linux's interfaces, which it
++           answers to, and Java programs choose their Linux code by this
++           name - os.version is still ThreadOS's own release */
++        sprops.os_name = strdup("Linux");
++#else
+         sprops.os_name = strdup(name.sysname);
++#endif
+ #ifdef _AIX
+         {
+             char *os_version = malloc(strlen(name.version) +

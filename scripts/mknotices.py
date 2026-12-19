@@ -124,6 +124,16 @@ SOURCES = {
               "(apps/glfw) is ThreadOS's own code; the line that adds it "
               "to GLFW's list (apps/glfw/patches) makes this an altered "
               "version of GLFW, as its licence asks to be said.", "note")],
+    # LWJGL's own licence, the Khronos notice of the OpenGL bindings and
+    # tinyfd's; stb (each header, the same text) and miniz keep theirs
+    # in their sources. What of the archive is built is linked into java
+    "lwjgl": [("lwjgl/lwjgl3-*.tar.xz", p, h) for p, h in (
+        ("LICENSE.md", "file"),
+        ("modules/lwjgl/opengl/khronos_license.txt", "file"),
+        ("modules/lwjgl/tinyfd/tinyfd_license.txt", "file"),
+        ("modules/lwjgl/stb/src/main/c/stb_image.h", "comment"),
+        ("modules/lwjgl/core/src/main/c/dependencies/miniz/miniz.c",
+         "comment"))],
     "llvm": [("llvm/llvm-project-*.src.tar.xz", p, "file") for p in (
         "llvm/LICENSE.TXT",
         "llvm/lib/Support/COPYRIGHT.regex",

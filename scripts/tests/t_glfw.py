@@ -89,10 +89,12 @@ def glfw_constants():
 
 
 class Events:
-    """glfwtest's lines on the port, from a point on"""
+    """glfwtest's lines on the port, from a point on (a program's whose
+    lines start with [tag])"""
 
-    def __init__(self, q):
+    def __init__(self, q, tag="glfwtest"):
         self.q = q
+        self.tag = tag
         self.since = len(q.serial())
 
     def mark(self):
@@ -101,7 +103,8 @@ class Events:
     def lines(self):
         fresh = self.q.serial()[self.since:].replace("\r", "")
         return [m.group(1) for m in
-                re.finditer(r"\[glfwtest\] ([^\n]*)\n", fresh)]
+                re.finditer(r"\[%s\] ([^\n]*)\n" % re.escape(self.tag),
+                            fresh)]
 
     def wait(self, want, timeout=15):
         """Until every line in 'want' has come, in that order (other
@@ -182,6 +185,254 @@ def wait_picture(q, x0, y0, w, h, skip, timeout=30):
         time.sleep(0.5)
 
 
+def exercise(q, ev, out, tag, program, G):
+    """Works a program that is glfwtest - libc/tests/glfwtest.c, or
+    scripts/tests/java/LwjglTest.java for t_lwjgl, the same program in
+    Java through LWJGL - through QEMU, from its first frame to its end,
+    and reads it back: its lines on the port start with [tag], 'out' is
+    what came of it up to its first frame, and 'program' is the name the
+    shell gives it"""
+    PRESS, RELEASE = G["GLFW_PRESS"], G["GLFW_RELEASE"]
+    SHIFT = G["GLFW_MOD_SHIFT"]
+    W, H = q.size()
+
+    def line(prefix):
+        m = re.search(r"^\[%s\] %s ?(.*)$" % (re.escape(tag), prefix),
+                      out, re.M)
+        return m.group(1) if m else None
+
+    v = line("version")
+    check("GLFW 3.4 with ThreadOS's platform (%s)" % v,
+          v is not None and v.startswith("3.4.0 ThreadOS"))
+    m = line("monitor")
+    check("the monitor is the screen QEMU shows, %dx%d, 8 bits a "
+          "channel (%s)" % (W, H, m),
+          m is not None and
+          m.startswith("ThreadOS screen %dx%d 8-8-8 " % (W, H)))
+    r = line("renderer")
+    check("the context is Mesa's llvmpipe (%s)" % r,
+          r is not None and r.startswith("llvmpipe (LLVM "))
+    gl = line("gl") or ""
+    mv = re.match(r"(\d+)\.(\d+) \(Core Profile\) Mesa ", gl)
+    check("asked for 3.3 core, forward compatible: a core profile "
+          "of 3.3 or later (%s)" % gl,
+          mv is not None and
+          (int(mv.group(1)), int(mv.group(2))) >= (3, 3))
+    c = line("context") or ""
+    check("... and GLFW says so too (%s)" % c,
+          re.match(r"\d+\.\d+ profile core ", c) is not None)
+    # The version line comes after every function is looked up: without
+    # it, the absence of complaints below says nothing
+    check("OpenGL's functions found, and no GLFW error came",
+          gl != "" and
+          "[%s] no " % tag not in out and
+          "[%s] error" % tag not in out)
+    check("the clipboard GLFW sets is the desktop's to read back "
+          "(%s)" % line("clipboard"),
+          line("clipboard") == "%s clipboard 42" % tag)
+    check("the window is %dx%d and has the keys (%s)"
+          % (CW, CH, line("ready")),
+          line("ready") == "%d %d focused 1" % (CW, CH))
+    check("the first frame drawn without an OpenGL error (%s)"
+          % line("drawn"),
+          line("drawn") == "%d %d error 0" % (CW, CH))
+
+    at = find_window(q)
+    check("the window is on the screen, %dx%d of the ground colour "
+          "(at %s)" % (CW, CH, at), at is not None)
+    if at is None:
+        return
+    x0, y0 = at
+    n, bad, first = wait_picture(q, x0, y0, CW, CH, window_corners)
+    check("the picture: the bottom left quarter in its colour, the "
+          "rest in the ground's - every pixel (%d checked, %d "
+          "wrong %s)" % (n, bad, first),
+          bad == 0 and n >= CW * CH - 2 * 8 * 8)
+
+    # --- the keys ---------------------------------------------
+    for key, (name, usage) in KEYS.items():
+        k = G[name]
+        ev.mark()
+        q.sendkey(key)
+        got = ev.wait(["key %d %d %d 0" % (k, usage, PRESS)])
+        got = ev.wait_for(lambda g: any(
+            l.startswith("key %d %d %d " % (k, usage, RELEASE))
+            for l in g))
+        keys = [" ".join(l.split()[:4]) for l in got
+                if l.startswith("key ")]
+        check("%s: %s (%d), scancode 0x%02X, pressed and released, "
+              "and no other key (%s)" % (key, name, k, usage, keys),
+              keys == ["key %d %d %d" % (k, usage, PRESS),
+                       "key %d %d %d" % (k, usage, RELEASE)] and
+              "key %d %d %d 0" % (k, usage, PRESS) in got)
+    A = G["GLFW_KEY_A"]
+    ev.mark()
+    q.sendkey("a")
+    got = ev.wait(["key %d 4 %d 0" % (A, PRESS), "char 97",
+                   "key %d 4 %d 0" % (A, RELEASE)])
+    check("a types its character between its press and its release "
+          "(%s)" % got,
+          in_order(got, ["key %d 4 %d 0" % (A, PRESS), "char 97",
+                         "key %d 4 %d 0" % (A, RELEASE)]))
+    LS = G["GLFW_KEY_LEFT_SHIFT"]
+    ev.mark()
+    q.sendkey("shift-a")
+    want = ["key %d 225 %d 0" % (LS, PRESS),
+            "key %d 4 %d %d" % (A, PRESS, SHIFT), "char 65"]
+    got = ev.wait(want)
+    check("Shift+a: Shift first, then a with GLFW_MOD_SHIFT, typing "
+          "A (%s)" % got, in_order(got, want))
+    ev.wait_for(lambda g: sum(l.startswith("key ") and
+                              l.split()[3] == str(RELEASE)
+                              for l in g) >= 2)
+
+    # --- the pointer ------------------------------------------
+    ev.mark()
+    q.mouse_goto(x0 + 50, y0 + 30)
+    got = ev.wait(["enter 1", "cursor 50 30"])
+    check("the pointer comes in: entered, then where it is in the "
+          "content (%s)" % got[-3:],
+          in_order(got, ["enter 1", "cursor 50 30"]))
+    for qname, gname in (("left", "GLFW_MOUSE_BUTTON_LEFT"),
+                         ("right", "GLFW_MOUSE_BUTTON_RIGHT"),
+                         ("middle", "GLFW_MOUSE_BUTTON_MIDDLE")):
+        b = G[gname]
+        ev.mark()
+        q.mouse_button(True, qname)
+        q.mouse_button(False, qname)
+        want = ["button %d %d 0 at 50 30" % (b, PRESS),
+                "button %d %d 0 at 50 30" % (b, RELEASE)]
+        got = ev.wait(want)
+        check("the %s button: %s (%d) pressed and released where it "
+              "was (%s)" % (qname, gname, b, got),
+              in_order(got, want))
+
+    def scrolled(g):
+        return sum(int(l.split()[2]) for l in g
+                   if l.startswith("scroll 0 "))
+    ev.mark()
+    q.mouse_wheel(2)
+    got = ev.wait_for(lambda g: scrolled(g) >= 2)
+    check("the wheel away from the person: 2 up (%s)" % got,
+          scrolled(got) == 2)
+    ev.mark()
+    q.mouse_wheel(-3)
+    got = ev.wait_for(lambda g: scrolled(g) <= -3)
+    check("... and towards: 3 down (%s)" % got, scrolled(got) == -3)
+
+    ev.mark()
+    q.mouse_goto(x0 - 30, y0 + 30)
+    got = ev.wait(["enter 0"])
+    check("the pointer off the window: it left (%s)" % got,
+          "enter 0" in got)
+    ev.mark()
+    q.mouse_goto(x0 + 40, y0 + 60)
+    got = ev.wait(["enter 1", "cursor 40 60"])
+    check("... and back (%s)" % got[-2:],
+          in_order(got, ["enter 1", "cursor 40 60"]))
+
+    # --- the cursor disabled ----------------------------------
+    cx, cy = CW // 2, CH // 2
+    ev.mark()
+    q.mouse_goto(x0 + cx, y0 + cy)
+    ev.wait(["cursor %d %d" % (cx, cy)])
+    q.sendkey("c")
+    got = ev.wait(["cursor disabled 1"])
+    check("C: the cursor disabled (%s)" % got,
+          "cursor disabled 1" in got)
+    ev.mark()
+    q.mouse_move(37, -21)
+    got = ev.wait(["cursor %d %d" % (cx + 37, cy - 21)])
+    check("the hand's movement moves the cursor GLFW keeps: "
+          "37, -21 (%s)" % got[-2:],
+          got[-1:] == ["cursor %d %d" % (cx + 37, cy - 21)])
+    fx, fy = cx + 37 - (W + 300), cy - 21 + H + 200
+    q.mouse_move(-(W + 300), H + 200)
+    got = ev.wait(["cursor %d %d" % (fx, fy)], timeout=20)
+    check("... all of it, past where the screen's edge would stop "
+          "a pointer (cursor %d %d; %s)" % (fx, fy, got[-1:]),
+          got[-1:] == ["cursor %d %d" % (fx, fy)])
+    check("... and the pointer never left the window",
+          "enter 0" not in got)
+    ev.mark()
+    q.mouse_button(True)
+    q.mouse_button(False)
+    L = G["GLFW_MOUSE_BUTTON_LEFT"]
+    want = ["button %d %d 0 at %d %d" % (L, PRESS, fx, fy),
+            "button %d %d 0 at %d %d" % (L, RELEASE, fx, fy)]
+    got = ev.wait(want)
+    check("a click while disabled: the window's, where GLFW's "
+          "cursor is (%s)" % got, in_order(got, want))
+    ev.mark()
+    q.sendkey("r")
+    got = ev.wait(["cursor normal"])
+    check("R: the pointer given back (%s)" % got,
+          "cursor normal" in got)
+    # the desktop keeps the held pointer in the window's middle
+    q.mx, q.my = x0 + cx, y0 + cy
+
+    # --- the whole screen -------------------------------------
+    ev.mark()
+    q.sendkey("f11")
+    want = ["size %d %d" % (W, H), "fullscreen 1",
+            "drawn %d %d error 0" % (W, H)]
+    got = ev.wait(want, timeout=30)
+    check("F11: the whole screen, and the picture drawn at its "
+          "size (%s)" % got, in_order(got, want))
+    mx, my = q.mx, q.my
+
+    def arrow(x, y):
+        return mx - 2 <= x < mx + 18 and my - 2 <= y < my + 24
+    n, bad, first = wait_picture(q, 0, 0, W, H, arrow)
+    check("... every pixel of the screen the picture's - no bar, "
+          "no dock, the quarter where it belongs (%d checked, %d "
+          "wrong %s)" % (n, bad, first),
+          bad == 0 and n >= W * H - 20 * 26)
+    ev.mark()
+    q.sendkey("f11")
+    want = ["size %d %d" % (CW, CH), "fullscreen 0",
+            "drawn %d %d error 0" % (CW, CH)]
+    got = ev.wait(want, timeout=30)
+    check("F11 again: the window back at its size, drawn again "
+          "(%s)" % got, in_order(got, want))
+    at = find_window(q)
+    check("... on the screen (at %s)" % (at,), at is not None)
+    if at is not None:
+        x0, y0 = at
+        n, bad, first = wait_picture(
+            q, x0, y0, CW, CH,
+            lambda x, y: window_corners(x, y) or
+            arrow(x0 + x, y0 + y))
+        check("... with its picture (%d checked, %d wrong %s)"
+              % (n, bad, first), bad == 0 and n >= 60000)
+
+    # --- the focus, and the end -------------------------------
+    ev.mark()
+    q.click_desktop()
+    got = ev.wait(["focus 0"])
+    check("a click on the desktop: the focus lost (%s)" % got[-3:],
+          "focus 0" in got)
+    ev.mark()
+    q.sendkey("z")
+    time.sleep(1.5)
+    check("... and a key then is not the window's (%s)" % ev.lines(),
+          not any(l.startswith("key ") for l in ev.lines()))
+    ev.mark()
+    q.click(x0 + 10, y0 + 10)
+    got = ev.wait(["focus 1"])
+    check("a click in it gives the focus back (%s)" % got[-3:],
+          "focus 1" in got)
+    ev.mark()
+    q.sendkey("alt-f4")
+    got = ev.wait(["close", "done 0"], timeout=30)
+    check("Alt+F4: GLFW's close callback, and the program's loop "
+          "ends (%s)" % got[-3:],
+          in_order(got, ["close", "done 0"]))
+    check("%s ended well" % program,
+          q.wait_serial("[%s] done, exit code 0" % program, timeout=30))
+
+
+
 def main():
     print("--- GLFW on ThreadOS windows ---")
     reason = no64()
@@ -192,8 +443,6 @@ def main():
         print("SKIPPED: no glfwtest - make glfw, then make " + GLFWTEST)
         return summary()
     G = glfw_constants()
-    PRESS, RELEASE = G["GLFW_PRESS"], G["GLFW_RELEASE"]
-    SHIFT = G["GLFW_MOD_SHIFT"]
 
     work = tempfile.mkdtemp()
     try:
@@ -218,238 +467,7 @@ def main():
             ev = Events(q)
             out = q.command("run glfwtest", "[glfwtest] drawn", timeout=300)
             out = out.replace("\r", "")
-
-            def line(prefix):
-                m = re.search(r"^\[glfwtest\] %s ?(.*)$" % prefix, out, re.M)
-                return m.group(1) if m else None
-
-            v = line("version")
-            check("GLFW 3.4 with ThreadOS's platform (%s)" % v,
-                  v is not None and v.startswith("3.4.0 ThreadOS"))
-            m = line("monitor")
-            check("the monitor is the screen QEMU shows, %dx%d, 8 bits a "
-                  "channel (%s)" % (W, H, m),
-                  m is not None and
-                  m.startswith("ThreadOS screen %dx%d 8-8-8 " % (W, H)))
-            r = line("renderer")
-            check("the context is Mesa's llvmpipe (%s)" % r,
-                  r is not None and r.startswith("llvmpipe (LLVM "))
-            gl = line("gl") or ""
-            mv = re.match(r"(\d+)\.(\d+) \(Core Profile\) Mesa ", gl)
-            check("asked for 3.3 core, forward compatible: a core profile "
-                  "of 3.3 or later (%s)" % gl,
-                  mv is not None and
-                  (int(mv.group(1)), int(mv.group(2))) >= (3, 3))
-            c = line("context") or ""
-            check("... and GLFW says so too (%s)" % c,
-                  re.match(r"\d+\.\d+ profile core ", c) is not None)
-            check("glfwGetProcAddress found OpenGL's functions, and no "
-                  "GLFW error came",
-                  "[glfwtest] no " not in out and
-                  "[glfwtest] error" not in out)
-            check("the clipboard GLFW sets is the desktop's to read back "
-                  "(%s)" % line("clipboard"),
-                  line("clipboard") == "glfwtest clipboard 42")
-            check("the window is %dx%d and has the keys (%s)"
-                  % (CW, CH, line("ready")),
-                  line("ready") == "%d %d focused 1" % (CW, CH))
-            check("the first frame drawn without an OpenGL error (%s)"
-                  % line("drawn"),
-                  line("drawn") == "%d %d error 0" % (CW, CH))
-
-            at = find_window(q)
-            check("the window is on the screen, %dx%d of the ground colour "
-                  "(at %s)" % (CW, CH, at), at is not None)
-            if at is None:
-                return summary()
-            x0, y0 = at
-            n, bad, first = wait_picture(q, x0, y0, CW, CH, window_corners)
-            check("the picture: the bottom left quarter in its colour, the "
-                  "rest in the ground's - every pixel (%d checked, %d "
-                  "wrong %s)" % (n, bad, first),
-                  bad == 0 and n >= CW * CH - 2 * 8 * 8)
-
-            # --- the keys ---------------------------------------------
-            for key, (name, usage) in KEYS.items():
-                k = G[name]
-                ev.mark()
-                q.sendkey(key)
-                got = ev.wait(["key %d %d %d 0" % (k, usage, PRESS)])
-                got = ev.wait_for(lambda g: any(
-                    l.startswith("key %d %d %d " % (k, usage, RELEASE))
-                    for l in g))
-                keys = [" ".join(l.split()[:4]) for l in got
-                        if l.startswith("key ")]
-                check("%s: %s (%d), scancode 0x%02X, pressed and released, "
-                      "and no other key (%s)" % (key, name, k, usage, keys),
-                      keys == ["key %d %d %d" % (k, usage, PRESS),
-                               "key %d %d %d" % (k, usage, RELEASE)] and
-                      "key %d %d %d 0" % (k, usage, PRESS) in got)
-            A = G["GLFW_KEY_A"]
-            ev.mark()
-            q.sendkey("a")
-            got = ev.wait(["key %d 4 %d 0" % (A, PRESS), "char 97",
-                           "key %d 4 %d 0" % (A, RELEASE)])
-            check("a types its character between its press and its release "
-                  "(%s)" % got,
-                  in_order(got, ["key %d 4 %d 0" % (A, PRESS), "char 97",
-                                 "key %d 4 %d 0" % (A, RELEASE)]))
-            LS = G["GLFW_KEY_LEFT_SHIFT"]
-            ev.mark()
-            q.sendkey("shift-a")
-            want = ["key %d 225 %d 0" % (LS, PRESS),
-                    "key %d 4 %d %d" % (A, PRESS, SHIFT), "char 65"]
-            got = ev.wait(want)
-            check("Shift+a: Shift first, then a with GLFW_MOD_SHIFT, typing "
-                  "A (%s)" % got, in_order(got, want))
-            ev.wait_for(lambda g: sum(l.startswith("key ") and
-                                      l.split()[3] == str(RELEASE)
-                                      for l in g) >= 2)
-
-            # --- the pointer ------------------------------------------
-            ev.mark()
-            q.mouse_goto(x0 + 50, y0 + 30)
-            got = ev.wait(["enter 1", "cursor 50 30"])
-            check("the pointer comes in: entered, then where it is in the "
-                  "content (%s)" % got[-3:],
-                  in_order(got, ["enter 1", "cursor 50 30"]))
-            for qname, gname in (("left", "GLFW_MOUSE_BUTTON_LEFT"),
-                                 ("right", "GLFW_MOUSE_BUTTON_RIGHT"),
-                                 ("middle", "GLFW_MOUSE_BUTTON_MIDDLE")):
-                b = G[gname]
-                ev.mark()
-                q.mouse_button(True, qname)
-                q.mouse_button(False, qname)
-                want = ["button %d %d 0 at 50 30" % (b, PRESS),
-                        "button %d %d 0 at 50 30" % (b, RELEASE)]
-                got = ev.wait(want)
-                check("the %s button: %s (%d) pressed and released where it "
-                      "was (%s)" % (qname, gname, b, got),
-                      in_order(got, want))
-
-            def scrolled(g):
-                return sum(int(l.split()[2]) for l in g
-                           if l.startswith("scroll 0 "))
-            ev.mark()
-            q.mouse_wheel(2)
-            got = ev.wait_for(lambda g: scrolled(g) >= 2)
-            check("the wheel away from the person: 2 up (%s)" % got,
-                  scrolled(got) == 2)
-            ev.mark()
-            q.mouse_wheel(-3)
-            got = ev.wait_for(lambda g: scrolled(g) <= -3)
-            check("... and towards: 3 down (%s)" % got, scrolled(got) == -3)
-
-            ev.mark()
-            q.mouse_goto(x0 - 30, y0 + 30)
-            got = ev.wait(["enter 0"])
-            check("the pointer off the window: it left (%s)" % got,
-                  "enter 0" in got)
-            ev.mark()
-            q.mouse_goto(x0 + 40, y0 + 60)
-            got = ev.wait(["enter 1", "cursor 40 60"])
-            check("... and back (%s)" % got[-2:],
-                  in_order(got, ["enter 1", "cursor 40 60"]))
-
-            # --- the cursor disabled ----------------------------------
-            cx, cy = CW // 2, CH // 2
-            ev.mark()
-            q.mouse_goto(x0 + cx, y0 + cy)
-            ev.wait(["cursor %d %d" % (cx, cy)])
-            q.sendkey("c")
-            got = ev.wait(["cursor disabled 1"])
-            check("C: the cursor disabled (%s)" % got,
-                  "cursor disabled 1" in got)
-            ev.mark()
-            q.mouse_move(37, -21)
-            got = ev.wait(["cursor %d %d" % (cx + 37, cy - 21)])
-            check("the hand's movement moves the cursor GLFW keeps: "
-                  "37, -21 (%s)" % got[-2:],
-                  got[-1:] == ["cursor %d %d" % (cx + 37, cy - 21)])
-            fx, fy = cx + 37 - (W + 300), cy - 21 + H + 200
-            q.mouse_move(-(W + 300), H + 200)
-            got = ev.wait(["cursor %d %d" % (fx, fy)], timeout=20)
-            check("... all of it, past where the screen's edge would stop "
-                  "a pointer (cursor %d %d; %s)" % (fx, fy, got[-1:]),
-                  got[-1:] == ["cursor %d %d" % (fx, fy)])
-            check("... and the pointer never left the window",
-                  "enter 0" not in got)
-            ev.mark()
-            q.mouse_button(True)
-            q.mouse_button(False)
-            L = G["GLFW_MOUSE_BUTTON_LEFT"]
-            want = ["button %d %d 0 at %d %d" % (L, PRESS, fx, fy),
-                    "button %d %d 0 at %d %d" % (L, RELEASE, fx, fy)]
-            got = ev.wait(want)
-            check("a click while disabled: the window's, where GLFW's "
-                  "cursor is (%s)" % got, in_order(got, want))
-            ev.mark()
-            q.sendkey("r")
-            got = ev.wait(["cursor normal"])
-            check("R: the pointer given back (%s)" % got,
-                  "cursor normal" in got)
-            # the desktop keeps the held pointer in the window's middle
-            q.mx, q.my = x0 + cx, y0 + cy
-
-            # --- the whole screen -------------------------------------
-            ev.mark()
-            q.sendkey("f11")
-            want = ["size %d %d" % (W, H), "fullscreen 1",
-                    "drawn %d %d error 0" % (W, H)]
-            got = ev.wait(want, timeout=30)
-            check("F11: the whole screen, and the picture drawn at its "
-                  "size (%s)" % got, in_order(got, want))
-            mx, my = q.mx, q.my
-
-            def arrow(x, y):
-                return mx - 2 <= x < mx + 18 and my - 2 <= y < my + 24
-            n, bad, first = wait_picture(q, 0, 0, W, H, arrow)
-            check("... every pixel of the screen the picture's - no bar, "
-                  "no dock, the quarter where it belongs (%d checked, %d "
-                  "wrong %s)" % (n, bad, first),
-                  bad == 0 and n >= W * H - 20 * 26)
-            ev.mark()
-            q.sendkey("f11")
-            want = ["size %d %d" % (CW, CH), "fullscreen 0",
-                    "drawn %d %d error 0" % (CW, CH)]
-            got = ev.wait(want, timeout=30)
-            check("F11 again: the window back at its size, drawn again "
-                  "(%s)" % got, in_order(got, want))
-            at = find_window(q)
-            check("... on the screen (at %s)" % (at,), at is not None)
-            if at is not None:
-                x0, y0 = at
-                n, bad, first = wait_picture(
-                    q, x0, y0, CW, CH,
-                    lambda x, y: window_corners(x, y) or
-                    arrow(x0 + x, y0 + y))
-                check("... with its picture (%d checked, %d wrong %s)"
-                      % (n, bad, first), bad == 0 and n >= 60000)
-
-            # --- the focus, and the end -------------------------------
-            ev.mark()
-            q.click_desktop()
-            got = ev.wait(["focus 0"])
-            check("a click on the desktop: the focus lost (%s)" % got[-3:],
-                  "focus 0" in got)
-            ev.mark()
-            q.sendkey("z")
-            time.sleep(1.5)
-            check("... and a key then is not the window's (%s)" % ev.lines(),
-                  not any(l.startswith("key ") for l in ev.lines()))
-            ev.mark()
-            q.click(x0 + 10, y0 + 10)
-            got = ev.wait(["focus 1"])
-            check("a click in it gives the focus back (%s)" % got[-3:],
-                  "focus 1" in got)
-            ev.mark()
-            q.sendkey("alt-f4")
-            got = ev.wait(["close", "done 0"], timeout=30)
-            check("Alt+F4: GLFW's close callback, and the program's loop "
-                  "ends (%s)" % got[-3:],
-                  in_order(got, ["close", "done 0"]))
-            check("glfwtest ended well",
-                  q.wait_serial("[glfwtest] done, exit code 0", timeout=30))
+            exercise(q, ev, out, "glfwtest", "glfwtest", G)
         finally:
             q.close()
             stop()

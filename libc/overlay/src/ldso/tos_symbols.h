@@ -20,6 +20,14 @@ struct tos_symbol {
 extern const struct tos_symbol __tos_symbols[] __attribute__((__weak__));
 extern const unsigned long __tos_nsymbols __attribute__((__weak__));
 
+/* The libraries whose code is linked into the program, by the names a
+   program asks dlopen for (libglfw.so, libGL.so.1), ended by a null: a
+   program that carries another's code - java, with LWJGL's and the
+   libraries LWJGL opens by name - lists them, and dlopen of one, in
+   whatever directory, gives the program (dlopen.c). A program without
+   a list has none. */
+extern const char *const __tos_libraries[] __attribute__((__weak__));
+
 /* the handle dlopen(0) gives back: the program, which is there whether
    or not it has a table (dlopen.c) */
 extern const char __tos_self __attribute__((__visibility__("hidden")));

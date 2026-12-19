@@ -127,6 +127,12 @@ int __gxx_personality_v0(int, int, unsigned long, void *, void *)
 {
     die("unwinding", 0);
 }
+// The library's locale and stream members name it (a throw that breaks
+// a dynamic exception specification). Without it here the linker takes
+// the library's personality routine, whose member asks for the
+// unwinder's register calls - a program linked with --gc-sections drops
+// those again, java (linked whole, for dlsym) cannot.
+[[noreturn]] void __cxa_call_unexpected(void *) { die("unwinding", 0); }
 
 // glibc's checked and renamed variants, referenced by the library's
 // members built with _FORTIFY_SOURCE or for C23
@@ -157,6 +163,10 @@ void *__memcpy_chk(void *d, const void *s, size_t n, size_t)
 wchar_t *__wmemset_chk(wchar_t *d, wchar_t c, size_t n, size_t)
 {
     return std::wmemset(d, c, n);
+}
+wchar_t *__wmemcpy_chk(wchar_t *d, const wchar_t *s, size_t n, size_t)
+{
+    return std::wmemcpy(d, s, n);
 }
 size_t __mbsrtowcs_chk(wchar_t *d, const char **s, size_t n, mbstate_t *ps,
                        size_t)

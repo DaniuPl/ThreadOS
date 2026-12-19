@@ -15378,7 +15378,10 @@ works and is checked by `make test`.
         - The groups of the musl libraries pass with the changed C
           library. jsc's check that DFG compiled each function failed
           on a loaded machine, as it did before this change.
-      Open: sometimes a JVM reference goes stale after a GC.
+      Open: sometimes a JVM reference goes stale after a GC. (Found
+      later: QEMU's translator runs the old bytes of an instruction
+      rewritten across a page boundary - "Code HotSpot rewrites in
+      place, made known to QEMU", below.)
         - When to expect it: only with dense preemption - QEMU's
           -icount shift=6 (2 runs of 10), or a host running three other
           machines (2 runs of 7). A normal run does not show it.
@@ -15660,3 +15663,157 @@ works and is checked by `make test`.
       current at the new size - the whole screen's picture and the
       window's after it wrong (2 checks); the kernel without WEV_LEAVE -
       t_wininput's 2 leave checks and t_glfw's 2 failed.
+- [x] **Code HotSpot rewrites in place, made known to QEMU**
+      (`apps/java/patches/qemu-code-patching.patch`,
+      `libc/tests/straddle.c`, `Makefile`; `t_straddle`, `t_lwjgl`,
+      `t_java`)
+      The JVM reference that sometimes went stale after a collection
+      (open under OpenJDK above) was neither ThreadOS's nor HotSpot's.
+      QEMU's translator (8.2, the one these tests run under) keeps
+      running an instruction's old bytes after they are rewritten, when
+      the instruction begins at the end of one page and the store
+      touches only the next page. QEMU translates such an instruction
+      as part of a block on the first page. A store into the second
+      page drops the blocks QEMU keeps for that page, and this block is
+      not one of them.
+      HotSpot rewrites instructions like this all the time. When a
+      collection moves an object, it rewrites the 64-bit immediate of
+      each movabs that loads the object in compiled code; the immediate
+      is the eight bytes after the opcode. If the REX byte is the last
+      byte of a page, the old address keeps being loaded. It points to
+      the object's copy from before the collection, which still looks
+      like the object, because the young generation is not cleared
+      after a collection.
+      How it was found:
+        - All six crashes in Character.isWhitespace had
+          CharacterData.of's C1 code at an address ending in c80. Its
+          movabs at +0x37f begins on the last byte of a page.
+        - A HotSpot built to check every compiled method after each
+          young collection (every oop it embeds, and every word of its
+          code that points into the young generation's emptied spaces)
+          found memory right in the runs that failed. The register in
+          the failing one held the address from before the first
+          collection.
+        - libc/tests/straddle.c shows the same without Java. It places
+          `movabs $imm,%rax; ret` with its first byte, or its first
+          two, on the first page, or wholly on either page, and
+          rewrites the immediate 200 times. With 1 or 2 bytes on the
+          first page, QEMU ran the old immediate 199 times in 200.
+          Linux 6.8 under the same QEMU did the same (99 in 100). It
+          never happened when the instruction was on one page, or on
+          the host's own processor. An earlier version that put 5 and
+          9 bytes on the first page never saw it either: the store
+          then reaches the first page.
+      The patch: after each store into compiled code, HotSpot writes
+      the byte again with `lock orb $0`, a store that changes nothing.
+      If the store is within an instruction's length (15 bytes) of a
+      page's start, it does the same to the last byte of the page
+      before. QEMU sees a store on that page, and drops the block. This
+      is AbstractICache::touch_patched. It is called from:
+        - ICache::invalidate_word and invalidate_range: every patch
+          HotSpot makes to call sites, entry barriers, C1's patching
+          stubs and NativeInstruction's setters;
+        - Relocation::pd_set_data_value: a relocation's value
+          rewritten;
+        - nmethod::oops_do: when a collector moved an object that an
+          instruction holds.
+      On real hardware it costs a locked one-byte no-op per patch.
+      The byte itself is written again, not only the one before the
+      page, for QEMU with a host thread for each processor (MTTCG, its
+      default). There a store drops the translations of what it
+      overwrites before it writes (cputlb.c's notdirty_write runs ahead
+      of the store), and another processor running that code in between
+      translates the old bytes again and keeps them. A second store,
+      made once the first is in memory, drops those. It is atomic so
+      that it cannot undo a change another thread makes to the same
+      byte at the same moment.
+      t_straddle runs straddle on one core and on two. It requires:
+        - with the touch, the new immediate ran every time, also when
+          stored from another thread;
+        - an instruction on one page needed no touch;
+        - the lines are the ones straddle prints when built for the
+          host.
+      What QEMU did without the touch is printed, not required: 199 in
+      200 old, both ways.
+      Results: LwDiag, a program that generates LWJGL's
+      java.lang.foreign glue in a loop with the collector's log on,
+      run 2 cores to a machine, 4 machines at a time:
+        - before the patch, 12 of 160 runs failed (MatchException,
+          "not primitive: float", the crash in isWhitespace), with one
+          QEMU thread;
+        - with the patch's first version, which touched only the byte
+          before the page, 0 of 72;
+        - with QEMU's default, a host thread for each processor: 4 of
+          51 failed before (the crash in isWhitespace twice, "not
+          primitive: float" twice), 0 of 49 with the patch.
+      t_straddle: 8 of 8.
+- [x] **LWJGL 3.4.1 in java** (`third_party/lwjgl/`, `apps/lwjgl/`,
+      `apps/java/patches/os-name-linux.patch`,
+      `libc/overlay/src/ldso/dlopen.c`, `libc/cxx/cxxrt.cpp`,
+      `Makefile`, `scripts/tests/java/LwjglTest.java`; `t_lwjgl`,
+      `t_glfw`)
+      LWJGL is how Minecraft, and most Java games, reach GLFW, OpenGL,
+      OpenAL and stb. Minecraft 26.1 runs on release 3.4.1, which goes
+      in unmodified. Its native code is linked into java, together
+      with GLFW and OSMesa, because nothing on ThreadOS loads a shared
+      library:
+        - liblwjgl, the core, as LWJGL builds it for Linux, without
+          io_uring;
+        - the OpenGL, stb and tinyfd bindings.
+      apps/lwjgl/builtin.c makes each one found where LWJGL looks for
+      it:
+        - JNI_OnLoad_lwjgl, _lwjgl_opengl, _lwjgl_stb and
+          _lwjgl_tinyfd. By JNI's rules for a statically linked
+          library, these make the JDK take each library as built into
+          the program, whichever directory LWJGL unpacked it to.
+        - LWJGL's own JNI_OnLoad is compiled under another name and
+          called from JNI_OnLoad_lwjgl. The JDK wants at least JNI 1.8
+          from a built-in library, and LWJGL answers 1.6.
+        - __tos_libraries names libglfw.so, libGL.so.1, libOSMesa.so.8
+          and their shorter names. LWJGL dlopens these, and the C
+          library's dlopen now gives the program itself for them, so
+          dlsym finds GLFW's and GL's functions in java's table of its
+          own symbols. Any other name still fails as before.
+      java now says os.name is Linux (a patch to the JDK). The JDK
+      took the name from uname, "ThreadOS", and LWJGL stops at a
+      platform it does not know; JNA and Minecraft choose their code
+      by the same name. os.version stays ThreadOS's own release.
+      The C++ runtime gained __cxa_call_unexpected and
+      __wmemcpy_chk, which the newly linked code calls.
+      `make lwjgl` also compiles the Java half (the core, GLFW,
+      OpenGL, stb and tinyfd) into lwjgl.jar, as LWJGL's own build
+      does:
+        - Java 8 classes, with the core's Java 11, 17 and 25 classes
+          in META-INF/versions;
+        - on Java 25, every GLFW and OpenGL call is a
+          java.lang.foreign downcall, and every callback an upcall
+          stub.
+      Only t_lwjgl uses the jar; a program brings its own, as
+      Minecraft does.
+      LwjglTest (scripts/tests/java) is glfwtest again, in Java, run
+      from a disk with the JDK as Minecraft's launcher starts it. It
+      checks:
+        - os.name;
+        - that LWJGL's version is the jar's, and that its libraries
+          load without a word from the VM;
+        - stb_image decoding a PNG that javax.imageio wrote;
+        - everything t_glfw checks glfwtest for (t_glfw.exercise, now
+          shared): the monitor, llvmpipe's core profile, the picture
+          pixel by pixel, the keys, the pointer, the disabled cursor,
+          the whole screen, the focus, and Alt+F4.
+      Results: t_lwjgl 67/67 and t_java 9/9, with java built
+      with the patch in the entry above; with straddle, glfw, codejava,
+      gl, wininput, libc, pthread and dynlink, 252 assertions, all
+      passed. Negative controls, java linked again from the same
+      objects:
+        - without __tos_libraries: LWJGL stops at "Failed to locate
+          library: libglfw.so", and 11 checks fail - everything from
+          GLFW on;
+        - JNI_OnLoad_lwjgl answering JNI 1.6, as LWJGL's own does: the
+          JDK does not take the library as built in, "Failed to locate
+          library: liblwjgl.so", and 12 checks fail, stb_image's
+          among them.
+      One check of t_glfw's, that no OpenGL function was missing and no
+      GLFW error came, passed in both: it looked only for complaints,
+      and nothing had run. It now also wants the OpenGL version line,
+      which the program prints after every lookup.
