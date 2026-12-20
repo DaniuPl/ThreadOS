@@ -23,6 +23,18 @@
       "source": "https://openjdk.org/",
       "depends": [],
       "tree": "../build/packages/java"
+    },
+    {
+      "id": "portablemc",
+      "version": 1,
+      "label": "4.4.1",
+      "arch": "x86_64",
+      "summary": "PortableMC: a Minecraft launcher",
+      "about": "PortableMC 4.4.1, a launcher for Minecraft: Java Edition. portablemc login EMAIL signs in with a Microsoft account that owns the game, with a code typed on any device at microsoft.com/link; portablemc start VERSION -l EMAIL downloads that version of the game and starts it with Java.",
+      "licence": "GPL-3.0-only",
+      "source": "https://github.com/mindstorm38/portablemc",
+      "depends": ["python", "java"],
+      "tree": "../build/packages/portablemc"
     }
   ]
 }

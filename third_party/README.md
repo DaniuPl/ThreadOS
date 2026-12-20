@@ -51,6 +51,7 @@ as code of our own around it (`apps/js`).
 | `glfw/` | GLFW, the library games and LWJGL open their windows and OpenGL contexts and read keys and the mouse with (`glfw-3.4.zip`); ThreadOS's platform for it - its windows, OSMesa's contexts - is ThreadOS's own code, in `apps/glfw` | 3.4 | zlib (`LICENSE.md`) | https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip (SHA-256 `b5ec004b2712fd08e8861dc271428f048775200a2df719ccf575143ba749a3e9`, computed on download) |
 | `openal-soft/` | OpenAL Soft, the OpenAL implementation - 3D sound, which LWJGL gives Java games (Minecraft's every sound) - with what it carries inside: {fmt}, Microsoft's GSL, PFFFT and the default HRTF data set (`openal-soft-1.25.2.tar.bz2`); its backend for ThreadOS's sound stream is ThreadOS's own code, in `apps/openal` | 1.25.2 | LGPL-2 (GNU Library General Public License, version 2: `COPYING`); parts under BSD 3-clause (`BSD-3Clause`), PFFFT's BSD-style licence (`LICENSE-pffft`), {fmt} MIT (`fmt-11.2.0/LICENSE`), GSL MIT (`gsl/LICENSE`); the HRTF data based on MIT's KEMAR measurements (`docs/hrtf.txt`) | https://openal-soft.org/openal-releases/openal-soft-1.25.2.tar.bz2 (SHA-256 `1dbaac44e7579d5bc8847ca8db4b2e8b9fd3961041f35ee20def4958301e1089`, computed on download) |
 | `lwjgl/` | LWJGL, the Lightweight Java Game Library: the Java bindings - and the native code under them - that Minecraft and other Java games reach GLFW, OpenGL, stb and the rest through; its core, GLFW, OpenGL, OpenAL, stb and tinyfd (`lwjgl3-3.4.1.tar.xz`) | 3.4.1 (tag `3.4.1`) | BSD 3-clause (`LICENSE.md`); the OpenGL bindings' Khronos notice (`modules/lwjgl/opengl/khronos_license.txt`), tinyfd's zlib licence (`modules/lwjgl/tinyfd/tinyfd_license.txt`), stb's MIT or public domain and miniz's MIT in their sources | https://github.com/LWJGL/lwjgl3, tag `3.4.1` (commit `b800ccffab14396fc529ddb6c931b7c5c5226763`), packed with `git archive` (the paths under Trimmed); SHA-256 of the archive `4fb81f5109599e169c91ed62e73875dbe36aad137d440991bc6467e24fcc0990` |
+| `portablemc/` | PortableMC, a Minecraft launcher - a Python program that signs in to Microsoft, downloads a version of the game, its libraries and assets from Mojang, and starts it with java (`portablemc-4.4.1.tar.gz`, the release's source distribution) | 4.4.1 | GPL-3.0-only (`LICENSE`); a program of its own, which Python runs: nothing is linked with it | https://files.pythonhosted.org/packages/source/p/portablemc/portablemc-4.4.1.tar.gz (SHA-256 `f142173b8777dab2e78ad92df110d919bedc4a009b648d5351c4b7be5e8fc1e4`, as PyPI lists it); the project: https://github.com/mindstorm38/portablemc |
 
 Trimmed, not modified:
 
@@ -283,6 +284,17 @@ Trimmed, not modified:
   ThreadOS's copy has no ZGC or Shenandoah, no JVMCI and no flight
   recorder, and no X11 or CUPS (`--enable-headless-only`; the
   Makefile's Java section and apps/java/patches say why).
+
+- **PortableMC**: the archive is kept intact. Of it the package
+  `portablemc` (`make portablemc`) installs the `portablemc` module
+  into python3.15's site-packages, with its bytecode, and
+  `/usr/bin/portablemc`, ThreadOS's own (`apps/portablemc/portablemc.c`),
+  which starts Python on it. `apps/portablemc/patches` changes it:
+  it signs in with a code typed on another device (the way PortableMC 5,
+  rewritten in Rust, does), and takes the java package's java without
+  asking Mojang for theirs; each patch says why. PortableMC's optional
+  use of certifi is not taken: Python finds the CA bundle ThreadOS
+  keeps.
 
 ## Fonts, outside this directory
 

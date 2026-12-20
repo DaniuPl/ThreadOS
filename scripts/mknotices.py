@@ -167,6 +167,17 @@ SOURCES = {
         "LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO",
         "src/*/share/legal/*.md", "src/*/unix/legal/*.md",
         "src/*/linux/legal/*.md")],
+    # The GPL's text, and the notice its section 5 asks of a copy that
+    # was changed: what was, and where the changes are
+    "portablemc": [
+        ("portablemc/portablemc-*.tar.gz", "LICENSE", "file"),
+        ("portablemc/portablemc-*.tar.gz", "ThreadOS's copy of PortableMC "
+         "is changed (December 2026): it signs in to Microsoft with a code "
+         "typed on another device, and takes the java of ThreadOS's java "
+         "package without asking Mojang for theirs. The changes are the "
+         "patches in apps/portablemc/patches of ThreadOS's source, applied "
+         "to PortableMC's release archive, which is in its third_party/"
+         "portablemc.", "note")],
 }
 
 # Not under third_party/, so not in its table, but handed out all the same

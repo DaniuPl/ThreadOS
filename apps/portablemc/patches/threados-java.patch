@@ -1,0 +1,56 @@
+Java on ThreadOS: the system's own, found without asking Mojang
+
+Mojang builds its Java runtimes for Linux on glibc, Windows and
+macOS. On a system it has none for, PortableMC still fetches the
+list of them first and only then, finding nothing, takes the java
+on the PATH - on ThreadOS, /usr/bin/java from the java package. The
+list is not needed to know there is nothing in it for ThreadOS
+(minecraft_jvm_os is None), and fetching it first kept the game from
+starting without a network, as a version already installed
+otherwise can.
+
+The java found is asked for its version, and given a second to
+answer. A JVM takes longer than that to start the first time on
+ThreadOS, reading a program of over 100 MB from the disk (the
+libraries Minecraft needs are linked into it), and the launcher then
+said there was no Java at all; it waits up to a minute. The version
+read from the answer was cut at the wrong place, and the launcher
+said it had loaded Java with no version: the end it found counts
+from the version's start, not from the start of the answer.
+
+--- a/portablemc/standard.py
++++ b/portablemc/standard.py
+@@ -873,6 +873,12 @@
+         if platform.system() == "Linux" and platform.libc_ver()[0] != "glibc":
+             return self._resolve_builtin_jvm(watcher, JvmNotFoundError.UNSUPPORTED_LIBC, jvm_major_version)
+ 
++        # Mojang builds no Java for this system (ThreadOS, say): its list of
++        # them has nothing to offer, and asking for it would keep the game
++        # from starting without a network.
++        if minecraft_jvm_os is None:
++            return self._resolve_builtin_jvm(watcher, JvmNotFoundError.UNSUPPORTED_ARCH, jvm_major_version)
++
+         jvm_version_type = jvm_version_info.get("component", "jre-legacy")
+         if not isinstance(jvm_version_type, str):
+             raise ValueError("metadata: /javaVersion/component must be a string")
+@@ -958,7 +964,9 @@
+             
+             # Get version of the JVM.
+             process = Popen([builtin_path, "-version"], bufsize=1, stdout=PIPE, stderr=STDOUT, universal_newlines=True)
+-            stdout, _stderr = process.communicate(timeout=1)
++            # A second is not always enough for a JVM to start (the first
++            # run on ThreadOS reads it all from the disk)
++            stdout, _stderr = process.communicate(timeout=60)
+ 
+             version_start = stdout.index(f"1.{major_version}" if major_version <= 8 else str(major_version))
+             version = None
+@@ -966,7 +974,8 @@
+             # Parse version by getting all character that are numeric or '.'.
+             for i, ch in enumerate(stdout[version_start:]):
+                 if not ch.isnumeric() and ch not in (".", "_"):
+-                    version = stdout[version_start:i]
++                    # i counts from version_start, not from the start
++                    version = stdout[version_start:version_start + i]
+                     break
+             
+             if version is None:

@@ -27,7 +27,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl openal
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl openal portablemc
 
 all: kernel64
 
@@ -2503,6 +2503,46 @@ $(PY_SDK)/done.stamp: $(PY_OBJ)/python
 	touch $@
 
 python: $(PY_SDK)/done.stamp
+
+# --- PortableMC: a Minecraft launcher -----------------------------------
+# PortableMC's release (third_party/README.md), a Python program: it
+# signs in to Microsoft, downloads a version of the game, its libraries
+# and assets from Mojang, and starts it with java. It goes into
+# python3.15's site-packages, its bytecode compiled here by CPython of
+# the same release, with /usr/bin/portablemc to start it: ThreadOS has
+# no #! scripts (apps/portablemc/portablemc.c). apps/portablemc/patches
+# signs in with a code typed on another device, and takes the java
+# package's java without asking Mojang for theirs. Not in the default
+# build: `make portablemc` lays the files out in BUILD/portablemc-sdk,
+# which t_portablemc copies onto the disk it boots from.
+PM_VER     := 4.4.1
+PM_SHA256  := f142173b8777dab2e78ad92df110d919bedc4a009b648d5351c4b7be5e8fc1e4
+PM_TAR     := third_party/portablemc/portablemc-$(PM_VER).tar.gz
+PM_PATCHES := $(sort $(wildcard apps/portablemc/patches/*.patch))
+PM_DIR     := $(BUILD)/portablemc
+PM_SRC     := $(PM_DIR)/portablemc-$(PM_VER)
+PM_SDK     := $(BUILD)/portablemc-sdk
+PM_SITE    := /usr/lib/python$(PY_MAJMIN)/site-packages
+
+$(PM_SDK)/done.stamp: $(PM_TAR) $(PM_PATCHES) apps/portablemc/portablemc.c \
+                      $(PY_HOST)/python $(LIBC64) libc/libc64.ld
+	sha256sum $(PM_TAR) | grep -q '^$(PM_SHA256) ' || \
+	    { echo "$(PM_TAR): not PortableMC $(PM_VER)'s archive"; exit 1; }
+	rm -rf $(PM_DIR) $(PM_SDK) && mkdir -p $(PM_DIR)
+	tar -xzf $(PM_TAR) -C $(PM_DIR)
+	for p in $(PM_PATCHES); do \
+	    patch -d $(PM_SRC) -p1 -s --no-backup-if-mismatch < $$p || exit 1; \
+	done
+	mkdir -p $(PM_SDK)$(PM_SITE) $(PM_SDK)/usr/bin
+	cp -r $(PM_SRC)/portablemc $(PM_SDK)$(PM_SITE)/
+	$(PY_HOST)/python -I -m compileall -q -s $(PM_SDK) -p / \
+	    $(PM_SDK)$(PM_SITE)/portablemc
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c apps/portablemc/portablemc.c \
+	    -o $(PM_DIR)/portablemc.o
+	$(call LIBC64_LINK,$(PM_DIR)/portablemc.o) -o $(PM_SDK)/usr/bin/portablemc
+	touch $@
+
+portablemc: $(PM_SDK)/done.stamp
 
 # --- Mesa: OpenGL for programs ------------------------------------------
 # Mesa's release (third_party/README.md), built for ThreadOS as static

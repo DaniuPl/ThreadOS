@@ -18,9 +18,10 @@
 # It also carries pkg's packages (user64/pkg.c): packages.txt, which
 # scripts/mkpkg.py makes from scripts/packages.json and signs with the
 # same key, and the .tpkg archives it names - Python's, from make
-# python, and Java's, from make java (which builds OpenJDK with a JDK
+# python, Java's, from make java (which builds OpenJDK with a JDK
 # 25 of Ubuntu's: any 25 will do, OpenJDK's configure and jlink ask
-# for the same feature release and nothing finer). pkg reads them from
+# for the same feature release and nothing finer), and PortableMC's,
+# from make portablemc. pkg reads them from
 # the latest release, so every release
 # has them; each package's version is the release's number, so pkg
 # upgrade brings the one built against the newest system.
@@ -88,11 +89,12 @@ jobs:
       - name: Packages
         run: |
           make -j$(nproc) VERSION=$CODE \
-            VERSION_LABEL="0.1.0-alpha.$CODE" python java
+            VERSION_LABEL="0.1.0-alpha.$CODE" python java portablemc
           rm -rf build/packages && mkdir -p build/packages/python \
-            build/packages/java
+            build/packages/java build/packages/portablemc
           cp -a build/python-sdk/usr build/packages/python/
           cp -a build/java-sdk/usr build/packages/java/
+          cp -a build/portablemc-sdk/usr build/packages/portablemc/
 
       # Nothing is published that the first x86-64 processor cannot run
       # (scripts/tests/t_isa.py says why)

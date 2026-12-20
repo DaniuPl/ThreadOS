@@ -16078,3 +16078,76 @@ works and is checked by `make test`.
       fail - in both runs. The mode as first written, with the main
       thread making the threads and the other cores idle, passed on that
       kernel too: it never reached the window.
+- [x] **PortableMC 4.4.1, a Minecraft launcher, as a package**
+      (`third_party/portablemc`, `apps/portablemc/`, `Makefile`,
+      `scripts/packages.json`, `release.yml`, `scripts/mknotices.py`,
+      `third_party/README.md`; `scripts/tests/java/LauncherGame.java`,
+      `t_portablemc`)
+      Minecraft needs a launcher: something that signs in with the
+      Microsoft account that owns the game, downloads a version with its
+      libraries and assets, and starts java with the right arguments.
+      PortableMC is one, free (GPL-3.0, which the owner agreed to; it is
+      a program of its own, Python runs it, nothing links it). 4.4.1 is
+      its last release in Python; 5 is rewritten in Rust.
+        - `make portablemc` puts its module, with bytecode, in
+          python3.15's site-packages, and `/usr/bin/portablemc`, a small
+          C program that runs `python3 -I -m portablemc`: ThreadOS has no
+          #! scripts. `sudo pkg install portablemc` brings python and
+          java with it (packages.json; the release workflow builds it).
+        - apps/portablemc/patches/device-code-login.patch: 4.4.1 signs in
+          through a browser on the same machine, and the answer is a code
+          and a token too long to type. It signs in with a device code
+          now (OAuth 2.0 device authorization, as PortableMC 5 does, the
+          same Azure application): it shows a short code, the person
+          types it at microsoft.com/link on a phone, the launcher asks
+          every few seconds until they have. A session made so is
+          refreshed at the same endpoint. The page and the code are
+          printed on lines of their own: PortableMC cuts a task's line to
+          the terminal's 80 columns, and the code was cut off.
+        - apps/portablemc/patches/threados-java.patch: Mojang has no Java
+          for ThreadOS, so the launcher no longer fetches their list
+          before taking /usr/bin/java; it waits up to a minute (not one
+          second) for `java -version`; and it reads the version from the
+          answer at the right place (it printed none).
+      Test: t_portablemc (new). One HTTPS server on the host plays
+      Microsoft's sign-in, Xbox Live, XSTS, Minecraft's services and
+      Mojang's downloads, with a certificate from the test's own
+      authority for all eight hosts; a sitecustomize.py on the test's
+      disk points the launcher's connections to those names at it. The
+      version, tos-test, is laid out as 26.1.2's is (its arguments, its
+      rules, natives for other systems), and its game is LauncherGame,
+      compiled by the host's javac. On a 4 GiB machine:
+        - `portablemc show about` names 4.4.1;
+        - `login`: the code shown is the one the server issued, with
+          microsoft.com/link; it polls ("authorization_pending") until
+          the test approves that code, then signs in to Xbox Live, XSTS
+          and Minecraft's services with the right tokens and keeps the
+          session;
+        - `start tos-test -l`: the session is validated, not asked for
+          again; the manifest, version, jar, library, asset index, three
+          assets and log configuration are downloaded (9 of 9), no
+          natives for Linux, macOS or Windows, no request for Mojang's
+          Java; "Loaded builtin java 25.0.5.1"; the game is given the
+          player, UUID, the token the services issued, the xuid and the
+          version, runs on Java 25 with a 2048 MiB heap (-Xmx2G), finds
+          its library and its asset through the index;
+        - with the token revoked: the session is refreshed with the
+          refresh token and the game gets the new token; nothing is
+          downloaded again;
+        - with the server shut down: `start tos-test -u Alex` starts the
+          game as Alex, offline.
+      Result: 43/43 in 130 s. Its first full run found the kernel's
+      bug in the entry above: the offline start's java lost a thread
+      to a missing thread pointer.
+      Negative controls, the same test:
+        - PortableMC 4.4.1 as released: `login` ends at once with
+          "An unexpected OS error happened: OSError(22, 'Invalid
+          argument')" and shows no code; every start after it fails:
+          37 checks fail.
+        - with only the sign-in patch: the launcher asks Mojang for its
+          Java list, gives `java -version` one second and says "The
+          builtin JVM (java) is not compatible with selected game
+          version" (java ends a moment later with code 0); without the
+          server it fails with ConnectionRefusedError: 30 checks fail.
+      What the real game still needs from java is the next step: the
+      natives of 26.1.2's other libraries (jemalloc, FreeType, JNA).
