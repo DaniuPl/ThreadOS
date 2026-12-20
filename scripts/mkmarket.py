@@ -17,6 +17,11 @@ APPS.json says what Market shows of each app, and where its package is:
                "libraries": "libgit2, zlib", "source": "https://...",
                "package": "build/strand.tapp"}]}
 
+An app given no "version" takes its package's own, from the package's
+manifest: the release's catalogue names the release's packages, whose
+version is the release's number, and Market takes a package only when
+it is the version the catalogue says.
+
 The format is what user/umarket.h reads: a field a line, an app's
 lines after its "app ID", and last a signature - ECDSA P-256 over the
 SHA-256 of everything before its line, by the key that signs ThreadOS
@@ -34,6 +39,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mkupdate import sign  # noqa: E402
+from mktapp import parse_manifest, unpack  # noqa: E402
 
 FIELDS = ("name", "name_pl", "version", "label", "section", "dye", "glyph",
           "what", "what_pl", "summary", "by", "works", "about", "licence",
@@ -46,11 +52,27 @@ def one_line(text):
     return " ".join(str(text).split())
 
 
+def package_version(data):
+    """The version a package's manifest says"""
+    entries = unpack(data)
+    if not entries or entries[0][0] != "manifest":
+        raise SystemExit("error: a package whose first entry is not its "
+                         "manifest")
+    _, off, size = entries[0]
+    return int(parse_manifest(data[off:off + size])["version"])
+
+
 def catalogue(desc, base):
     lines = ["ThreadOS market 1"]
     if desc.get("featured"):
         lines.append("featured " + desc["featured"])
     for app in desc["apps"]:
+        path = app["package"]
+        if not os.path.isabs(path):
+            path = os.path.join(base, path)
+        data = open(path, "rb").read()
+        if "version" not in app:
+            app = dict(app, version=package_version(data))
         lines += ["", "app " + app["id"]]
         for f in FIELDS:
             if f in app:
@@ -59,10 +81,6 @@ def catalogue(desc, base):
             lines.append("new " + one_line(item))
         for use, why in app.get("uses", {}).items():
             lines.append(("uses %s %s" % (use, one_line(why))).rstrip())
-        path = app["package"]
-        if not os.path.isabs(path):
-            path = os.path.join(base, path)
-        data = open(path, "rb").read()
         lines.append("file %s %d %s" % (os.path.basename(path), len(data),
                                         hashlib.sha256(data).hexdigest()))
     return ("\n".join(lines) + "\n\n").encode()

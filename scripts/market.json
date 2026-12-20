@@ -1,0 +1,13 @@
+{"featured": "weft",
+ "apps": [{"id": "weft", "name": "Weft", "name_pl": "Weft",
+           "section": "work", "dye": "2E6DB4", "glyph": "W",
+           "what": "The web browser", "what_pl": "Przeglądarka internetowa",
+           "summary": "The web as other systems' browsers show it, on WebKit",
+           "by": "ThreadOS",
+           "works": "works with today's websites",
+           "about": "Weft is WebKit's browser engine - the one Safari and GNOME Web are built on - made a ThreadOS program: tabs, the address field that also searches, history, dark pages, and pages' video and sound. It lays pages out and runs their scripts in processes of their own, so a page that hangs does not take the window with it.",
+           "uses": {"network": "to fetch the pages you open"},
+           "licence": "LGPL-2.1, BSD-2-Clause",
+           "libraries": "WPE WebKit 2.54.2, GLib, libsoup, GStreamer, FFmpeg, ICU, HarfBuzz, FreeType",
+           "source": "https://github.com/DaniuPl/ThreadOS",
+           "package": "../build/weft.tapp"}]}

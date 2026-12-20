@@ -150,6 +150,51 @@ def catalogue(work, key, apps, name):
     return open(out, "rb").read()
 
 
+def release_catalogue(work, key, pem):
+    """The release's catalogue (scripts/market.json, made into
+    market.txt by .github/workflows/release.yml) gives no version: each
+    app takes its package's, which is the release's number"""
+    bare = dict(APPS[2], package=package(work, key, "loomflight",
+                                         "Loomflight", 5))
+    del bare["version"]
+    text = catalogue(work, key, [bare], "bare").decode()
+    check("an app the description gives no version is named with its "
+          "package's own (version 5)", "\nversion 5\n" in text)
+
+    desc = json.load(open(os.path.join(ROOT, "scripts", "market.json")))
+    for a in desc["apps"]:
+        a["package"] = package(work, key, a["id"], a["name"], 97)
+    text = catalogue(work, key, desc["apps"], "release")
+    # Market keeps each field in a buffer of user/umarket.h's size (struct
+    # mk_app), the string's end included: a longer one would be cut short
+    header = open(os.path.join(ROOT, "user", "umarket.h")).read()
+    struct = header[header.index("struct mk_app {"):]
+    struct = struct[:struct.index("};")]
+    sizes = {}
+    for decl in re.findall(r"^\s*char ([^;]+);", struct, re.M):
+        for name, size in re.findall(r"(\w+)(?:\[\w+\])?\[(\d+)\]", decl):
+            sizes[name] = int(size)
+    field = {"name.pl": "name_pl", "what.pl": "what_pl", "new": "news",
+             "uses": "use_note"}
+    over, seen = [], set()
+    for line in text.decode().split("\n"):
+        k, _, v = line.partition(" ")
+        if k == "uses":
+            v = v.partition(" ")[2]
+        k = field.get(k, k)
+        if k in sizes and k not in ("id", "file"):
+            seen.add(k)
+            if len(v.encode()) >= sizes[k]:
+                over.append(k)
+    check(f"the release's catalogue: Weft at the package's version 97, "
+          f"signed, every field within Market's ({len(seen)} fields, "
+          f"{over or 'none longer'})",
+          b"\napp weft\n" in text and b"\nversion 97\n" in text and
+          b"\nfile weft-97.tapp " in text and not over and
+          {"name_pl", "what_pl", "about", "use_note"} <= seen and
+          openssl_accepts(work, text, pem))
+
+
 def der_sig(rs):
     def num(b):
         b = b.lstrip(b"\0") or b"\0"
@@ -598,6 +643,7 @@ def main():
               not openssl_accepts(work, cats["changed"], pem) and
               not openssl_accepts(work, cats["other"], pem) and
               openssl_accepts(work, cats["other"], other_pem))
+        release_catalogue(work, key, pem)
         SERVED["/market.txt"] = cats["first"]
         port, stop = start_http_server()
         img = make_disk(work, pub, port)

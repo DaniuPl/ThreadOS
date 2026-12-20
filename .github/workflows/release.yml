@@ -26,6 +26,20 @@
 # has them; each package's version is the release's number, so pkg
 # upgrade brings the one built against the newest system.
 #
+# And Weft, the web browser (apps/webkit): weft.tapp, the application
+# package the disc and the stick carry - the installer puts it on the
+# system - signed with the same key, and market.txt, Market's catalogue
+# (user64/gmarket.c, scripts/mkmarket.py from scripts/market.json),
+# through which an installed system gets it and its updates. WebKit
+# takes hours on four cores, so the job 'weft' builds it only when what
+# it is built from changed - scripts/weftkey.py says what that is, as
+# one key - and otherwise takes the programs a build with the same key
+# made: from GitHub's cache, or from the last release, which publishes
+# them as weft-x86_64-KEY.tar.xz for that. Run with rebuild_weft to
+# build them all the same (a change the key leaves out on purpose: the
+# C library, the system calls' header). The package around them is
+# made in every release, with the release's number.
+#
 # The signature is made with the private key in the repository secret
 # THREADOS_UPDATE_KEY (a P-256 key in PEM - Settings -> Secrets and
 # variables -> Actions). Its public half is built into user/update.c,
@@ -35,6 +49,11 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      rebuild_weft:
+        description: Build WebKit again even if its sources did not change
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,7 +63,136 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Weft's three programs, as weft-x86_64-KEY.tar.xz for the release job
+  weft:
+    runs-on: ubuntu-24.04
+    # GitHub's limit for a job is six hours; WebKit and the libraries
+    # under it take hours on its four cores (see 'or built' for a build
+    # that does not fit)
+    timeout-minutes: 350
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: What Weft is built from
+        id: key
+        run: |
+          KEY=$(python3 scripts/weftkey.py)
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+          echo "TARBALL=weft-x86_64-$KEY.tar.xz" >> "$GITHUB_ENV"
+          python3 scripts/weftkey.py --list | wc -l
+
+      - name: Its programs from GitHub's cache
+        id: cache
+        if: ${{ !inputs.rebuild_weft }}
+        uses: actions/cache/restore@v4
+        with:
+          path: weft
+          key: weft-x86_64-${{ steps.key.outputs.key }}
+
+      # The cache keeps what is not used for a week only; the release
+      # keeps it for as long as it is the latest
+      - name: or from the last release
+        id: last
+        if: ${{ !inputs.rebuild_weft && steps.cache.outputs.cache-hit != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p weft
+          if gh release download --repo "$GITHUB_REPOSITORY" \
+               --pattern "$TARBALL" --dir weft; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "the last release has no $TARBALL: WebKit is built"
+          fi
+
+      # WebKit's compilers run through ccache, which is kept in GitHub's
+      # cache whatever the build's end: a build the time limit cuts
+      # short goes on from where it stopped when the job is run again
+      # (Re-run failed jobs), and a changed patch compiles again only
+      # what it touches - a cache of another key still holds the rest
+      - name: The compilers' cache
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && steps.last.outputs.found != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: weft-ccache-${{ steps.key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            weft-ccache-${{ steps.key.outputs.key }}-
+            weft-ccache-
+
+      - name: or built
+        id: build
+        if: ${{ steps.cache.outputs.cache-hit != 'true' && steps.last.outputs.found != 'true' }}
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 5G
+          CCACHE_COMPILERCHECK: content
+          # CMake takes its compilers' launcher from these when it first
+          # configures a build: WebKit's here, and libjpeg-turbo's
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld python3 xz-utils cmake ninja-build \
+            ruby pkg-config gperf libglib2.0-dev-bin bison flex autoconf \
+            automake libtool patch zip unzip file python3-packaging \
+            nasm unifdef ccache
+          # (nasm for FFmpeg's assembly, unifdef for WebKit's headers -
+          # what the release's own build does not ask for)
+          python3 -m pip install --user meson
+          export PATH="$HOME/.local/bin:$PATH"
+          # WebKit's and the libraries' builds take gigabytes the
+          # runner's disk is short of; its own SDKs, which nothing here
+          # uses, make the room
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
+          df -h .
+          # Four compilers at most: some of WebCore's files take 3 GB
+          # each, and the runner has 16. Stopped well before the job's
+          # limit, so that the step below has the time to keep what was
+          # compiled (timeout stops the compilers too: their group)
+          timeout 300m make -j$(nproc) WEBKIT_JOBS=4 \
+            build/user64/weft.elf build/user64/wpewebproc.elf \
+            build/user64/wpenetproc.elf || {
+            s=$?
+            if [ $s = 124 ]; then
+              echo "::error::WebKit's build ran out of time; what it compiled is kept - run the job again to go on from there"
+            fi
+            ccache -s
+            exit $s
+          }
+          ccache -s
+          rm -rf weft && mkdir weft
+          tar -C build/user64 -cJf "weft/$TARBALL" \
+            weft.elf wpewebproc.elf wpenetproc.elf
+
+      - name: Keep the compilers' cache
+        if: ${{ always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: weft-ccache-${{ steps.key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Keep them for the next release
+        if: ${{ steps.build.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: weft
+          key: weft-x86_64-${{ steps.key.outputs.key }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weft
+          path: weft/${{ env.TARBALL }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   release:
+    needs: weft
     # Ubuntu 24.04, not ubuntu-latest: from 26.04 on, Ubuntu's archive -
     # GCC's defaults, libgcc and libstdc++ - is built for x86-64-v3, and
     # alpha.84 built on it stopped a laptop's installer with Invalid
@@ -77,14 +225,48 @@ jobs:
       - name: Number
         run: echo "CODE=$(( ${{ github.run_number }} + 3 ))" >> "$GITHUB_ENV"
 
+      # Weft's programs from the job above. make is told they are older
+      # than anything (-o) wherever weft.tapp is in its rules, so that
+      # it never sets out to build WebKit for them here
+      - uses: actions/download-artifact@v4
+        with:
+          name: weft
+          path: weft
+      - name: Weft's programs
+        run: |
+          mkdir -p build/user64
+          tar -C build/user64 -xJf "weft/weft-x86_64-${{ needs.weft.outputs.key }}.tar.xz"
+          ls -l build/user64/weft.elf build/user64/wpewebproc.elf \
+            build/user64/wpenetproc.elf
+          echo "WEFT_OLD=-o build/user64/weft.elf -o build/user64/wpewebproc.elf -o build/user64/wpenetproc.elf" >> "$GITHUB_ENV"
+
       - name: Build 0.1.0-alpha.${{ env.CODE }}
         run: |
-          VERSION_LABEL="0.1.0-alpha.$CODE"
-          make -j$(nproc) VERSION=$CODE \
-            VERSION_LABEL="$VERSION_LABEL" \
+          make -j$(nproc) $WEFT_OLD VERSION=$CODE \
+            VERSION_LABEL="0.1.0-alpha.$CODE" \
             build/threados64.bin build/initrd64.img efi
-          make VERSION=$CODE \
-            VERSION_LABEL="$VERSION_LABEL" iso64 stick
+
+      # Before the disc and the stick, which carry it: signed, as
+      # 'tapp install' and Market take only a package the key signed
+      - name: Weft's package
+        env:
+          KEY: ${{ secrets.THREADOS_UPDATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::the THREADOS_UPDATE_KEY secret is not set - nothing is published"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
+          make $WEFT_OLD VERSION=$CODE TAPP_KEY="$RUNNER_TEMP/key.pem" \
+            build/weft.tapp
+          rm -f "$RUNNER_TEMP/key.pem"
+          python3 scripts/mktapp.py --info build/weft.tapp
+
+      - name: Disc and stick
+        run: |
+          make $WEFT_OLD VERSION=$CODE \
+            VERSION_LABEL="0.1.0-alpha.$CODE" iso64 stick
           xz -T0 -9 -k build/threados-stick.img
 
       # pkg's packages: what each is made of, as it lies on the disk -
@@ -103,7 +285,9 @@ jobs:
       # Nothing is published that the first x86-64 processor cannot run
       # (scripts/tests/t_isa.py says why)
       - name: Only the first x86-64's instructions
-        run: python3 scripts/checkisa.py build/threados64.bin build/initrd64.img
+        run: |
+          python3 scripts/checkisa.py build/threados64.bin build/initrd64.img \
+            build/weft.tapp
 
       - name: Sign
         env:
@@ -120,8 +304,10 @@ jobs:
             build/threados64.bin build/initrd64.img build/BOOTX64.EFI
           python3 scripts/mkpkg.py build/pkg "$RUNNER_TEMP/key.pem" \
             scripts/packages.json "$CODE"
+          python3 scripts/mkmarket.py build/market.txt "$RUNNER_TEMP/key.pem" \
+            scripts/market.json
           rm -f "$RUNNER_TEMP/key.pem"
-          cat build/update.txt build/pkg/packages.txt
+          cat build/update.txt build/pkg/packages.txt build/market.txt
 
       - name: Publish
         env:
@@ -129,8 +315,10 @@ jobs:
         run: |
           gh release create "v0.1.0-alpha.$CODE" \
             --title "ThreadOS 0.1.0-alpha.$CODE" \
-            --notes "Pre-1.0 alpha release built from ${{ github.sha }}. An installed system takes it with 'sudo run update'; a new machine starts from threados64.iso. LICENSES.txt lists the third-party components the images contain and their licences; the Source code archive below is the complete source they were built from, those components included." \
+            --notes "Pre-1.0 alpha release built from ${{ github.sha }}. An installed system takes it with 'sudo run update'; a new machine starts from threados64.iso. Weft, the web browser, is weft.tapp: the disc and the stick carry it and the installer puts it on the system; an installed system gets it from Market (or 'sudo tapp install weft.tapp'). weft-x86_64-*.tar.xz holds its programs alone, for the next release to reuse. LICENSES.txt lists the third-party components the images contain and their licences; the Source code archive below is the complete source they were built from, those components included." \
             --latest \
             build/update.txt build/threados64.bin build/initrd64.img \
             build/BOOTX64.EFI build/threados64.iso build/threados-stick.img.xz \
-            build/LICENSES.txt build/pkg/packages.txt build/pkg/*.tpkg
+            build/LICENSES.txt build/pkg/packages.txt build/pkg/*.tpkg \
+            build/weft.tapp build/market.txt \
+            "weft/weft-x86_64-${{ needs.weft.outputs.key }}.tar.xz"

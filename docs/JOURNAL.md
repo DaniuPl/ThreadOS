@@ -16353,3 +16353,48 @@ works and is checked by `make test`.
       the driver from before against the new model, 37 checks fail -
       the G chips send nothing, none of Linux's values written, and no
       report.
+- [x] **Weft in every release, WebKit built only when its sources change**
+      (.github/workflows/release.yml, scripts/weftkey.py,
+      scripts/market.json, scripts/mkmarket.py, scripts/tests/t_market.py)
+      alpha.96, installed on the laptop, had the old built-in browser
+      behind the Web tile: Weft is built only by `make webkit`, which
+      the release never ran, and without weft.tapp the desktop opens
+      `web`. WebKit and the libraries under it take hours on a runner's
+      four cores, so a new job, `weft`, builds them only when what they
+      are built from changed. scripts/weftkey.py says what that is, as
+      one key: the git blobs of apps/webkit/ and of every third_party
+      file that make's rules (`make -pq`, which builds and runs nothing,
+      with a temporary BUILD) lead to from the three programs - order-
+      only prerequisites included, as WebKit takes its libraries that
+      way - and the Makefile's WebKit section. Python, Java, Mesa, the
+      kernel, libc/ and user64/ are left out; rebuild_weft builds all
+      the same. With the key unchanged the job takes the programs from
+      GitHub's cache, else from the latest release, which publishes
+      them as weft-x86_64-KEY.tar.xz, and the release job only makes
+      and signs weft.tapp with the release's number - before the disc
+      and the stick, which carry it (the installer puts it on the
+      system), with make told the programs are old (-o) so that it
+      never sets out to build WebKit there. A build that is needed runs
+      its compilers through ccache, kept in GitHub's cache whatever its
+      end, and stops at 300 minutes: a job cut short goes on when it is
+      run again, and a changed patch recompiles what it touches. The
+      release also publishes market.txt, Market's signed catalogue,
+      from scripts/market.json, so an installed system gets Weft, and
+      its updates, from Market; mkmarket.py now takes an app's version
+      from its package when the description gives none, since the
+      package's version is the release's number. weft.tapp goes through
+      checkisa with the images.
+      Test: t_market makes a catalogue from an app with no version and
+      checks it names the package's (5), and one from
+      scripts/market.json around a package of version 97 - Weft at 97,
+      signed (OpenSSL), and every field within the size user/umarket.h
+      gives it, read from the header; the group passes, 45 checks.
+      Negative controls: with the old
+      mkmarket.py both checks fail; with a "works" line too long for
+      Market the second fails naming it. weftkey.py gives the same key
+      twice, and a changed blob of apps/webkit/weft.c, a patch, glib's
+      or WebKit's archive changes it, while one of Mesa's, the kernel's
+      or libc/cxx/compat.h's does not. make's -o on the grouped rule was
+      checked on a small Makefile (with it the package alone is made;
+      without, the programs' prerequisites first). The workflow itself
+      runs only when a release is asked for.
