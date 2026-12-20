@@ -2952,10 +2952,17 @@ $(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS) | $(FONTCONFIG_A) \
 # JDK's command takes from it only what the JDK calls. That link is
 # made each time: OpenJDK's make knows nothing of the C library or of
 # these, and java has to have the ones there are now.
+#
+# OpenJDK's make stops when it finds another make's jobserver in
+# MAKEFLAGS - it runs its own JOBS, which configure chose - so under
+# `make -jN` (the release's) it is not given MAKEFLAGS, nor with them
+# the variables of our command line (VERSION...), which it would take
+# as its own.
 $(JDK_SDK)/done.stamp: $(JDK_OUT)/spec.gmk $(LIBC64) $(BUILD)/libc64/cxxrt.o \
                        $(BUILD)/libc64/cxxrt-eh.o $(JDK_CXX_EH) $(LIBS64_FT_A) \
                        $(LIBPNG_A)
-	env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(MAKE) -C $(JDK_OUT) \
+	env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS -u MAKEFLAGS -u MFLAGS \
+	    $(MAKE) -C $(JDK_OUT) \
 	    static-jdk-image LOG=warn > $(JDK_DIR)/make.log 2>&1 || \
 	    { tail -60 $(JDK_DIR)/make.log; exit 1; }
 	{ sed -e 's| -o [^ ]*/launcher/java | -o $(abspath $(JDK_DIR))/java |' \
