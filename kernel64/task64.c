@@ -303,6 +303,8 @@ static void set_name(struct task64 *t, const char *name)
     t->name[i] = '\0';
 }
 
+static void apply_context(struct task64 *t, int nr);
+
 /* The first code of every new thread - context_switch64 "returns" here */
 static void trampoline(void)
 {
@@ -318,6 +320,18 @@ static void trampoline(void)
      * touches only things that survive two cores at once. */
     if (!current->nolock)
         biglock_enter();
+    /* The context loaded again, now that it is final. A task is ready
+     * to run from the moment task64_create links it in, and its creator
+     * goes on setting it up after that: a thread's address space
+     * (task64_create_thread) and thread pointer (task64_thread_setup),
+     * a forked child's thread pointer (task64_inherit_brk). It does
+     * that under the big lock, which is ours only now - but a core
+     * looking for work meanwhile (one yielding in a loop finds it at
+     * once) switched us in with what the task had then. The thread
+     * pointer was zero: the thread went to ring 3 without one and died
+     * at its first errno. */
+    write_fsbase(current->fsbase);
+    apply_context(current, smp_core());
     __asm__ volatile("sti");
     current->entry(current->arg);
     task64_exit();
@@ -997,9 +1011,12 @@ static void switch_to(int new_state)
     fpu64_save(prev->fpu);
     fpu64_load(next->fpu);
     /* And the FS base, which a C library points at its thread's own
-       block (errno and the rest live there). Only the program sets it,
-       through SYS64_SET_FS, so the kernel's copy is always the current
-       one and there is nothing to read back from the processor. */
+       block (errno and the rest live there). The program sets it
+       through SYS64_SET_FS, which writes both; the creator of a new
+       task sets the kernel's copy alone, and the task loads it itself
+       (trampoline) before interrupts can take it off the core. Either
+       way the processor holds the copy of the task leaving it, and
+       there is nothing to read back. */
     if (prev->fsbase != next->fsbase)
         write_fsbase(next->fsbase);
 

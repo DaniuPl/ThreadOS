@@ -16039,3 +16039,42 @@ works and is checked by `make test`.
           partway through filling the heap (exit code -1, 3 checks
           fail).
         - t_threadboot: the 6 GiB UEFI machine has 3,029,740 KiB.
+- [x] **A new thread or forked child gets its thread pointer, whichever
+      core takes it first** (`kernel64/task64.c`; `libc/tests/forkrace.c`,
+      `t_forkrace`)
+      t_portablemc's offline start once ended with a java thread killed:
+      "exception 14 (Page Fault) in a program: err=5, rip=4449fb44,
+      address=0", the rip at `mov %fs:0x0,%rax` in `__errno_location` -
+      a thread running without a thread pointer. A task is ready to run
+      from the moment task64_create links it into the list, and its
+      creator goes on setting it up after that, under the big lock: a
+      thread's address space and right to any core
+      (task64_create_thread), its thread pointer (task64_thread_setup,
+      after clone's start_thread), a forked child's (task64_inherit_brk).
+      A core looking for work in that window switched the task in with
+      what it had then - an FS base of zero, and on the boot core the
+      kernel's address space; the task waited in its trampoline for the
+      big lock and then went to ring 3 with them. switch_to writes the FS
+      base only when it changes, trusting the processor to hold the copy
+      of the task it takes off. Now the trampoline, once it has the big
+      lock (so the creator is done), loads the FS base and the address
+      space again.
+      Why it took java to show it: a core finds a new task at once only
+      when it is looking - a thread yielding in a loop, as HotSpot's
+      spinning threads do; an idle core looks once a tick. And the
+      threads had to be made by a thread free to run anywhere: a main
+      thread started from the shell may be kept on the boot core, and its
+      new threads with it until task64_thread_setup gives them both the
+      pointer and the other cores at once.
+      Test: t_forkrace's new mode tls: a thread (not the main one) makes
+      4000 threads eight at a time and forks 125 children, while a thread
+      on each of the other three cores calls sched_yield in a loop; each
+      new thread sets and reads errno and a __thread variable first
+      thing, each child the forking thread's. It passes against glibc on
+      the host first, then on 4 cores: 26/26.
+      Negative control, the same test on the kernel before the change:
+      the program is killed ("exception 14 ... rip=40001cc4, address=0",
+      again `mov %fs:0x0,%rax`; "task 960 (thread) killed"), 5 checks
+      fail - in both runs. The mode as first written, with the main
+      thread making the threads and the other cores idle, passed on that
+      kernel too: it never reached the window.

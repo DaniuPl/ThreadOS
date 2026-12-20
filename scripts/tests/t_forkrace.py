@@ -26,6 +26,14 @@ four faults found on the way there is one mode of libc/tests/forkrace.c:
          child hung on it, and the parent waiting for its exec with it
          (libc/overlay/src/threados/syscall.c). The program's own
          watchdog ends it after 30 s without progress and says where.
+  tls    a thread starts 4000 threads eight at a time, and forks
+         125 children, while a thread on each other core yields in a
+         loop, as a Java VM's spinning threads do; each new thread and
+         child uses errno and a __thread variable at once. A thread is
+         ready to run before its creator has given it its thread
+         pointer, and a yielding core that switched one in then loaded
+         none: it went to ring 3 without one and died at its first use
+         of it (kernel64/task64.c, trampoline).
 
 forkrace is plain portable C and runs on this machine against glibc
 first, where every mode has to pass: what it checks is the program's
@@ -59,7 +67,10 @@ from ptest import arm64_boot, ARM64_INITRD, ARM64_READY
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROMPT = "thread64>"
-MODES = ["touch", "count", "peek", "spawn"]
+MODES = ["touch", "count", "peek", "spawn", "tls"]
+# tls has not been run on the ARM64 kernel yet: its threads are made by
+# kernelarm64/proc.c, not by the code tls was written against
+ARM_MODES = ["touch", "count", "peek", "spawn"]
 
 
 def host_runs(work):
@@ -145,6 +156,23 @@ def four_cores(work):
         check(f"spawn: the threads ran on more than one core "
               f"({cores_of(out, 'spawn')})", len(cores_of(out, "spawn")) >= 2)
 
+        out, code = run(q, "tls", 300)
+        check(f"tls: 4000 threads, started eight at a time, each found its "
+              f"own thread block at its first instruction (exit {code})",
+              "tls: 4000 of 4000 threads found their own thread block, "
+              "0 wrong" in out and "forkrace: tls ok" in out and code == 0)
+        check("tls: and the 125 children forked meanwhile the forking "
+              "thread's", "tls: 125 of 125 children found theirs" in out)
+        check("tls: no thread was killed for a thread pointer it was "
+              "not given", "killed" not in out and "exception 14" not in out)
+        for line in out.splitlines():
+            if "exception" in line or "killed" in line:
+                print("      " + line.strip())
+        check(f"tls: the threads ran on more than one core "
+              f"({cores_of(out, 'tls')})", len(cores_of(out, "tls")) >= 2)
+        check("tls: a thread yielded on each of the 3 other cores",
+              "tls: 3 threads yielded on the other cores" in out)
+
         # The words come back at once in the echo of the keys typed:
         # twice, then - the shell's answer to the line has them too
         seen = len(q.serial())
@@ -205,7 +233,7 @@ def arm64():
         "spawn": "spawn: 200 of 200 children ended with 7 (100 spawned, "
                  "100 forked)",
     }
-    for mode in MODES:
+    for mode in ARM_MODES:
         out, code = arm_run(mode, 4)
         # Two threads writing to one page shared since a fork: the second,
         # finding it split, was taken for a fault and ended the program

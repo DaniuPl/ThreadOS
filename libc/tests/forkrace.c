@@ -24,6 +24,13 @@
  *          that one of them held at the moment of the fork stayed held
  *          in the child for good: the child hung on it, and the parent
  *          with it, waiting for the child's exec.
+ *   tls    a thread starts threads eight at a time, and forks now
+ *          and then, while a thread on every other core gives its
+ *          turn up in a loop (sched_yield, as a Java VM's spinning
+ *          threads do); each new thread and child uses its thread block
+ *          (errno, a __thread variable) at once. One that such a core
+ *          switched in before its creator had given it its thread
+ *          pointer started without one, and died at its first errno.
  *
  * Plain portable C: the test builds it on the host against glibc too,
  * where every mode has to pass - the checks are the program's, not the
@@ -32,6 +39,7 @@
  */
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -495,6 +503,116 @@ static int mode_spawn(const char *self, int forks)
     return !atomic_load(&wrong) && good == forks ? 0 : 1;
 }
 
+/* --- tls: a thread block from the first instruction --------------- */
+
+#define TLS_BATCH 8
+
+static __thread int tls_mine;
+
+/* A core switches a thread in only when it looks for one, and an idle
+   core looks once a tick: a thread made and given its pointer in less
+   than a microsecond was never seen half made. A core yielding in a
+   loop looks all the time - and takes whatever turns ready first. */
+static void *yielder(void *arg)
+{
+    (void)arg;
+    while (!atomic_load(&stop))
+        sched_yield();
+    return 0;
+}
+
+static void *newborn(void *arg)
+{
+    int me = (int)(long)arg;
+    /* errno and tls_mine are in the thread's own block, found through
+       its thread pointer: a thread started without one dies right
+       here, and one started with another thread's sees that one's */
+    errno = me;
+    tls_mine = me;
+    note_core();
+    if (errno != me || tls_mine != me)
+        atomic_fetch_add(&wrong, 1);
+    return (void *)(long)me;
+}
+
+struct tls_run {
+    int rounds;
+    int made, own, forks, good, mine;
+};
+
+/* The threads are made by a thread, not by the main one. A thread is
+   free to run on any core from the moment it exists, a main thread
+   started from the shell may be kept on the boot core - and its
+   threads with it, until they are complete: the race below needs a
+   creator whose new threads other cores may take at once, as a Java
+   VM's threads make threads. */
+static void *maker(void *arg)
+{
+    struct tls_run *run = arg;
+    errno = 0;
+    tls_mine = -1;
+    for (int r = 0; r < run->rounds; r++) {
+        pthread_t t[TLS_BATCH];
+        int ids[TLS_BATCH], n = 0;
+        /* Eight at once, so that the other cores take them while this
+           thread is still starting the next */
+        for (int i = 0; i < TLS_BATCH; i++) {
+            ids[n] = r * TLS_BATCH + i + 1;
+            if (pthread_create(&t[n], 0, newborn, (void *)(long)ids[n]) == 0)
+                n++;
+        }
+        run->made += n;
+        for (int i = 0; i < n; i++) {
+            void *ret = 0;
+            if (pthread_join(t[i], &ret) == 0 && (long)ret == ids[i])
+                run->own++;
+        }
+        if (r % 4 == 0) {
+            run->forks++;
+            pid_t pid = fork();
+            if (pid == 0) {
+                /* the child is a copy of the forking thread, block and all */
+                int had = tls_mine;
+                errno = 7;
+                tls_mine = 7;
+                _exit(had == -1 && errno == 7 && tls_mine == 7 ? 7 : 8);
+            }
+            int st = 0;
+            if (pid > 0 && waitpid(pid, &st, 0) == pid)
+                run->good += WIFEXITED(st) && WEXITSTATUS(st) == 7;
+        }
+    }
+    run->mine = tls_mine;
+    return 0;
+}
+
+static int mode_tls(int rounds)
+{
+    struct tls_run run = { .rounds = rounds };
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    int nyield = cores > 8 ? 7 : cores > 1 ? (int)cores - 1 : 1;
+    pthread_t y[7], m;
+    int ny = 0;
+    for (int i = 0; i < nyield; i++)
+        if (pthread_create(&y[ny], 0, yielder, 0) == 0)
+            ny++;
+    int started = pthread_create(&m, 0, maker, &run) == 0;
+    if (started)
+        pthread_join(m, 0);
+    atomic_store(&stop, 1);
+    for (int i = 0; i < ny; i++)
+        pthread_join(y[i], 0);
+    print_cores("tls");
+    printf("tls: %d threads yielded on the other cores\n", ny);
+    printf("tls: %d of %d threads found their own thread block, %ld wrong\n",
+           run.own, rounds * TLS_BATCH, (long)atomic_load(&wrong));
+    printf("tls: %d of %d children found theirs, the forking thread's\n",
+           run.good, run.forks);
+    return started && run.made == rounds * TLS_BATCH && run.own == run.made &&
+           run.good == run.forks && !atomic_load(&wrong) && run.mine == -1 &&
+           ny == nyield ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "";
@@ -511,8 +629,10 @@ int main(int argc, char **argv)
         rc = mode_peek(n > 0 ? n : 400);
     else if (!strcmp(mode, "spawn"))
         rc = mode_spawn(argv[0], n > 0 ? n : 200);
+    else if (!strcmp(mode, "tls"))
+        rc = mode_tls(n > 0 ? n : 500);
     else {
-        printf("usage: forkrace touch|count|peek|spawn [rounds]\n");
+        printf("usage: forkrace touch|count|peek|spawn|tls [rounds]\n");
         return 2;
     }
     printf("forkrace: %s %s\n", mode, rc ? "FAILED" : "ok");
