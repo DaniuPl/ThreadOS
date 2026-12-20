@@ -262,10 +262,30 @@ static int running;
 
 #define TICKS_S 100                  /* pit_ticks() a second */
 
+/* And what those were: an answer that came and was not taken shows up
+   as IPv4 for another address, with the last one's addresses and ports
+   - from a laptop's screen, the one thing that tells it from an answer
+   that never came */
 static void say_counts(void)
 {
-    printk(" (the card has sent %u frames and received %u)",
-           netdev_tx_packets(), netdev_rx_packets());
+    struct net_rx_kinds k;
+    net_rx_kinds(&k);
+    printk(" (the card has sent %u frames and received %u: %u ARP, "
+           "%u IPv4, %u of other kinds",
+           netdev_tx_packets(), netdev_rx_packets(), k.arp, k.ip, k.other);
+    if (k.ip_others) {
+        printk("; %u IPv4 for other addresses, the last from ",
+               k.ip_others);
+        net_print_ip(k.last_src);
+        printk(" to ");
+        net_print_ip(k.last_dst);
+        if (k.last_proto == 17 || k.last_proto == 6)
+            printk(", %s %u to %u", k.last_proto == 17 ? "UDP" : "TCP",
+                   k.last_sport, k.last_dport);
+        else
+            printk(", protocol %u", k.last_proto);
+    }
+    printk(")");
 }
 
 static void dhcp_thread(void *arg)

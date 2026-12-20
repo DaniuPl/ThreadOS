@@ -16229,3 +16229,46 @@ works and is checked by `make test`.
       bigheap pass, 147/147.
       Not brought: jtracy (loaded only when the game is profiled) and
       netty's epoll transport (Netty falls back to NIO).
+- [x] **A cable network whose router answers DHCP to the address it
+      offers; a Wi-Fi network listed once** (kernel/net.c, dhcp.c,
+      iwlwifi.c; t_dhcpunicast, t_wifiui, t_welcome)
+      The laptop (RTL8168, chip 509, link at 1000 Mb/s) asked for an
+      address every few seconds and stayed on the fallback 10.0.2.15,
+      having sent 13 frames and received 16 - about one for each
+      request. The requests ask for a broadcast answer, but RFC 2131
+      lets a server send its OFFER and ACK to the client's MAC and the
+      address it is offering, and routers do that whatever the client
+      asks. The stack took IPv4 only for its own address or everyone's,
+      and an address not yet had was neither: each OFFER was thrown
+      away, and no REQUEST ever followed. QEMU's network answers by
+      broadcast, so no test had seen it. UDP to the DHCP client's port
+      is now taken for any address (the frame came to the card's own
+      MAC, and the client takes only its exchange's number). When
+      nobody answers, the log now says what did come in: ARP, IPv4,
+      other kinds, and IPv4 for other addresses with the last one's
+      addresses and ports - from a photo of a screen, what tells an
+      answer not taken from one that never came.
+      The same laptop listed its router's network twice: the scan
+      keeps one entry a BSSID, and a router heard on 2.4 and 5 GHz is
+      two. The list (Settings, the first start) is now one row a name,
+      the loudest, which is the one a join by name takes anyway; a
+      hidden network stays a row of its own.
+      Test: t_dhcpunicast (new). The card's only cable leads to the
+      test, which plays a router over a socket (192.168.77.1 handing
+      out .50): first it answers no DHCP but sends, for each request,
+      an ARP question and a datagram to the card's MAC for .99 - the
+      fallback is taken and the log names the ARP and "the last from
+      192.168.77.1 to 192.168.77.99, UDP 5353 to 9999"; then it
+      answers to the card's MAC and .50, the request's broadcast flag
+      set and ignored - the lease, ifconfig, a ping answered (3/3).
+      'wifi test' records the first network again from a second
+      access point (5 GHz, louder than Guest): t_wifiui and t_welcome
+      find it once, and "networks read: 3 (4 access points)".
+      Negative controls: the kernel from before, 5 of t_dhcpunicast's
+      7 checks fail - the router sent 12 offers, none was taken, no
+      ACK was ever asked for, the fallback address stayed; a kernel
+      with the new recorded frame and the old list, 15 checks of
+      t_wifiui and t_welcome fail (ThreadOS-Test in the second row
+      too). Groups on the new kernel: dhcpunicast, dhcplink, netcheck,
+      net64, netswitch, e1000, gterm64, wifiui, welcome, wifisaved,
+      203/203. net.c and dhcp.c build for ARM64.

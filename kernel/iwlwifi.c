@@ -3337,22 +3337,40 @@ void iwlwifi_info_fill(struct wifi_info *o)
     copy_text(o->error, sizeof(o->error), st.last_error);
     copy_text(o->crash, sizeof(o->crash), st.last_crash);
     link_info(o);
-    /* The loudest first: that is the order a person picks from */
+    /* The loudest first: that is the order a person picks from. And a
+       name once: a router heard on 2.4 and on 5 GHz, or through an
+       access point of its own beside it, is one network under two
+       BSSIDs - listed by BSSID, a laptop's list had the same name in it
+       twice, with two signals. The join takes the loudest of them
+       anyway (join_by_name), and that is the one listed. A hidden
+       network has no name to be one by, and each stays a row. */
     int used[IWLWIFI_MAX_BSS] = { 0 };
-    for (int k = 0; k < WIFI_INFO_NETS && k < n_bss; k++) {
+    int k = 0;
+    for (;;) {
         int best = -1;
         for (int i = 0; i < n_bss; i++)
             if (!used[i] && (best < 0 || bss[i].rssi > bss[best].rssi))
                 best = i;
+        if (best < 0)
+            break;
         used[best] = 1;
-        struct wifi_net *w = &o->net[k];
-        copy_text(w->ssid, sizeof(w->ssid), bss[best].ssid);
-        hex_addr(w->bssid, bss[best].bssid);
-        w->rssi = bss[best].rssi;
-        w->channel = bss[best].channel;
-        w->security = bss[best].security;
-        w->saved = wifinet_key(bss[best].ssid, 0) >= 0;
+        for (int i = 0; i < n_bss; i++)
+            if (!used[i] && bss[best].ssid_len && bss[i].ssid_len &&
+                !strcmp(bss[i].ssid, bss[best].ssid))
+                used[i] = 1;           /* the same network, quieter */
+        if (k < WIFI_INFO_NETS) {
+            struct wifi_net *w = &o->net[k];
+            copy_text(w->ssid, sizeof(w->ssid), bss[best].ssid);
+            hex_addr(w->bssid, bss[best].bssid);
+            w->rssi = bss[best].rssi;
+            w->channel = bss[best].channel;
+            w->security = bss[best].security;
+            w->saved = wifinet_key(bss[best].ssid, 0) >= 0;
+        }
+        k++;
     }
+    if (bss_found >= 0)
+        o->found = k;                  /* networks, not access points */
 }
 
 /* --- what can be checked without a card ------------------------------
@@ -3407,12 +3425,16 @@ void iwlwifi_selftest(void)
     static const uint8_t b[6] = { 0x02, 0x7A, 0x00, 0x00, 0x10, 0x02 };
     static const uint8_t c[6] = { 0x02, 0x7A, 0x00, 0x00, 0x10, 0x03 };
     static const uint8_t d[6] = { 0x02, 0x7A, 0x00, 0x00, 0x10, 0x04 };
+    static const uint8_t e[6] = { 0x02, 0x7A, 0x00, 0x00, 0x10, 0x05 };
     n_bss = 0;
     rx_signal = -128;
     test_frame(a, "ThreadOS-Test", 6, -52, IWLWIFI_SEC_WPA2, 8, 3);
     test_frame(b, "Guest", 11, -74, IWLWIFI_SEC_OPEN, 5, 3);
     test_frame(c, "", 1, -81, IWLWIFI_SEC_WPA2, 8, 3);
     test_frame(d, "Broken", 6, -40, IWLWIFI_SEC_OPEN, 8, 1);  /* bad CRC */
+    /* The first network again, from its other radio (5 GHz), quieter
+       than Guest: one name, two BSSIDs, and one row in a list */
+    test_frame(e, "ThreadOS-Test", 36, -67, IWLWIFI_SEC_WPA2, 8, 3);
     bss_found = n_bss;
     bss_recorded = 1;
     printk("wifi: reading frames, with no card - of the shape 802.11 "
@@ -3425,7 +3447,10 @@ void iwlwifi_selftest(void)
                bss[i].security == IWLWIFI_SEC_WPA2 ? "WPA2" : "open",
                bss[i].ssid_len ? bss[i].ssid : "(hidden)");
     }
-    printk("wifi: networks read: %d\n", n_bss);
+    static struct wifi_info listed;    /* (not on a thread's stack) */
+    iwlwifi_info_fill(&listed);
+    printk("wifi: networks read: %d (%d access points)\n", listed.found,
+           n_bss);
 }
 
 int iwlwifi_scan(void)

@@ -15,6 +15,9 @@ shows is read off the screen:
   Guest, open, -74 dBm (a probe response): two bars
   a hidden WPA2 network, -81 dBm: one bar
   and no "Broken": its checksum was wrong
+  and ThreadOS-Test once: heard again from a second access point (its
+  5 GHz radio, -67 dBm, louder than Guest), it is one network, not a
+  second row with the same name
 
 Joining: a click on a network brings up a sheet in the middle of the
 window - "Join a network", its name, its protection - with the password
@@ -196,8 +199,9 @@ def open_classic(q):
 def wifi_test(q):
     q.click_desktop()
     out = q.command("wifi test", "networks read", timeout=20, line=True)
-    check("'wifi test' reads three networks out of four frames",
-          "networks read: 3" in out)
+    check("'wifi test' reads three networks out of five frames, one of "
+          "them heard from two access points",
+          "networks read: 3 (4 access points)" in out)
 
 
 def the_list(q, o, p, what):

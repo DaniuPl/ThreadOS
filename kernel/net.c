@@ -104,6 +104,11 @@ static volatile uint32_t ping_reply_tick;
 static volatile uint8_t ping_ttl;
 
 static uint32_t rx_dropped;
+/* What came in, by kind: the DHCP client says it when nobody answers -
+   frames coming in and none of them for us is one broken thing, none
+   coming in at all another */
+static struct net_rx_kinds seen;
+#define DHCP_CLIENT_PORT 68
 /* Bytes of the frames that came in and went out: the machine's
    traffic, which Monitor draws a line of */
 static uint64_t rx_bytes, tx_bytes;
@@ -754,8 +759,27 @@ static void handle_ip(const uint8_t *ip, uint16_t len, const uint8_t *src_mac)
     }
 
     uint32_t dst_ip = get32(ip + 16);
-    if (dst_ip != my_ip && dst_ip != 0xFFFFFFFFu)
-        return;                      /* not for us */
+    /* A DHCP server may answer to the address it is offering, which is
+       not ours yet: RFC 2131 has it do so for a client that does not
+       ask for a broadcast, and routers do it whatever the client asks
+       - one on a laptop's cable did, and ThreadOS took the fallback
+       address forever. The frame came to this card's own MAC (or to
+       everybody), and the client takes only an answer with its own
+       exchange's number (kernel/dhcp.c), so its port is open to any
+       address. */
+    int to_dhcp_client = ip[9] == IP_PROTO_UDP && total - ihl >= 8 &&
+                         get16(ip + ihl + 2) == DHCP_CLIENT_PORT;
+    if (dst_ip != my_ip && dst_ip != 0xFFFFFFFFu && !to_dhcp_client) {
+        seen.ip_others++;            /* not for us */
+        seen.last_src = get32(ip + 12);
+        seen.last_dst = dst_ip;
+        seen.last_proto = ip[9];
+        int ports = (ip[9] == IP_PROTO_UDP || ip[9] == IP_PROTO_TCP) &&
+                    total - ihl >= 4;
+        seen.last_sport = ports ? get16(ip + ihl) : 0;
+        seen.last_dport = ports ? get16(ip + ihl + 2) : 0;
+        return;
+    }
 
     /* An echo request to everybody is answered by nobody: answering it
        is how one forged ping becomes a reply from every machine on the
@@ -788,12 +812,21 @@ void net_rx(const uint8_t *frame, uint16_t len)
     const uint8_t *payload = frame + ETH_HDR_LEN;
     uint16_t payload_len = (uint16_t)(len - ETH_HDR_LEN);
 
-    if (type == ETH_P_ARP)
+    if (type == ETH_P_ARP) {
+        seen.arp++;
         handle_arp(payload, payload_len);
-    else if (type == ETH_P_IP)
+    } else if (type == ETH_P_IP) {
+        seen.ip++;
         handle_ip(payload, payload_len, frame + 6);
-    else
+    } else {
+        seen.other++;
         rx_dropped++;
+    }
+}
+
+void net_rx_kinds(struct net_rx_kinds *k)
+{
+    *k = seen;
 }
 
 /* --- ping --------------------------------------------------------------- */
