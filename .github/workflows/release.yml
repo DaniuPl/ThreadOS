@@ -60,8 +60,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential grub-pc-bin grub-efi-amd64-bin xorriso mtools \
             clang lld python3 openssl xz-utils cmake ninja-build ruby \
-            pkg-config gperf libglib2.0-dev-bin bison \
-            openjdk-25-jdk-headless autoconf zip unzip file
+            pkg-config gperf libglib2.0-dev-bin bison flex \
+            openjdk-25-jdk-headless autoconf zip unzip file \
+            python3-mako python3-yaml python3-packaging
+          # (flex and Python's mako, yaml and packaging are what Mesa's
+          # build asks of the host: the java package carries Mesa, for
+          # LWJGL's OpenGL - the Makefile's mesa)
           python3 -m pip install --user meson
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 

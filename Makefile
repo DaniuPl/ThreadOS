@@ -2562,8 +2562,9 @@ portablemc: $(PM_SDK)/done.stamp
 # for the machine it runs on, so Mesa is given it as the meson
 # subproject its own build falls back to: one file, written here, that
 # names LLVM's headers and says LLVM is built without RTTI (Mesa's C++
-# must then be too). Mesa's build runs Python with Mako to generate
-# code; the host needs python3-mako. Hours with LLVM, so not in the
+# must then be too). Mesa's build runs Python with Mako and PyYAML to
+# generate code, and flex: the host needs python3-mako, python3-yaml,
+# python3-packaging and flex. Hours with LLVM, so not in the
 # default build: `make mesa`.
 MESA_VER     := 26.3.2
 MESA_SHA256  := a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d
