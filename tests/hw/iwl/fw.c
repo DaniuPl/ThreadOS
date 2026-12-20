@@ -74,7 +74,7 @@ struct image {
 static struct image img[2] = { { .name = "runtime" }, { .name = "INIT" } };
 static uint32_t def_calib[4][2];
 static int def_calib_seen[4];
-static uint32_t phy_sku, api0, capa0, n_cpu, n_scan_ch;
+static uint32_t phy_sku, api0, capa0, capa2, capa2_seen, n_cpu, n_scan_ch;
 
 static void bad_file(const char *why)
 {
@@ -110,6 +110,9 @@ void fw_parse(const uint8_t *f, size_t len)
             api0 = rd32(d + 4);
         } else if (t == 30 && l == 8 && rd32(d) == 0) {
             capa0 = rd32(d + 4);
+        } else if (t == 30 && l == 8 && rd32(d) == 2) {
+            capa2 = rd32(d + 4);
+            capa2_seen = 1;
         } else if (t == 27 && l == 4) {
             n_cpu = rd32(d);
         } else if (t == 31 && l == 4) {
@@ -130,6 +133,9 @@ void fw_parse(const uint8_t *f, size_t len)
     }
     if (!def_calib_seen[0] || !def_calib_seen[1] || !phy_sku)
         bad_file("no DEF_CALIB or PHY_SKU");
+    if (!capa2_seen)
+        bad_file("no capability word 2 (TLV 30, index 2): whether the "
+                 "firmware has BT coexistence's MPLUT is not known");
     if (n_cpu != 1)
         bad_file("not a single-CPU firmware");
     /* Where the specifications disagree, or a value is the model's
@@ -668,9 +674,17 @@ static void bt_config(const struct cmd *c)
                   "off (SPEC_I 7.5)", mode);
     if (mode == 0)
         note("BT_CONFIG with coexistence disabled (mode 0)");
-    if (mods != 0x17)
-        violation("BT_CONFIG enabled_modules 0x%x, not 0x17 (SPEC_I 7.5)",
-                  mods);
+    /* The modules are the firmware's to have: SYNC2SCO (bit 2) and the
+       high band (bit 4) always, MPLUT (bit 0) only when the file lists
+       capability 67 (IWL_UCODE_TLV_CAPA_BT_MPLUT_SUPPORT), and never
+       the MPLUT boost (bit 1), which iwlmvm (iwl_mvm_send_bt_init_conf)
+       has not sent since firmware began to list MPLUT. SPEC_I 7.5's
+       0x17 is the older driver's, from before that capability. */
+    uint32_t want = 0x04 | 0x10 | ((capa2 & (1u << (67 - 64))) ? 0x01 : 0);
+    if (mods != want)
+        violation("BT_CONFIG enabled_modules 0x%x, not 0x%x: modules the "
+                  "firmware does not list (MPLUT without capability 67, "
+                  "or the MPLUT boost)", mods, want);
     answer_status(c, 0);
     /* A BT profile notification beside the answer, in the same buffer */
     uint8_t prof[40];

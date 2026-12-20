@@ -58,10 +58,10 @@ SCENARIOS = (
     ("rfkill", "the radio switch off", 10),
     ("scan", "a scan of the networks around", 8),
     ("nofile", "no firmware file on the system", 4),
-    ("join", "joining a WPA2 network and passing data", 19),
+    ("join", "joining a WPA2 network and passing data", 20),
     ("join-badpass", "joining with a wrong password", 6),
     ("join-5ghz", "joining a WPA2 network on 5 GHz, as hostapd beacons "
-     "there", 19),
+     "there", 20),
     ("join-crash", "the firmware crashing while joining: told at its step, "
      "the card restarted, three times at most", 11),
     ("rejoin", "a network joined before, joined again by itself", 11),

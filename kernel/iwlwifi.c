@@ -371,7 +371,7 @@ static struct {
     const uint8_t *file;
     uint32_t size;
     struct fw_image init, rt;
-    uint32_t flags, api0, capa0, phy_sku, n_cpu;
+    uint32_t flags, api0, capa0, capa2, phy_sku, n_cpu;
     uint32_t n_scan_channels;   /* room for channels in a scan command */
     uint32_t calib_flow[4], calib_event[4];
     uint32_t major, minor, local;
@@ -2050,6 +2050,8 @@ static int parse_firmware(void)
             bad = len < 8;
             if (!bad && get32(v) == 0)
                 fw.capa0 = get32(v + 4);
+            if (!bad && get32(v) == 2)
+                fw.capa2 = get32(v + 4);
             break;
         case TLV_PHY_SKU:
             bad = len < 4;
@@ -2589,11 +2591,29 @@ static int send_u32(uint32_t id, uint32_t v)
     return iwl_send_cmd_pdu(id, b, 4, 0);
 }
 
+/* Bluetooth coexistence: the card's Bluetooth half shares the 2.4 GHz
+   antenna, and the firmware arbitrates (BT_COEX_NW). Of the modules,
+   only those this firmware has: the multi-priority table (MPLUT) when
+   the file lists it (capability 67), and never its "boost" - iwlmvm
+   gives this firmware SYNC2SCO and the high-band one alone. The 3160's
+   firmware does not list MPLUT. Sent both, the laptop's firmware hit its
+   watchdog (0x34) as a join went to the network's channel to stay -
+   the moment the boost is for: the association's priority over
+   Bluetooth. */
+#define BT_COEX_NW             1
+#define BT_COEX_MPLUT          0x01
+#define BT_COEX_SYNC2SCO       0x04
+#define BT_COEX_HIGH_BAND_RET  0x10
+#define CAPA2_BT_MPLUT         (1u << (67 - 64))
+
 static int send_bt_config(void)
 {
     uint8_t b[8];
-    put32(b, 1);                /* BT_COEX_NW: the antenna is shared */
-    put32(b + 4, 0x17);         /* MPLUT, MPLUT boost, SYNC2SCO, high band */
+    uint32_t modules = BT_COEX_SYNC2SCO | BT_COEX_HIGH_BAND_RET;
+    if (fw.capa2 & CAPA2_BT_MPLUT)
+        modules |= BT_COEX_MPLUT;
+    put32(b, BT_COEX_NW);
+    put32(b + 4, modules);
     return iwl_send_cmd_pdu(BT_CONFIG, b, sizeof(b), 0);
 }
 
@@ -4319,9 +4339,14 @@ static int join_bssid(const uint8_t bssid[6], const char *password,
     link.idx = k;
     link.info = bss_info[k];
     link.info_ts = bss_seen_ts[k];
-    char name[40];
+    char name[40], where[80];
     fmt(name, sizeof(name), "%s", bss[k].ssid);
-    link_say("joining ", name);
+    /* The channel and band beside the name: a crash on one band and not
+       the other says Bluetooth coexistence (2.4 GHz only) */
+    fmt(where, sizeof(where), "%s (channel %u, %s GHz, %d dBm)", name,
+        (uint32_t)link.info.channel, on_5ghz() ? "5" : "2.4",
+        (int)bss[k].rssi);
+    link_say("joining ", where);
     uint8_t pmk[WPA_PMK_LEN];
     if (kept)
         memcpy(pmk, kept, sizeof(pmk));

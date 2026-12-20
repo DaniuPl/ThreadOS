@@ -16272,3 +16272,33 @@ works and is checked by `make test`.
       too). Groups on the new kernel: dhcpunicast, dhcplink, netcheck,
       net64, netswitch, e1000, gterm64, wifiui, welcome, wifisaved,
       203/203. net.c and dhcp.c build for ARM64.
+- [x] **Wi-Fi: Bluetooth coexistence as the firmware has it**
+      (kernel/iwlwifi.c, tests/hw/iwl/fw.c, tests/hw/iwl_model.c,
+      scripts/tests/t_iwlwifi.py)
+      On the laptop joining a WPA2 network failed with "TIME_EVENT_CMD
+      (staying on the channel): the firmware crashed (0x34
+      NMI_INTERRUPT_WDG, last command 0x09280028)" - the firmware's
+      watchdog as it went to the network's channel to stay, the card
+      restarted after it. The join's commands are those of iwlmvm and
+      OpenBSD's iwm, field for field (the MAC and PHY contexts, the
+      binding, the station, the time event v2 with iwlmvm's 600/500 TU).
+      What differed is the Bluetooth coexistence the driver asked for
+      at bring-up: BT_CONFIG with modules 0x17 - the multi-priority
+      table (MPLUT) and its "boost", the older iwlmvm's value. This
+      firmware file does not list MPLUT (capability 67), and for such a
+      firmware iwlmvm sends SYNC2SCO and the high band alone, 0x14,
+      and neither it nor OpenBSD's iwm sends the boost; the boost is for the
+      association's priority over the card's Bluetooth half, which
+      ThreadOS runs - the moment the firmware fell over. The driver now
+      reads capability word 2 and sends MPLUT only to a firmware that
+      lists it. That this was the crash is the likeliest reading, not
+      yet a fact: the "joining" line in the log now names the
+      network's channel, band and signal, so the next report says
+      whether a crash keeps to 2.4 GHz, where coexistence matters.
+      Test: the card model now takes BT_CONFIG's modules from the
+      firmware file's capabilities, as iwlmvm does, and the join and
+      join-5ghz scenarios check the channel and band in the joining
+      line (t_iwlwifi, 180 checks, and t_wifisaved, pass). Negative
+      control: the driver from before against the new model, 35
+      checks fail - BT_CONFIG 0x17 in every scenario, and no channel
+      in the joining line.

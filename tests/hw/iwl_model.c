@@ -785,6 +785,15 @@ static void scenario_join(int rc)
           "index", fj.gtk_set && !memcmp(fj.gtk, aps.gtk, 16) &&
           fj.gtk_idx == aps.gtk_idx);
     check("join: DHCP asked for once joined", dhcp_asked == 1);
+    /* A crash on one band and not the other points at Bluetooth
+       coexistence, which is 2.4 GHz only: the log must say which */
+    char joining[128];
+    snprintf(joining, sizeof(joining),
+             "^\\[wifi\\] joining ThreadOS-Home \\(channel %d, %s GHz, "
+             "-[0-9]+ dBm\\)$", home_channel,
+             home_channel > 14 ? "5" : "2\\.4");
+    check("join: the log names the network's channel, band and signal "
+          "as the join begins", log_find(joining) >= 0);
     uint8_t pmk[32];
     openssl_pmk(ap_password, ap_ssid, pmk);
     const uint8_t *kept = disk_place(ap_ssid);
