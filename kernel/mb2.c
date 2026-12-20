@@ -65,7 +65,9 @@ struct tag_module {
     char string[1];
 } __attribute__((packed));
 
-#define MMAP_MAX 32
+/* Entries the firmware's map lists one after another with the same
+   type are made one (below); what is left on a PC is a few dozen */
+#define MMAP_MAX 128
 /* The initrd, the kernel's own file and the loader's, and the
    application packages (kernel/include/initrd.h PKG_MAX) */
 #define MODS_MAX 20
@@ -216,10 +218,20 @@ const struct multiboot_info *mb2_info(uint32_t magic, uint32_t addr)
             if (esz < sizeof(struct mmap_entry2))
                 break;
             for (uint32_t o = sizeof(*mm); o + esz <= t->size; o += esz) {
-                if (nmmap >= MMAP_MAX)
-                    break;
                 const struct mmap_entry2 *e =
                     (const struct mmap_entry2 *)(uintptr_t)(pos + o);
+                /* threadboot passes UEFI's map as the firmware keeps it:
+                   a hundred and more pieces on a PC, most of them free
+                   memory next to free memory, in order of address. Cut
+                   off after the first ones, the map lost the RAM above
+                   4 GiB, which comes last. */
+                if (nmmap && mmap[nmmap - 1].type == e->type &&
+                    mmap[nmmap - 1].addr + mmap[nmmap - 1].len == e->addr) {
+                    mmap[nmmap - 1].len += e->len;
+                    continue;
+                }
+                if (nmmap >= MMAP_MAX)
+                    break;
                 /* The older form counts an entry's size FROM THE FIELD after
                    it, so the next one lies at +size+4 */
                 mmap[nmmap].size = sizeof(struct multiboot_mmap_entry) - 4;

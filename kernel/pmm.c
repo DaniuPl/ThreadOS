@@ -15,10 +15,15 @@
  * the direct map of all memory (phys_ptr, kernel64/paging64.h). That is
  * where a web engine's hundreds of megabytes go.
  *
- * Frames are 32-bit addresses, so MANAGED_LIMIT is 4 GiB; memory above
- * it is counted but not used. The bitmap is static for that bound; how
- * many frames really exist is stated only by the memory map from the
- * bootloader, and the owner counts are made for those (pmm_init).
+ * A program's frame can lie above 4 GiB - on a PC with more than three
+ * or four gigabytes most of its memory does, past the hole the PCI
+ * devices take below 4 GiB - so the calls that deal in programs' frames
+ * speak 64-bit addresses; the kernel's own frames, low, keep 32. Frame
+ * numbers stay 32 bits (16 TiB of them). MANAGED_LIMIT is 64 GiB:
+ * memory above it is counted but not used. The bitmap below 4 GiB is
+ * static, as it always was; the rest of it, and the owner counts, are
+ * made at boot for the frames the memory map from the bootloader gives
+ * (pmm_init), so a machine pays for the memory it has.
  */
 
 #include "include/pmm.h"
@@ -27,15 +32,22 @@
 #include "include/io.h"
 #include "include/spinlock.h"
 
-#define MANAGED_LIMIT (4ULL << 30)
+#define MANAGED_LIMIT (64ULL << 30)
 #define MAX_FRAMES    ((uint32_t)(MANAGED_LIMIT / PAGE_SIZE))
 #define LOW_LIMIT     (1u << 30)          /* the identity-mapped part */
 #define LOW_FRAMES    (LOW_LIMIT / PAGE_SIZE)
+#define FOUR_GIB      (4ULL << 30)
+#define LOW4_FRAMES   ((uint32_t)(FOUR_GIB / PAGE_SIZE))
 
 /* Symbols from kernel64/linker64.ld marking out the kernel image in memory */
 extern char _kernel_start[], _kernel_end[];
 
-static uint32_t bitmap[MAX_FRAMES / 32];
+/* The frames below 4 GiB, and those from 4 GiB (made in make_counts:
+   until then every frame there counts as taken). LOW4_FRAMES is a
+   whole number of words, so a word of either is one word of frames. */
+static uint32_t bitmap[LOW4_FRAMES / 32];
+static uint32_t *bitmap_high;
+static uint32_t high_end;       /* frames from 4 GiB that bitmap_high has */
 /* A frame's owner count. An ordinary frame has 1; with copy-on-write
    (fork) the same physical frame ends up in several address spaces at
    once and is freed only when the last one gives it back.
@@ -60,6 +72,7 @@ static uint32_t used_frames;
 static uint32_t low_total, low_used;   /* the same, of the low gigabyte */
 static uint32_t ram_kib;        /* all detected memory */
 static uint64_t managed_top;    /* the address just past the last managed frame */
+static uint64_t top4;           /* the same, of the frames below 4 GiB */
 
 /* Which taken frames of the low gigabyte hold a program's page
    (pmm_alloc_user_frame) - the only taken frames the swapper can
@@ -68,9 +81,21 @@ static uint64_t managed_top;    /* the address just past the last managed frame 
    gigabyte no run is ever made, so nothing there is noted. */
 static uint32_t user_low[LOW_FRAMES / 32];
 
-static void frame_set(uint32_t frame)   { bitmap[frame / 32] |=  (1u << (frame % 32)); }
-static void frame_clear(uint32_t frame) { bitmap[frame / 32] &= ~(1u << (frame % 32)); }
-static int  frame_test(uint32_t frame)  { return bitmap[frame / 32] & (1u << (frame % 32)); }
+static uint32_t taken_all = 0xFFFFFFFFu;    /* the word of no frame */
+
+static uint32_t *word_of(uint32_t frame)
+{
+    if (frame < LOW4_FRAMES)
+        return &bitmap[frame / 32];
+    if (frame - LOW4_FRAMES < high_end)
+        return &bitmap_high[(frame - LOW4_FRAMES) / 32];
+    taken_all = 0xFFFFFFFFu;
+    return &taken_all;
+}
+
+static void frame_set(uint32_t frame)   { *word_of(frame) |=  (1u << (frame % 32)); }
+static void frame_clear(uint32_t frame) { *word_of(frame) &= ~(1u << (frame % 32)); }
+static int  frame_test(uint32_t frame)  { return *word_of(frame) & (1u << (frame % 32)); }
 
 /* Taken for good. Each of these gets its owner when the counts exist
    (pmm_init): they are made only once everything is reserved, so that
@@ -103,16 +128,21 @@ static int area_frames(const struct multiboot_mmap_entry *e,
     return *f_start < *f_end;
 }
 
-/* The owner counts, in the first run of the low gigabyte long enough
-   for them - the kernel reaches them at their own address, as it does
-   its page tables. A frame the memory map gives and something already
-   holds was reserved, and has its one owner; a frame the map does not
-   give has none, as before the counts were made here. */
+/* The owner counts, and the bitmap of the frames from 4 GiB, in the
+   first run of the low gigabyte long enough for them - the kernel
+   reaches them at their own address, as it does its page tables. A
+   frame the memory map gives and something already holds was reserved,
+   and has its one owner; a frame the map does not give has none, as
+   before the counts were made here. Nothing above 4 GiB is reserved:
+   the kernel, its modules and the loader's tables all lie below. */
 static void make_counts(const struct multiboot_info *mbi)
 {
     ref_frames = (uint32_t)(managed_top / PAGE_SIZE);
-    uint32_t need = (uint32_t)(((uint64_t)ref_frames * sizeof(*refs) +
-                                PAGE_SIZE - 1) / PAGE_SIZE);
+    uint32_t high = ref_frames > LOW4_FRAMES ? ref_frames - LOW4_FRAMES : 0;
+    uint64_t high_bytes = (uint64_t)(high + 31) / 32 * 4;
+    uint64_t ref_bytes = ((uint64_t)ref_frames * sizeof(*refs) + 63) & ~63ULL;
+    uint32_t need = (uint32_t)((ref_bytes + high_bytes + PAGE_SIZE - 1) /
+                               PAGE_SIZE);
     uint32_t top = ref_frames < LOW_FRAMES ? ref_frames : LOW_FRAMES;
     uint32_t run = 0, f = 0;
     for (; f < top && run < need; f++)
@@ -125,7 +155,12 @@ static void make_counts(const struct multiboot_info *mbi)
     uint32_t first = f - need;
     reserve_range(first * PAGE_SIZE, f * PAGE_SIZE);
     refs = (uint32_t *)(uintptr_t)((uint64_t)first * PAGE_SIZE);
-    memset(refs, 0, (size_t)need * PAGE_SIZE);
+    memset(refs, 0, (size_t)ref_bytes);
+    if (high) {
+        bitmap_high = (uint32_t *)((char *)refs + ref_bytes);
+        memset(bitmap_high, 0xFF, (size_t)high_bytes);
+        high_end = high;
+    }
 
     uint32_t at = mbi->mmap_addr, end = mbi->mmap_addr + mbi->mmap_length;
     while (at < end) {
@@ -133,9 +168,14 @@ static void make_counts(const struct multiboot_info *mbi)
             (const struct multiboot_mmap_entry *)(uintptr_t)at;
         uint32_t f_start, f_end;
         if (area_frames(e, &f_start, &f_end))
-            for (uint32_t g = f_start; g < f_end; g++)
+            for (uint32_t g = f_start; g < f_end; g++) {
+                if (g >= LOW4_FRAMES) {
+                    frame_clear(g);     /* free: counted in pmm_init */
+                    continue;
+                }
                 if (frame_test(g))
                     refs[g] = 1;
+            }
         at += e->size + 4;
     }
 }
@@ -164,12 +204,18 @@ void pmm_init(const struct multiboot_info *mbi)
         uint32_t f_start, f_end;
         if (area_frames(e, &f_start, &f_end)) {
             for (uint32_t f = f_start; f < f_end; f++) {
-                frame_clear(f);
+                /* (those from 4 GiB are let go in make_counts, once
+                   their bitmap exists) */
+                if (f < LOW4_FRAMES)
+                    frame_clear(f);
                 total_frames++;
                 low_total += f < LOW_FRAMES;
             }
             if ((uint64_t)f_end * PAGE_SIZE > managed_top)
                 managed_top = (uint64_t)f_end * PAGE_SIZE;
+            uint32_t end4 = f_end < LOW4_FRAMES ? f_end : LOW4_FRAMES;
+            if (f_start < LOW4_FRAMES && (uint64_t)end4 * PAGE_SIZE > top4)
+                top4 = (uint64_t)end4 * PAGE_SIZE;
         }
         entry_addr += e->size + 4;
     }
@@ -249,7 +295,7 @@ static uint32_t hold_lo, hold_hi;
    round once. A word of the bitmap with all 32 taken is passed over
    whole: a full gigabyte is 8192 words, not 262144 bits. Called with
    the lock held. */
-static uint32_t take_one(uint32_t from, uint32_t to, uint32_t *at)
+static uint64_t take_one(uint32_t from, uint32_t to, uint32_t *at)
 {
     uint32_t span = to - from;
     uint32_t f = *at < from || *at >= to ? from : *at;
@@ -258,7 +304,7 @@ static uint32_t take_one(uint32_t from, uint32_t to, uint32_t *at)
             uint32_t past = hold_hi < to ? hold_hi : to;
             seen += past - f;
             f = past;
-        } else if ((f & 31) == 0 && bitmap[f / 32] == 0xFFFFFFFFu &&
+        } else if ((f & 31) == 0 && *word_of(f) == 0xFFFFFFFFu &&
                    f + 32 <= to) {
             f += 32;
             seen += 32;
@@ -269,7 +315,7 @@ static uint32_t take_one(uint32_t from, uint32_t to, uint32_t *at)
                 used_frames++;
                 low_used += f < LOW_FRAMES;
                 *at = f + 1 < to ? f + 1 : from;
-                return f * PAGE_SIZE;
+                return (uint64_t)f * PAGE_SIZE;
             }
             f++;
             seen++;
@@ -288,7 +334,7 @@ static uint32_t alloc_contiguous_raw(uint32_t n)
        run of consecutive frames is not needed - so start where the
        last one was found and go round once. */
     if (n == 1) {
-        uint32_t addr = take_one(0, LOW_FRAMES, &cursor);
+        uint32_t addr = (uint32_t)take_one(0, LOW_FRAMES, &cursor);
         spin_unlock_irq(&lock, flags);
         return addr;
     }
@@ -466,10 +512,10 @@ uint32_t pmm_alloc_contiguous(uint32_t n)
    and no reserve is needed: the machine behaves as it always did.) */
 #define LOW_RESERVE ((16u * 1024 * 1024) / PAGE_SIZE)
 
-static uint32_t user_raw(void)
+static uint64_t user_raw(void)
 {
     uint32_t top = (uint32_t)(managed_top / PAGE_SIZE);
-    uint32_t addr = 0;
+    uint64_t addr = 0;
     irqflags_t flags = spin_lock_irq(&lock);
     if (top > LOW_FRAMES)
         addr = take_one(LOW_FRAMES, top, &high_cursor);
@@ -485,10 +531,10 @@ static uint32_t user_raw(void)
 /* A frame for a page of a program: from above the low gigabyte while
    there is any, so the low one stays for what only it can hold. When
    there is none, pages go to the swap file as for any frame. */
-uint32_t pmm_alloc_user_frame(void)
+uint64_t pmm_alloc_user_frame(void)
 {
     int (*one)(void) = reclaim;       /* read once: pmm_alloc_contiguous */
-    uint32_t addr = user_raw();
+    uint64_t addr = user_raw();
     for (uint32_t tries = 0; !addr && one && tries < 4; tries++) {
         if (!one())
             break;
@@ -497,29 +543,29 @@ uint32_t pmm_alloc_user_frame(void)
     return addr;
 }
 
-void pmm_free_frame(uint32_t addr)
+void pmm_free_frame(uint64_t addr)
 {
     irqflags_t flags = spin_lock_irq(&lock);
-    uint32_t frame = addr / PAGE_SIZE;
+    uint64_t frame = addr / PAGE_SIZE;
     /* A safety catch: the kernel image never goes back into the pool.
        If some page table pointed at the kernel's own code or data, the
        frame would end up in the first process to come along - better
        to protest loudly than to quietly hand the system over to be
        rewritten. */
-    if (addr >= (uint32_t)(uintptr_t)_kernel_start &&
-        addr < (uint32_t)(uintptr_t)_kernel_end) {
+    if (addr >= (uint64_t)(uintptr_t)_kernel_start &&
+        addr < (uint64_t)(uintptr_t)_kernel_end) {
         spin_unlock_irq(&lock, flags);
         printk("[PMM] an attempt to free a frame of the kernel image (%x) - refused\n",
-               addr);
+               (uint32_t)addr);
         return;
     }
     /* Past the counts lies no frame the pool ever gave */
-    if (frame < ref_frames && frame_test(frame)) {
+    if (frame < ref_frames && frame_test((uint32_t)frame)) {
         if (refs[frame] > 1) {
             refs[frame]--;              /* the frame still has owners */
         } else {
             refs[frame] = 0;
-            frame_clear(frame);
+            frame_clear((uint32_t)frame);
             used_frames--;
             low_used -= frame < LOW_FRAMES;
             if (frame < LOW_FRAMES)
@@ -530,19 +576,19 @@ void pmm_free_frame(uint32_t addr)
 }
 
 /* Adds an owner to a frame (fork: the child inherits the parent's pages) */
-void pmm_frame_ref(uint32_t addr)
+void pmm_frame_ref(uint64_t addr)
 {
     irqflags_t flags = spin_lock_irq(&lock);
-    uint32_t frame = addr / PAGE_SIZE;
-    if (frame < ref_frames && frame_test(frame))
+    uint64_t frame = addr / PAGE_SIZE;
+    if (frame < ref_frames && frame_test((uint32_t)frame))
         refs[frame]++;
     spin_unlock_irq(&lock, flags);
 }
 
 /* How many owners a frame has (0 = free) */
-uint32_t pmm_frame_refs(uint32_t addr)
+uint32_t pmm_frame_refs(uint64_t addr)
 {
-    uint32_t frame = addr / PAGE_SIZE;
+    uint64_t frame = addr / PAGE_SIZE;
     return frame < ref_frames ? refs[frame] : 0;
 }
 
@@ -566,6 +612,7 @@ uint32_t pmm_user_frames_free(void)
 uint32_t pmm_used_frames(void)  { return used_frames; }
 uint32_t pmm_ram_kib(void)      { return ram_kib; }
 uint64_t pmm_managed_top(void)  { return managed_top; }
+uint64_t pmm_ram_top4(void)     { return top4; }
 uint64_t pmm_low_top(void)
 {
     return managed_top < LOW_LIMIT ? managed_top : LOW_LIMIT;

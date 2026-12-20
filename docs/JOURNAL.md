@@ -15985,3 +15985,57 @@ works and is checked by `make test`.
         - through jdk-c++ as before (cxxrt.o, no unwinder): OpenAL's
           first throw, at the device of another name, ends java with
           SIGABRT, and 17 checks fail.
+- [x] **RAM above 4 GiB: up to 64 GiB, and java with a heap of
+      gigabytes** (`kernel/pmm.c`, `kernel/include/pmm.h`,
+      `kernel64/paging64.c`, `paging64.h`, `isr64.c`, `elf64.c`,
+      `task64.c`, `syscall64.c`, `kernel/ipc.c`, `kernel/shm.c`,
+      `kernel/swap.c`, `kernel/mb2.c`, `kernelarm64/pmm.c`, `proc.c`,
+      `ipchost.h`; `libc/tests/bigram.c`, `t_bigram`,
+      `scripts/tests/java/BigHeap.java`, `t_bigheap`, `t_threadboot`)
+      Minecraft's launcher starts java with -Xmx2G and up. The kernel
+      managed 4 GiB of physical addresses, and on a PC the last of those
+      are the devices' window, so programs got about 3 GiB together
+      whatever the machine had: 'mem' said 786,303 frames with 4 GiB and
+      the same with 8 GiB.
+        - The PMM manages up to 64 GiB. Frames of programs' pages are
+          64-bit addresses now (pmm_alloc_user_frame, pmm_free_frame,
+          pmm_frame_ref, pmm_frame_refs), and so is every place that
+          holds one: the page-table code, copies on write, the swap
+          file's kept frames, memfds' frame lists, shm_is_shared. The
+          kernel's own frames stay 32-bit and low (pmm_alloc_frame,
+          pmm_alloc_contiguous). The bitmap below 4 GiB stays static;
+          the one above, and the owner counts, are made at boot in the
+          low gigabyte, sized for the RAM there is.
+        - The second map of memory in the top half (phys_ptr) reaches
+          the RAM above 4 GiB as well, cached, in 2 MiB pages. Below
+          4 GiB it is cached only up to the end of the RAM there
+          (pmm_ram_top4), so the devices' window stays uncached as
+          before.
+        - threadboot hands the kernel UEFI's memory map as the firmware
+          keeps it: 134 pieces under OVMF with 6 GiB. kernel/mb2.c kept
+          the first 32, so the RAM above 4 GiB, which comes last, was
+          lost on every UEFI boot (3,029,740 KiB of 6 GiB). Entries of
+          one type that follow each other are joined now, into room for
+          128.
+      Tests:
+        - t_bigram boots 6 GiB as well (3 GiB below the devices' window,
+          3 above). 'mem' has 6,191,004 KiB free. bigram writes 4.5 GiB
+          and reads every page back (8.5 s), a forked child copies
+          36,864 pages on write, and a 256 MiB memfd reads back. The
+          machine has every kilobyte back afterwards.
+        - t_bigheap (new): the JDK on a 6 GiB machine. `java -Xmx4g`
+          runs BigHeap, compiled by the host's javac. It holds 3 GiB in
+          24,576 arrays at once, each with words of its own, and reads
+          every one back: once filled, after a full collection, and
+          after a quarter of them were made anew with the rest kept.
+          java ends with code 0, and the machine has it all back.
+        - t_threadboot's 6 GiB UEFI machine must have all of its memory:
+          6,194,936 KiB.
+      Results: bigram 14/14, bigheap 6/6, threadboot all passed.
+      Negative controls, the kernel of the commit before:
+        - t_bigram: 'mem' says 3,049,496 KiB free on the 6 GiB machine,
+          and bigram cannot fill 4.5 GiB (3 checks fail).
+        - t_bigheap: 3,049,460 KiB free; java is killed by a page fault
+          partway through filling the heap (exit code -1, 3 checks
+          fail).
+        - t_threadboot: the 6 GiB UEFI machine has 3,029,740 KiB.

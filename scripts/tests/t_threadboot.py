@@ -236,6 +236,13 @@ def main():
                   "outside managed memory" not in out and
                   "CPU EXCEPTION" not in out and
                   "ELF64 from the initrd:" in out)
+            # UEFI's map, passed on as the firmware keeps it, comes in a
+            # hundred and more pieces, the RAM above 4 GiB last
+            m = re.search(r"Physical memory: (\d+) KiB RAM", out)
+            kib = int(m.group(1)) if m else 0
+            check(f"(6 GiB) and it has all of the memory, the RAM above "
+                  f"4 GiB at the end of the firmware's map included "
+                  f"({kib} KiB)", kib > (6144 - 200) * 1024)
         finally:
             q.close()
 

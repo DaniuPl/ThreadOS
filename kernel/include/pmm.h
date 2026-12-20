@@ -15,9 +15,11 @@ void pmm_init(const struct multiboot_info *mbi);
 uint32_t pmm_alloc_frame(void);
 
 /* A frame for a page of a program, preferably from above the low
-   gigabyte. Its contents are reached at phys_ptr() (kernel64/paging64.h),
-   not at its address, and it is no buffer for a device. */
-uint32_t pmm_alloc_user_frame(void);
+   gigabyte - and, on a machine with more, from above 4 GiB: a 64-bit
+   address, like every call below that takes one. Its contents are
+   reached at phys_ptr() (kernel64/paging64.h), not at its address, and
+   it is no buffer for a device. */
+uint64_t pmm_alloc_user_frame(void);
 
 /* Whom to ask for memory when there are no free frames. The function
    must free at least one frame and return 1; 0 means "there is nothing
@@ -34,13 +36,13 @@ uint32_t pmm_alloc_contiguous(uint32_t n);
 
 /* Releases one owner of a frame; the frame goes back to the pool only
    when it was the last one (see pmm_frame_ref - copy-on-write) */
-void pmm_free_frame(uint32_t addr);
+void pmm_free_frame(uint64_t addr);
 
 /* Adds an owner to a frame (a page shared after fork) */
-void pmm_frame_ref(uint32_t addr);
+void pmm_frame_ref(uint64_t addr);
 
 /* Number of owners of a frame (0 = free) */
-uint32_t pmm_frame_refs(uint32_t addr);
+uint32_t pmm_frame_refs(uint64_t addr);
 
 uint32_t pmm_total_frames(void);
 uint32_t pmm_used_frames(void);
@@ -52,6 +54,8 @@ uint32_t pmm_ram_kib(void);    /* all detected RAM in KiB */
 /* The address just past the last managed frame - how far the direct
    map of all memory has to reach */
 uint64_t pmm_managed_top(void);
+/* The same below 4 GiB: where RAM ends and the devices' window begins */
+uint64_t pmm_ram_top4(void);
 
 /* The end of the low, identity-mapped part (at most 1 GiB) */
 uint64_t pmm_low_top(void);

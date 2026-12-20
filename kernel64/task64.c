@@ -1936,7 +1936,7 @@ int task64_swap_in_all(void)
                    paging64_next_swapped(space, &virt)) {
                 found++;
                 uint64_t was;
-                uint32_t frame;
+                uint64_t frame;
                 int r = paging64_swap_fetch(space, virt, &was, &frame);
                 if (r == -1)
                     return -1;          /* no frame to bring it into */

@@ -55,7 +55,7 @@ uint32_t swap_slot_refs(int slot, uint32_t gen);
    page and all, as its own - the page comes back from there.
    swap_read: 0 = the page is in 'frame'; -1 = the use is over, or the
    disk failed. */
-int swap_write(int slot, uint32_t gen, uint32_t frame);
+int swap_write(int slot, uint32_t gen, uint64_t frame);
 int swap_read(int slot, uint32_t gen, void *frame);
 /* A slot swap_alloc_slot gave that no entry came to name after all:
    it is free again, unwritten */

@@ -76,7 +76,7 @@ struct mfd {
     int used, refs;
     uint32_t pages;                  /* frames held: the size rounded up */
     uint64_t size;                   /* bytes, as fstat says */
-    uint32_t *frames;
+    uint64_t *frames;                /* (a PC's can lie above 4 GiB) */
 };
 
 static struct end ends[ENDS];
@@ -410,7 +410,8 @@ void memfd64_unref(int m)
 {
     if (m < 0 || m >= MEMFDS)
         return;
-    uint32_t *frames = 0, pages = 0;
+    uint64_t *frames = 0;
+    uint32_t pages = 0;
     irqflags_t flags = spin_lock_irq(&lock);
     struct mfd *f = &mfds[m];
     if (f->used && --f->refs <= 0) {
@@ -445,7 +446,7 @@ static void set_size(int m, uint64_t size)
     struct mfd *f = &mfds[m];
     uint64_t was = f->size;
     f->size = size;
-    uint32_t frame = 0;
+    uint64_t frame = 0;
     if (size < was && (size & 4095) && size / 4096 < f->pages) {
         frame = f->frames[size / 4096];
         pmm_frame_ref(frame);
@@ -474,11 +475,11 @@ int memfd64_resize(int m, uint64_t size)
         set_size(m, size);
         return 0;
     }
-    uint32_t *fresh = want ? kmalloc(want * sizeof(uint32_t)) : 0;
+    uint64_t *fresh = want ? kmalloc(want * sizeof(uint64_t)) : 0;
     if (want && !fresh)
         return -IPC_ENOMEM;
     for (uint32_t i = have; i < want; i++) {
-        uint32_t frame = pmm_alloc_user_frame();
+        uint64_t frame = pmm_alloc_user_frame();
         if (!frame) {
             for (uint32_t k = have; k < i; k++)
                 pmm_free_frame(fresh[k]);
@@ -499,11 +500,11 @@ int memfd64_resize(int m, uint64_t size)
             kfree(fresh);
         return memfd64_resize(m, size);
     }
-    uint32_t *old = f->frames;
+    uint64_t *old = f->frames;
     uint32_t keep = have < want ? have : want;
     for (uint32_t i = 0; i < keep; i++)
         fresh[i] = old[i];
-    uint32_t *drop = old;
+    uint64_t *drop = old;
     uint32_t from = want, to = have;
     f->frames = fresh;
     f->pages = want;
@@ -543,7 +544,7 @@ long memfd64_rw(int m, uint32_t pos, void *buf, uint32_t len, int write)
         uint32_t page = (uint32_t)(at / 4096), in = (uint32_t)(at % 4096);
         uint32_t part = 4096 - in < len - done ? 4096 - in : len - done;
         irqflags_t flags = spin_lock_irq(&lock);
-        uint32_t frame = 0;
+        uint64_t frame = 0;
         if (page < mfds[m].pages) {
             frame = mfds[m].frames[page];
             pmm_frame_ref(frame);
@@ -600,7 +601,7 @@ static long memfd_map(int fd, uint64_t off, uint64_t len)
         return -IPC_ENOMEM;
     for (uint64_t i = 0; i < pages; i++) {
         irqflags_t flags = spin_lock_irq(&lock);
-        uint32_t frame = 0;
+        uint64_t frame = 0;
         if (mfds[m].used && first + i < mfds[m].pages) {
             frame = mfds[m].frames[first + i];
             pmm_frame_ref(frame);
@@ -612,7 +613,7 @@ static long memfd_map(int fd, uint64_t off, uint64_t len)
             for (uint64_t k = 0; k < i; k++) {
                 uint64_t f = ipc_unmap_page(addr + k * 4096);
                 if (f)
-                    pmm_free_frame((uint32_t)f);
+                    pmm_free_frame(f);
             }
             return -IPC_EINVAL;         /* past its end, or no memory */
         }
@@ -629,7 +630,7 @@ static long memfd_unmap(uint64_t addr, uint64_t len)
     for (uint64_t va = addr; va < addr + len; va += 4096) {
         uint64_t f = ipc_unmap_page(va);
         if (f)
-            pmm_free_frame((uint32_t)f);
+            pmm_free_frame(f);
     }
     return 0;
 }

@@ -63,7 +63,7 @@ static int disk = -1;                     /* blk's number of the disk */
 static uint16_t slot_refs[SLOTS_MAX];     /* entries naming the use */
 static uint8_t  slot_writing[SLOTS_MAX];
 static uint32_t slot_gen[SLOTS_MAX];
-static uint32_t slot_kept[SLOTS_MAX];     /* the frame, when the disk refused */
+static uint64_t slot_kept[SLOTS_MAX];     /* the frame, when the disk refused */
 static uint32_t slot_count;
 static uint32_t slot_busy;
 static uint32_t stat_out, stat_in;
@@ -213,9 +213,9 @@ uint32_t swap_slot_refs(int slot, uint32_t gen)
 
 /* The slot is free now: what it kept goes back to the pool. Under the
    lock; the frame is freed by the caller, after it. */
-static uint32_t emptied(int slot)
+static uint64_t emptied(int slot)
 {
-    uint32_t kept = slot_kept[slot];
+    uint64_t kept = slot_kept[slot];
     slot_kept[slot] = 0;
     slot_busy--;
     return kept;
@@ -223,7 +223,7 @@ static uint32_t emptied(int slot)
 
 void swap_free_slot(int slot, uint32_t gen)
 {
-    uint32_t kept = 0;
+    uint64_t kept = 0;
     irqflags_t flags = spin_lock_irq(&lock);
     if (live(slot, gen) && !--slot_refs[slot] && !slot_writing[slot])
         kept = emptied(slot);
@@ -243,7 +243,7 @@ void swap_cancel_slot(int slot, uint32_t gen)
     spin_unlock_irq(&lock, flags);
 }
 
-int swap_write(int slot, uint32_t gen, uint32_t frame)
+int swap_write(int slot, uint32_t gen, uint64_t frame)
 {
     if (slot < 0 || (uint32_t)slot >= slot_count)
         return 1;
@@ -278,7 +278,7 @@ int swap_read(int slot, uint32_t gen, void *frame)
     irqflags_t flags;
     if (!written(slot, gen, &flags))
         return -1;
-    uint32_t kept = slot_kept[slot];
+    uint64_t kept = slot_kept[slot];
     spin_unlock_irq(&lock, flags);
 
     /* The use may end while this reads (the page comes back in on

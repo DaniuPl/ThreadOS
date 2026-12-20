@@ -40,6 +40,7 @@
 
 static uint64_t *pml4;             /* the kernel's space - the template for the rest */
 static uint64_t identity_top;
+static uint64_t phys_map_top;      /* where the direct map (phys_ptr) ends */
 static int nx_on;
 static uint32_t cow_splits;        /* how many pages copying has split */
 
@@ -449,7 +450,7 @@ static uint64_t prot_entry(uint64_t e, uint32_t prot)
     if (!(e & PTE_PRESENT))
         return w | PG_WRITE;            /* on the disk: the way back decides
                                            what a shared slot becomes */
-    uint32_t frame = (uint32_t)(e & ADDR_MASK);
+    uint64_t frame = e & ADDR_MASK;
     if ((e & PG_FILE) || shm_is_shared(frame) || pmm_frame_refs(frame) <= 1)
         return w | PG_WRITE;
     return w | PG_COW;
@@ -832,7 +833,7 @@ int paging64_discard(uint64_t virt, uint64_t len)
     if (end < virt)
         return 0;
     for (uint64_t va = virt & ~0xFFFULL; va < end; va += 4096) {
-        uint32_t frame = 0;
+        uint64_t frame = 0;
         int slot = -1;
         uint32_t gen = 0;
         tables_lock();
@@ -844,7 +845,7 @@ int paging64_discard(uint64_t virt, uint64_t len)
             if ((e & PTE_PRESENT) &&
                 ((e & PG_USER) || prot_at(paging64_current_space(), va) == 0) &&
                 !(e & (PG_COW | PG_FILE))) {
-                uint32_t f = (uint32_t)(e & ADDR_MASK);
+                uint64_t f = e & ADDR_MASK;
                 if (!shm_is_shared(f) && pmm_frame_refs(f) == 1) {
                     *pte = 0;
                     frame = f;
@@ -1168,9 +1169,9 @@ uint64_t paging64_clone_space(uint64_t src)
                 invalidate(va);
             }
 
-            pmm_frame_ref((uint32_t)frame);
+            pmm_frame_ref(frame);
             if (map_in(dtop, va, frame, flags) < 0) {
-                pmm_free_frame((uint32_t)frame);
+                pmm_free_frame(frame);
                 paging64_free_space(dst);
                 return 0;
             }
@@ -1203,7 +1204,7 @@ int paging64_handle_cow(uint64_t virt, int present)
        may evict a page to the disk and sleep (see struct spares). The
        entry is read again once it is in hand - meanwhile the other
        side may have split the page itself, or ended. */
-    uint32_t fresh = 0;
+    uint64_t fresh = 0;
     uint64_t *pt, old, flags;
     int i;
     for (;;) {
@@ -1242,7 +1243,7 @@ int paging64_handle_cow(uint64_t virt, int present)
         old = pt[i] & ADDR_MASK;
         flags = (pt[i] & (PG_USER | PG_NX)) | PG_WRITE;
 
-        if (pmm_frame_refs((uint32_t)old) <= 1) {
+        if (pmm_frame_refs(old) <= 1) {
             pt[i] = old | PTE_PRESENT | flags;      /* we are alone */
             tables_unlock();
             invalidate(virt);
@@ -1260,7 +1261,7 @@ int paging64_handle_cow(uint64_t virt, int present)
     cow_splits++;
     memcpy(phys_ptr(fresh), phys_ptr(old), PAGE_SIZE);
 
-    pt[i] = (uint64_t)fresh | PTE_PRESENT | flags;
+    pt[i] = fresh | PTE_PRESENT | flags;
     tables_unlock();
     invalidate(virt);
     /* One owner fewer - only now that no core of ours reads the old frame
@@ -1269,7 +1270,7 @@ int paging64_handle_cow(uint64_t virt, int present)
        it, while our other threads still read it through what their
        translation buffers remembered: the parent read the child's memory
        (t_forkrace, peek). */
-    pmm_free_frame((uint32_t)old);
+    pmm_free_frame(old);
     return 1;
 
 not_ours:
@@ -1319,19 +1320,19 @@ void paging64_free_space(uint64_t space)
             uint64_t *pt = table_at(pd[i]);
             for (int j = 0; j < 512; j++) {
                 if (pt[j] & PTE_PRESENT)
-                    pmm_free_frame((uint32_t)(pt[j] & ADDR_MASK));
+                    pmm_free_frame(pt[j] & ADDR_MASK);
                 else if (pt[j] & PG_SWAPPED)
                     swap_free_slot(swapped_slot(pt[j]), swapped_gen(pt[j]));
             }
-            pmm_free_frame((uint32_t)(pd[i] & ADDR_MASK));
+            pmm_free_frame(pd[i] & ADDR_MASK);
         }
-        pmm_free_frame((uint32_t)((uint64_t)(uintptr_t)pd & ADDR_MASK));
+        pmm_free_frame((uint64_t)(uintptr_t)pd & ADDR_MASK);
     }
     /* the mapping area's own directory table, if it ever had one */
     if (top[PAGING64_MMAP_PML4] & PTE_PRESENT)
-        pmm_free_frame((uint32_t)(top[PAGING64_MMAP_PML4] & ADDR_MASK));
-    pmm_free_frame((uint32_t)((uint64_t)(uintptr_t)pdpt & ADDR_MASK));
-    pmm_free_frame((uint32_t)space);
+        pmm_free_frame(top[PAGING64_MMAP_PML4] & ADDR_MASK);
+    pmm_free_frame((uint64_t)(uintptr_t)pdpt & ADDR_MASK);
+    pmm_free_frame(space);
 }
 
 /* How much memory a program holds: the pages present in its space -
@@ -1518,7 +1519,7 @@ static int take_shared(uint64_t space, uint64_t *own, uint64_t va,
        may have split the page since */
     int k = 0;
     tables_lock();
-    if (pmm_frame_refs((uint32_t)frame) == refs) {
+    if (pmm_frame_refs(frame) == refs) {
         for (; k < n; k++) {
             uint64_t expect = was[k];
             uint64_t right = (was[k] & PG_COW)
@@ -1614,9 +1615,9 @@ static int reclaim_sweep(uint64_t space, int want, uint32_t lo, uint32_t hi)
                 uint64_t frame = w & ADDR_MASK;
                 if (ranged && (frame < lo || frame >= hi))
                     continue;
-                if (shm_is_shared((uint32_t)frame))
+                if (shm_is_shared(frame))
                     continue;
-                uint32_t refs = pmm_frame_refs((uint32_t)frame);
+                uint32_t refs = pmm_frame_refs(frame);
                 if (w & PG_COW) {
                     if (nspaces < 0)
                         nspaces = task64_spaces(spaces, SWEEP_SPACES);
@@ -1698,7 +1699,7 @@ out:
        frame, which its slot keeps (kernel/swap.c). */
     int freed = 0;
     for (int v = 0; v < count; v++) {
-        uint32_t frame = (uint32_t)(taken[v].was & ADDR_MASK);
+        uint64_t frame = taken[v].was & ADDR_MASK;
         /* Each entry held the frame once; a page the disk refused stays
            in it, and its slot holds one of them */
         uint32_t kept = !swap_write(taken[v].slot, taken[v].gen, frame);
@@ -1728,14 +1729,14 @@ int paging64_reclaim_frames(uint64_t space, uint32_t lo, uint32_t hi)
  * reading began - slot and use alike (swap_pte) - in one exchange.
  * Whoever loses frees the frame and finds the page there. */
 int paging64_swap_fetch(uint64_t space, uint64_t virt, uint64_t *was,
-                        uint32_t *frame)
+                        uint64_t *frame)
 {
     uint64_t *pte = entry_in(space, virt);
     uint64_t e = pte ? __atomic_load_n(pte, __ATOMIC_ACQUIRE) : 0;
     *was = e;
     if (!is_swapped(e))
         return 0;
-    uint32_t f = pmm_alloc_user_frame();
+    uint64_t f = pmm_alloc_user_frame();
     if (!f)
         return -1;                      /* not even enough memory to bring it back */
     if (swap_read(swapped_slot(e), swapped_gen(e), phys_ptr(f)) < 0) {
@@ -1787,15 +1788,15 @@ static int sharers_of(uint64_t space, uint64_t virt, uint64_t was,
 
 /* The entry of a frame that several entries map: read-only, and to be
    copied on the next write where the page was writable */
-static uint64_t shared_page(uint32_t frame, uint64_t right)
+static uint64_t shared_page(uint64_t frame, uint64_t right)
 {
-    uint64_t page = (uint64_t)frame | PTE_PRESENT |
+    uint64_t page = frame | PTE_PRESENT |
                     (right & (PG_USER | PG_NX));
     return (right & PG_WRITE) ? page | PG_COW : page;
 }
 
 int paging64_swap_settle(uint64_t space, uint64_t virt, uint64_t was,
-                         uint32_t frame)
+                         uint64_t frame)
 {
     uint64_t *at[SHARERS - 1], seen[SHARERS - 1];
     int got[SHARERS - 1];
@@ -1808,7 +1809,7 @@ int paging64_swap_settle(uint64_t space, uint64_t virt, uint64_t was,
     irqflags_t flags = irq_save();
     int n = sharers_of(space, virt, was, at, seen);
     uint64_t page = n ? shared_page(frame, was)
-                      : (uint64_t)frame | PTE_PRESENT |
+                      : frame | PTE_PRESENT |
                             (was & (PG_WRITE | PG_USER | PG_NX));
     /* Each entry that may get the frame owns it before anyone can see
        it there; nobody but this call knows the frame yet */
@@ -1863,7 +1864,7 @@ int paging64_swap_in(uint64_t space, uint64_t virt)
     int seen = 0;
     for (int tries = 0; tries < 16; tries++) {
         uint64_t was;
-        uint32_t frame;
+        uint64_t frame;
         int r = paging64_swap_fetch(space, virt, &was, &frame);
         if (r == 1) {
             if (paging64_swap_settle(space, virt, was, frame))
@@ -2063,7 +2064,7 @@ void *paging64_phys_view(uint64_t phys, uint64_t len)
     if (phys + len <= identity_top)
         return (void *)(uintptr_t)phys;
     if (phys < hi && phys + len > lo)
-        return phys + len <= PHYS_MAP_SIZE ? phys_ptr(phys) : (void *)0;
+        return phys + len <= phys_map_top ? phys_ptr(phys) : (void *)0;
     if (paging64_map_phys(phys, len) < 0)
         return (void *)0;
     return (void *)(uintptr_t)phys;
@@ -2151,16 +2152,22 @@ int paging64_init(void)
             return -1;
     identity_top = top;
 
-    /* And everything below 4 GiB once more, in the top half (phys_ptr).
-       Made now, before the first process: a process's space copies the
-       kernel's top-level entries when it is made. Past the end of RAM
-       uncached (PCD | PWT), so this view of a device's registers is
-       never cached even where nothing else says so. */
-    uint64_t ram = (pmm_managed_top() + HUGE_SIZE - 1) & ~(uint64_t)(HUGE_SIZE - 1);
+    /* And everything below 4 GiB once more, in the top half (phys_ptr),
+       then the RAM above it. Made now, before the first process: a
+       process's space copies the kernel's top-level entries when it is
+       made. Below 4 GiB, past the end of RAM, uncached (PCD | PWT), so
+       this view of a device's registers is never cached even where
+       nothing else says so. */
+    uint64_t ram4 = (pmm_ram_top4() + HUGE_SIZE - 1) & ~(uint64_t)(HUGE_SIZE - 1);
     for (uint64_t a = 0; a < PHYS_MAP_SIZE; a += HUGE_SIZE)
         if (map_huge(PHYS_MAP_BASE + a, a,
-                     PTE_WRITE | PG_NX | (a < ram ? 0 : 0x018)) < 0)
+                     PTE_WRITE | PG_NX | (a < ram4 ? 0 : 0x018)) < 0)
             return -1;
+    uint64_t ram = (pmm_managed_top() + HUGE_SIZE - 1) & ~(uint64_t)(HUGE_SIZE - 1);
+    for (uint64_t a = PHYS_MAP_SIZE; a < ram; a += HUGE_SIZE)
+        if (map_huge(PHYS_MAP_BASE + a, a, PTE_WRITE | PG_NX) < 0)
+            return -1;
+    phys_map_top = ram > PHYS_MAP_SIZE ? ram : PHYS_MAP_SIZE;
 
     /* The kernel code has to stay executable - the first two
        megabytes above one megabyte are the kernel image, so we lift

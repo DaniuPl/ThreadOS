@@ -586,7 +586,7 @@ uint64_t ipc_map_area(uint64_t len)
 }
 
 /* A page of shared memory (kernel/ipc.c holds the frame for it) */
-int ipc_map_page(uint64_t va, uint32_t frame)
+int ipc_map_page(uint64_t va, uint64_t frame)
 {
     struct uproc *p = self();
     irqflags_t f = spin_lock_irq(&p->lock);

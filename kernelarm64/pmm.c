@@ -15,8 +15,10 @@
  * the last (pmm_frame_ref). Taken from the start: what lies below
  * first_free, and then whatever pmm_reserve is told is in use - the
  * kernel with its .bss, the device tree, the ramdisk, wherever the
- * bootloader put each, and the regions the tree reserves. The interface speaks 32-bit addresses, so only RAM
- * below 4 GiB is handed out; on virt that is the first three gigabytes,
+ * bootloader put each, and the regions the tree reserves. The kernel's
+ * own frames are 32-bit addresses, and so are programs' here (the PC's
+ * can lie above 4 GiB, so the interface takes 64): only RAM below
+ * 4 GiB is handed out; on virt that is the first three gigabytes,
  * which is more than this kernel will want for a long time.
  *
  * A single page is looked for from where the last one was found, not
@@ -163,14 +165,14 @@ uint32_t pmm_alloc_frame(void)
 }
 
 /* RAM is RAM here: no zone below a gigabyte to keep for devices */
-uint32_t pmm_alloc_user_frame(void)
+uint64_t pmm_alloc_user_frame(void)
 {
     return pmm_alloc_frame();
 }
 
-void pmm_free_frame(uint32_t addr)
+void pmm_free_frame(uint64_t addr)
 {
-    uint32_t i = index_of(addr);
+    uint32_t i = addr >> 32 ? ~0u : index_of((uint32_t)addr);
     if (i == ~0u)
         return;
     irqflags_t f = spin_lock_irq(&lock);
@@ -179,9 +181,9 @@ void pmm_free_frame(uint32_t addr)
     spin_unlock_irq(&lock, f);
 }
 
-void pmm_frame_ref(uint32_t addr)
+void pmm_frame_ref(uint64_t addr)
 {
-    uint32_t i = index_of(addr);
+    uint32_t i = addr >> 32 ? ~0u : index_of((uint32_t)addr);
     if (i == ~0u)
         return;
     irqflags_t f = spin_lock_irq(&lock);
@@ -190,9 +192,9 @@ void pmm_frame_ref(uint32_t addr)
     spin_unlock_irq(&lock, f);
 }
 
-uint32_t pmm_frame_refs(uint32_t addr)
+uint32_t pmm_frame_refs(uint64_t addr)
 {
-    uint32_t i = index_of(addr);
+    uint32_t i = addr >> 32 ? ~0u : index_of((uint32_t)addr);
     return i == ~0u ? 0 : refs[i];
 }
 

@@ -827,7 +827,7 @@ static void handle(struct regs *r)
                 continue;
             uint64_t f = paging64_unmap(va);
             if (f)
-                pmm_free_frame((uint32_t)f);
+                pmm_free_frame(f);
         }
         task64_set_brk(fresh);
         r->rax = old_one;

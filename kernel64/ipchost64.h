@@ -44,7 +44,7 @@ static inline uint64_t ipc_map_area(uint64_t len) { return proc64_mmap(len); }
    while this mapping slept for a page table has a page there of its
    own. Written over, that page's frame had no entry left to give it
    back, and what the thread wrote there was gone. */
-static inline int ipc_map_page(uint64_t va, uint32_t frame)
+static inline int ipc_map_page(uint64_t va, uint64_t frame)
 {
     return paging64_map_if_absent(va, frame,
                                   PG_USER | PG_WRITE | PG_FILE | PG_NX) ? 0 : -1;

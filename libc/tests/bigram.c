@@ -2,10 +2,10 @@
  *
  * The kernel used to manage 512 MiB of RAM at most, whatever the
  * machine had: it reached every frame at its own address, and programs
- * lie at 1 GiB. It manages up to 4 GiB now, the frames above the low
+ * lie at 1 GiB. It manages up to 64 GiB now, the frames above the low
  * gigabyte going to programs' pages (kernel/pmm.c), which the kernel
  * reaches through a second map of all memory (kernel64/paging64.h).
- * scripts/tests/t_bigram.py runs this on a machine with 3 GiB:
+ * scripts/tests/t_bigram.py runs this on machines with 3 and 6 GiB:
  *
  *   'mib' MiB of anonymous memory, every page written with words of its
  *   own and read back - more than the low gigabyte could hold, so most

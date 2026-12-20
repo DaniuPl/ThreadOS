@@ -123,7 +123,7 @@ static int demand_page_nolock(uint64_t addr)
     if (paging64_refused(page))
         return 0;                   /* shut by its program: a fault it is */
 
-    uint32_t frame = pmm_alloc_user_frame();
+    uint64_t frame = pmm_alloc_user_frame();
     if (!frame)
         return 0;                   /* out of memory - let the locked path try */
     memset(phys_ptr(frame), 0, PAGE_SIZE);
@@ -157,7 +157,7 @@ static int fresh_page(uint64_t page, uint32_t *count)
 {
     if (paging64_refused(page))
         return 0;                   /* PROT_NONE: no page, the fault stands */
-    uint32_t frame = pmm_alloc_user_frame();
+    uint64_t frame = pmm_alloc_user_frame();
     if (!frame)
         return 0;
     memset(phys_ptr(frame), 0, PAGE_SIZE);
@@ -209,7 +209,7 @@ int isr64_page_in(uint64_t addr)
            the swapper sends out: from where programs' pages come, and
            noted as one, or a run of frames could never be made across
            it. A writable one stays the file's (PG_FILE) and never goes. */
-        uint32_t frame = write ? pmm_alloc_frame() : pmm_alloc_user_frame();
+        uint64_t frame = write ? pmm_alloc_frame() : pmm_alloc_user_frame();
         if (!frame)
             return 0;
         uint8_t *dst = phys_ptr(frame);

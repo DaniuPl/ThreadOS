@@ -46,13 +46,15 @@
 #define PAGING64_MMAP_PML4 1
 #define PAGING64_MMAP_GIGS 64
 
-/* All physical memory below 4 GiB, mapped once more where only the
-   kernel looks: the top half of the address space (PML4 entry 256).
-   The identity map reaches only the low gigabyte - programs lie at
-   1 GiB - so a program's page from higher up (pmm_alloc_user_frame),
-   or a table of the firmware's in that gigabyte, is reached here.
-   RAM is cached; what lies above it - device registers, the
-   firmware's tables - is not. */
+/* All physical memory below 4 GiB, and the RAM above it up to the
+   PMM's limit (64 GiB), mapped once more where only the kernel looks:
+   the top half of the address space (PML4 entry 256). The identity
+   map reaches only the low gigabyte - programs lie at 1 GiB - so a
+   program's page from higher up (pmm_alloc_user_frame), or a table of
+   the firmware's in that gigabyte, is reached here. RAM is cached;
+   what lies between its end and 4 GiB - device registers, the
+   firmware's tables - is not. PHYS_MAP_SIZE is the part mapped
+   whatever the RAM. */
 #define PHYS_MAP_BASE 0xFFFF800000000000ULL
 #define PHYS_MAP_SIZE (4ULL << 30)
 
@@ -187,9 +189,9 @@ int paging64_swap_in(uint64_t space, uint64_t virt);
    if the entry still says 'was' (1), else frees it (0); the space has
    to be alive then too. */
 int paging64_swap_fetch(uint64_t space, uint64_t virt, uint64_t *was,
-                        uint32_t *frame);
+                        uint64_t *frame);
 int paging64_swap_settle(uint64_t space, uint64_t virt, uint64_t was,
-                         uint32_t frame);
+                         uint64_t frame);
 /* The first page at or above *virt that lies on the disk: 1, its
    address in *virt; 0 when there is none */
 int paging64_next_swapped(uint64_t space, uint64_t *virt);

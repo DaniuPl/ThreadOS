@@ -15,7 +15,7 @@ uint32_t shm_get(int key, uint32_t pages, uint32_t *have);
 
 /* Does a given frame belong to a shared region (destroy does not free
    it while other processes may still be using it). */
-int shm_is_shared(uint32_t frame);
+int shm_is_shared(uint64_t frame);
 
 /* For 'mem': regions in use, and calls that found their key made by
    another caller while their own allocation slept */

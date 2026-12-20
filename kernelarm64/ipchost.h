@@ -69,7 +69,7 @@ int ipc_user_readable(uint64_t va, uint64_t len);
 int ipc_user_writable(uint64_t va, uint64_t len);
 
 uint64_t ipc_map_area(uint64_t len);
-int ipc_map_page(uint64_t va, uint32_t frame);
+int ipc_map_page(uint64_t va, uint64_t frame);
 uint64_t ipc_unmap_page(uint64_t va);
 
 #define IPC_MAP_BASE MMAP_BASE

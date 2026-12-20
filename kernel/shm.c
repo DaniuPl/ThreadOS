@@ -112,7 +112,7 @@ void shm_stats(uint32_t *regions_used, uint32_t *meanwhile)
 
 /* Without the lock: called with the page tables' lock held. A region,
    once in the table, never leaves it or changes */
-int shm_is_shared(uint32_t frame)
+int shm_is_shared(uint64_t frame)
 {
     for (int i = 0; i < MAX_SHM; i++) {
         if (!__atomic_load_n(&regions[i].used, __ATOMIC_ACQUIRE))

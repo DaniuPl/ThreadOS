@@ -89,7 +89,7 @@ static uint64_t page_frame_for(uint64_t va, uint64_t flags)
         return 0;
     memset(phys_ptr(frame), 0, PAGE_SIZE);
     if (paging64_map(va, frame, flags) < 0) {
-        pmm_free_frame((uint32_t)frame);
+        pmm_free_frame(frame);
         return 0;
     }
     return frame;
@@ -131,7 +131,7 @@ static int map_library(void)
                     return -1;
                 /* The frame is to outlive the process's death - it belongs to the
    system */
-                pmm_frame_ref((uint32_t)frame);
+                pmm_frame_ref(frame);
                 continue;
             }
 
