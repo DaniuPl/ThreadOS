@@ -16151,3 +16151,81 @@ works and is checked by `make test`.
           server it fails with ConnectionRefusedError: 30 checks fail.
       What the real game still needs from java is the next step: the
       natives of 26.1.2's other libraries (jemalloc, FreeType, JNA).
+- [x] **Minecraft's other native libraries in java: FreeType whole,
+      jemalloc, JNA** (`Makefile`, `apps/jna/`, `apps/lwjgl/builtin.c`,
+      `apps/java/patches/jna-system-library.patch`,
+      `apps/java/patches/lwjgl-jemalloc-path.patch`,
+      `third_party/jemalloc`, `third_party/jna`, `third_party/lwjgl`,
+      `third_party/README.md`, `scripts/mknotices.py`;
+      `scripts/tests/java/McNatives.java`, `t_mcnatives`)
+      Minecraft 26.1.2 brings, besides LWJGL's core, GLFW, OpenGL,
+      OpenAL and stb, LWJGL's FreeType binding (its text), LWJGL's
+      jemalloc binding (the allocator LWJGL hands native memory to) and
+      JNA (its system report through OSHI, its narrator), each with
+      native libraries for Linux, macOS and Windows. ThreadOS loads no
+      shared library, and its launcher takes none of those, so java
+      carries all three:
+        - FreeType: the JDK is configured `--with-freetype=system` and
+          linked with the FreeType 2.15.0 built for the system's
+          libraries, whole (`link-java.sh`): the JDK's own copy leaves
+          out what the JDK does not call, and LWJGL binds 211 functions,
+          the cache (FTC_*) and the BDF driver among them.
+        - jemalloc 5.4.0 (new in third_party): built static with LWJGL's
+          `je_` names and 4 KiB pages, linked whole into java; dlopen
+          gives java itself for libjemalloc.so. LWJGL loads it while it
+          sets up its allocator, and found by the bare name it then asks
+          where the library lies, allocating its answer with the
+          allocator still unset: a NullPointerException, the jemalloc
+          class broken, the C library's malloc in its place (it does the
+          same on Linux with a system jemalloc; there the natives jar
+          spares it the question). lwjgl-jemalloc-path.patch gives the
+          JDK a default for org.lwjgl.system.jemalloc.libname, a path in
+          java.home, which LWJGL opens without asking.
+        - JNA 5.17.0 (new in third_party): its native half, jnidispatch
+          (`dispatch.c`, `callback.c`), built with ThreadOS's libffi and
+          linked into java with every name but its JNI functions made
+          local; apps/jna/builtin.c makes it a library built in.
+          jna-system-library.patch defaults jna.nosys to false, so JNA
+          asks System.loadLibrary for it, which finds it there, and does
+          not unpack the copy in its jar.
+      The LWJGL archive gains its freetype and jemalloc modules (their
+      Java only; their native code is the libraries above).
+      Test: t_mcnatives (new). McNatives, compiled against jars of the
+      releases' sources, runs each part in a java of its own, started
+      as the launcher starts the game (java.library.path, jna.tmpdir
+      and LWJGL's extract path an empty natives directory), on two
+      cores; the command lines are short, for the shell takes 255
+      characters (the first negative run had its last argument cut):
+        - FreeType: all 211 functions found; release 2.15.0; the face's
+          family and glyph count (freetype-py, fontTools); 15 characters
+          to glyphs through FreeType's cache, the face opened once by
+          the cache's request back into Java, the same as fontTools'
+          cmap; outlines of g, a, @ and R in font units point for point
+          fontTools'; g and R drawn unhinted at 48 px pixel for pixel
+          what freetype-py draws on the host (none off by a level); a
+          BDF font's family, charset and bits;
+        - jemalloc: LWJGL's allocator; 21 functions; version the
+          archive's; 9 arenas (four a core and one for blocks over the
+          source's 8 MiB threshold); size classes 112 and 5120; 64 KiB
+          alignment; statistics up and down by a 64 MiB block; four
+          threads allocating and checking 80,000 blocks, none wrong;
+        - JNA: 5.17.0 and native 7.0.4, loaded from java with nothing
+          unpacked; getpid, snprintf with varargs, qsort calling a Java
+          comparator, uname into a Structure, ENOENT through
+          LastErrorException, strlen of native Memory;
+        - with LWJGL's own name for jemalloc: StdlibAllocator, after the
+          NullPointerException in SharedLibraryUtil.getLibraryPath; with
+          jna.nosys=true: JNA finds nothing to unpack.
+      Result: 33/33 in 223 s.
+      Negative controls, the same test:
+        - the java from before this change: 31 of 33 fail ("Failed to
+          locate library: libfreetype.so", StdlibAllocator and then
+          NoClassDefFoundError for JEmalloc, "libjnidispatch.so not
+          found in resource path");
+        - java with the three libraries but without
+          lwjgl-jemalloc-path.patch: all 9 jemalloc checks fail, with
+          the NullPointerException above.
+      Groups on the same java: java, lwjgl, portablemc, codejava and
+      bigheap pass, 147/147.
+      Not brought: jtracy (loaded only when the game is profiled) and
+      netty's epoll transport (Netty falls back to NIO).

@@ -27,7 +27,8 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
-        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl openal portablemc
+        libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl openal portablemc \
+        jemalloc jna
 
 all: kernel64
 
@@ -2851,9 +2852,13 @@ BOOT_JDK    ?= /usr/lib/jvm/java-25-openjdk-amd64
 # What a ThreadOS machine has none of, or needs no copy of: no ZGC or
 # Shenandoah (their multi-mapped heaps), no JVMCI, no flight recorder;
 # no X11 (headless), no debug symbols; the image libraries the JDK
-# carries its own copies of. The version is the release's - the GA
-# tag is build 2 - not marked "internal", with "threados" after it
-# (25.0.5.1+2-threados)
+# carries its own copies of - but FreeType, which is the one built for
+# the system's libraries (LIBS64_FT_A), whole: the JDK's copy leaves
+# out what the JDK does not call, and Minecraft's text goes through
+# LWJGL, which wants every function it binds - FreeType's cache, its
+# BDF fonts - in java (link-java.sh, below). The version is the
+# release's - the GA tag is build 2 - not marked "internal", with
+# "threados" after it (25.0.5.1+2-threados)
 JDK_CONFIGURE := --openjdk-target=$(TCPU)-linux-musl \
                  --with-boot-jdk=$(BOOT_JDK) --with-build-jdk=$(BOOT_JDK) \
                  --with-jvm-variants=server --with-debug-level=release \
@@ -2863,7 +2868,7 @@ JDK_CONFIGURE := --openjdk-target=$(TCPU)-linux-musl \
                  --with-zlib=bundled --with-libjpeg=bundled \
                  --with-giflib=bundled --with-libpng=bundled \
                  --with-lcms=bundled --with-harfbuzz=bundled \
-                 --with-freetype=bundled \
+                 --with-freetype=system \
                  --with-fontconfig-include=$(abspath $(LIBS64))/include \
                  --without-version-pre --with-version-build=2 \
                  --with-version-opt=threados
@@ -2914,10 +2919,13 @@ $(JDK_CXX_EH): apps/java/jdk-cc.in $(TOS_CC_EH) $(TOS_CXX) | $(LIBSTDCXX)
 # Run with JAVA_TOOL_OPTIONS and _JAVA_OPTIONS unset: the boot JDK
 # prints a line about either on every start, and configure reads what
 # it prints. Fontconfig's headers are only read (the font manager is
-# built against them), so they need to be there, not to be older.
-$(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS) | $(FONTCONFIG_A)
+# built against them), so they need to be there, not to be older; so
+# are FreeType's, which configure finds with pkg-config - among the
+# system's libraries, not this machine's.
+$(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS) | $(FONTCONFIG_A) \
+                     $(LIBS64_FT_A)
 	rm -rf $(JDK_OUT) && mkdir -p $(JDK_OUT)
-	cd $(JDK_OUT) && env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS \
+	cd $(JDK_OUT) && env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(LIBS64_PC) \
 	    bash $(abspath $(JDK_SRC))/configure $(JDK_CONFIGURE) \
 	    --with-extra-cflags=-I$(abspath apps/java/include) \
 	    --with-extra-cxxflags=-I$(abspath apps/java/include) \
@@ -2939,20 +2947,24 @@ $(JDK_OUT)/spec.gmk: $(JDK_DIR)/unpacked.stamp $(JDK_TOOLS) | $(FONTCONFIG_A)
 # with (the file it keeps of it) and with what a Java game needs of
 # native code after it: LWJGL's, GLFW and OSMesa (LWJGL_LINK, below).
 # A program on ThreadOS cannot load them as the shared libraries they
-# are elsewhere, so java carries them. That link is made each time:
-# OpenJDK's make knows nothing of the C library or of these, and java
-# has to have the ones there are now.
+# are elsewhere, so java carries them - and FreeType whole, where the
+# JDK's command takes from it only what the JDK calls. That link is
+# made each time: OpenJDK's make knows nothing of the C library or of
+# these, and java has to have the ones there are now.
 $(JDK_SDK)/done.stamp: $(JDK_OUT)/spec.gmk $(LIBC64) $(BUILD)/libc64/cxxrt.o \
-                       $(BUILD)/libc64/cxxrt-eh.o $(JDK_CXX_EH)
+                       $(BUILD)/libc64/cxxrt-eh.o $(JDK_CXX_EH) $(LIBS64_FT_A) \
+                       $(LIBPNG_A)
 	env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(MAKE) -C $(JDK_OUT) \
 	    static-jdk-image LOG=warn > $(JDK_DIR)/make.log 2>&1 || \
 	    { tail -60 $(JDK_DIR)/make.log; exit 1; }
 	{ sed -e 's| -o [^ ]*/launcher/java | -o $(abspath $(JDK_DIR))/java |' \
 	      -e 's|^[^ ]*/tools/jdk-c++ |$(abspath $(JDK_CXX_EH)) |' \
+	      -e 's| -lfreetype | -Wl,--whole-archive $(abspath $(LIBS64_FT_A)) -Wl,--no-whole-archive |' \
 	    $(JDK_OUT)/support/static-native/launcher/BUILD_LAUNCHER_java_run_ld.cmdline | \
 	    tr -d '\n'; echo " $(LWJGL_LINK)"; } > $(JDK_DIR)/link-java.sh
 	grep -q -- ' -o $(abspath $(JDK_DIR))/java ' $(JDK_DIR)/link-java.sh
 	grep -q '^$(abspath $(JDK_CXX_EH)) ' $(JDK_DIR)/link-java.sh
+	grep -q -- '--whole-archive $(abspath $(LIBS64_FT_A)) ' $(JDK_DIR)/link-java.sh
 	rm -f $(JDK_DIR)/java && sh $(JDK_DIR)/link-java.sh > $(JDK_DIR)/link-java.log 2>&1 || \
 	    { grep -v '^Removed property' $(JDK_DIR)/link-java.log | tail -30; exit 1; }
 	rm -rf $(JDK_SDK)
@@ -2982,11 +2994,12 @@ java: $(JDK_SDK)/done.stamp
 # same release's, and the same as the source's - so that LWJGL need not
 # wait for OpenJDK's sources to be unpacked, or be built again with them.
 #
-# The Java half, lwjgl.jar - the core, GLFW, OpenGL, OpenAL, stb and
-# tinyfd, compiled as LWJGL's own build compiles them: Java 8 with the
-# core's Java 11, 17 and 25 classes in META-INF/versions, those of 25
-# calling native code through java.lang.foreign - is for t_lwjgl,
-# compiled with the JDK this build runs on; a program brings its own
+# The Java half, lwjgl.jar - the core, GLFW, OpenGL, OpenAL, stb,
+# tinyfd, FreeType and jemalloc, compiled as LWJGL's own build compiles
+# them: Java 8 with the core's Java 11, 17 and 25 classes in
+# META-INF/versions, those of 25 calling native code through
+# java.lang.foreign - is for t_lwjgl and t_mcnatives, compiled with
+# the JDK this build runs on; a program brings its own
 # LWJGL jars, as Minecraft does. Their sources name JSpecify's
 # annotations, declared for the compiler in apps/lwjgl/jspecify and not
 # put in the jar.
@@ -3003,16 +3016,17 @@ LWJGL_CFLAGS := -std=gnu11 -O2 -pthread -Wall -DNDEBUG -DLWJGL_LINUX \
                 -I$(LWJGL_M)/core/src/main/c -I$(LWJGL_M)/core/src/main/c/linux
 # What java is linked with after the JDK. Whole archives, for nothing
 # in the JDK calls them: a program reaches them by name, through dlsym
-# on java itself. So does LWJGL's OpenAL binding, which has no native
-# code - OpenAL Soft's functions are all in the table its
-# alcGetProcAddress keeps, and asking for that one brings in every
-# other; the whole of its archive would bring in its own printing of
-# numbers too, and libstdc++'s of _Float128, which wants glibc's
-# strfromf128. libstdc++'s members that cxxrt-eh.o (linked after
+# on java itself - LWJGL's, GLFW, and what Minecraft loads besides,
+# jemalloc and JNA's jnidispatch (below). So does LWJGL's OpenAL
+# binding, which has no native code - OpenAL Soft's functions are all
+# in the table its alcGetProcAddress keeps, and asking for that one
+# brings in every other; the whole of its archive would bring in its
+# own printing of numbers too, and libstdc++'s of _Float128, which
+# wants glibc's strfromf128. libstdc++'s members that cxxrt-eh.o (linked after
 # these) also defines are taken from cxxrt-eh.o, as for every Mesa
 # program.
 LWJGL_LINK    = -Wl,--whole-archive $(abspath $(LWJGL_A)) $(abspath $(GLFW_A)) \
-                -Wl,--no-whole-archive \
+                $(abspath $(JEMALLOC_A)) $(abspath $(JNA_O)) -Wl,--no-whole-archive \
                 -Wl,-u,alcGetProcAddress $(abspath $(OPENAL_A)) \
                 $$($(LIBS64_PC) pkg-config --static --libs osmesa) \
                 $(abspath $(LIBFFI_A)) -Wl,--allow-multiple-definition
@@ -3064,6 +3078,7 @@ $(LWJGL_JAR): $(LWJGL_SRC)/unpacked.stamp $(wildcard apps/lwjgl/jspecify/org/jsp
 	     $$m/opengl/src/main/java $$m/opengl/src/generated/java \
 	     $$m/openal/src/main/java $$m/openal/src/generated/java \
 	     $$m/stb/src/generated/java $$m/tinyfd/src/generated/java \
+	     $$m/freetype/src/generated/java $$m/jemalloc/src/generated/java \
 	     -name '*.java' ! -name module-info.java ! -name GLFWVulkan.java \
 	     | LC_ALL=C sort > $$j/sources.txt; \
 	$(LWJGL_JAVAC) -source 8 -target 8 -d $$j/jar -cp $$j/ann @$$j/sources.txt; \
@@ -3083,6 +3098,111 @@ $(LWJGL_JAR): $(LWJGL_SRC)/unpacked.stamp $(wildcard apps/lwjgl/jspecify/org/jsp
 	    -C $(LWJGL_DIR)/java/jar .
 
 lwjgl: $(LWJGL_A) $(LWJGL_JAR)
+
+# --- jemalloc -----------------------------------------------------------
+# jemalloc 5.4.0 (third_party/README.md), the allocator LWJGL gives a
+# program's native memory to (MemoryUtil) when the program brings
+# LWJGL's jemalloc jar, as Minecraft does. LWJGL opens it by the path
+# the JDK names (apps/java/patches/lwjgl-jemalloc-path.patch says why)
+# and looks its functions up by the names LWJGL's own build gives
+# them, with je_ in front - which also keeps them apart
+# from the C library's malloc, which java itself goes on using. It
+# allocates in ThreadOS's 4 KiB pages; jemalloc's C++ operators and
+# its use of dlsym are left out, for java has an operator new of its
+# own and nothing for jemalloc to look up.
+JEMALLOC_VER := 5.4.0
+JEMALLOC_TAR := third_party/jemalloc/jemalloc-$(JEMALLOC_VER).tar.bz2
+JEMALLOC_DIR := $(BUILD)/jemalloc
+JEMALLOC_A   := $(JEMALLOC_DIR)/lib/libjemalloc.a
+
+$(JDK_SDK)/done.stamp: $(JEMALLOC_A)
+
+$(JEMALLOC_A): $(JEMALLOC_TAR) $(TOS_CC) $(LIBC64)
+	rm -rf $(JEMALLOC_DIR) && mkdir -p $(JEMALLOC_DIR)
+	tar -xf $< -C $(JEMALLOC_DIR) --strip-components=1
+	cd $(JEMALLOC_DIR) && ./configure --host=$(THOST) \
+	    --build=x86_64-pc-linux-gnu CC=$(abspath $(TOS_CC)) CFLAGS=-O2 \
+	    --with-jemalloc-prefix=je_ --with-lg-page=12 --disable-cxx \
+	    --disable-libdl > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+	$(MAKE) -C $(JEMALLOC_DIR) build_lib_static > $(JEMALLOC_DIR)/make.log 2>&1 \
+	    || { tail -40 $(JEMALLOC_DIR)/make.log; exit 1; }
+
+jemalloc: $(JEMALLOC_A)
+
+# --- JNA ----------------------------------------------------------------
+# JNA 5.17.0 (third_party/README.md): Java calling C libraries with no
+# JNI code of their own - Minecraft's system report does (OSHI), and
+# its narrator. Its native half, jnidispatch, is linked into java
+# (LWJGL_LINK) and found there as a library built in
+# (apps/jna/builtin.c), which JNA asks the JDK for by name
+# (apps/java/patches/jna-system-library.patch); its calls go through
+# libffi (LIBFFI_A). It is compiled as JNA's build compiles it for
+# Linux, less JAWT (AWT's windows, which a headless JDK has not got),
+# with the version JNA's Java half checks it for and the checksum of
+# its API that JNA's build file holds; its JNI headers are written by
+# javac from JNA's classes, as JNA's build has them written. Of its
+# symbols only its JNI functions and JNI_OnLoad_jnidispatch stay
+# global: the rest - toNative, new_object, throwByName - are names
+# java's other libraries could have as well.
+#
+# The Java half, jna.jar, with the versions JNA's build writes into
+# Version.java, is for t_mcnatives; a program brings its own, as
+# Minecraft does.
+JNA_VER    := 5.17.0
+JNA_TAR    := third_party/jna/jna-$(JNA_VER).tar.xz
+JNA_DIR    := $(BUILD)/jna
+JNA_SRC    := $(JNA_DIR)/jna-$(JNA_VER)
+JNA_O      := $(JNA_DIR)/jnidispatch.o
+JNA_JAR    := $(JNA_DIR)/jna.jar
+JNA_PROP    = sed -n 's|.*<property name="$(1)" value="\([^"]*\)".*|\1|p' \
+                  $(JNA_SRC)/common.xml
+JNA_NATIVE  = $$($(call JNA_PROP,jni.major)).$$($(call JNA_PROP,jni.minor)).$$($(call JNA_PROP,jni.revision))
+JNA_CFLAGS := -O2 -fno-omit-frame-pointer -fno-strict-aliasing -w -D_REENTRANT \
+              -DHAVE_PROTECTION -DNO_JAWT -I$(JNA_DIR)/java/h \
+              -I$(BOOT_JDK)/include -I$(BOOT_JDK)/include/linux
+
+$(JDK_SDK)/done.stamp: $(JNA_O)
+
+$(JNA_SRC)/unpacked.stamp: $(JNA_TAR)
+	rm -rf $(JNA_SRC) && mkdir -p $(JNA_DIR)
+	tar -C $(JNA_DIR) -xf $<
+	touch $@
+
+$(JNA_DIR)/classes.stamp: $(JNA_SRC)/unpacked.stamp
+	rm -rf $(JNA_DIR)/java && mkdir -p $(JNA_DIR)/java/classes $(JNA_DIR)/java/h
+	set -e; j=$(JNA_DIR)/java; n=$(JNA_NATIVE); \
+	v=$$($(call JNA_PROP,jna.major)).$$($(call JNA_PROP,jna.minor)).$$($(call JNA_PROP,jna.revision)); \
+	test "$$v" = $(JNA_VER); \
+	sed -e "s|VERSION = \"TEMPLATE\"|VERSION = \"$$v\"|" \
+	    -e "s|VERSION_NATIVE = \"TEMPLATE\"|VERSION_NATIVE = \"$$n\"|" \
+	    $(JNA_SRC)/src/com/sun/jna/Version.java > $$j/Version.java; \
+	test $$(grep -c "= \"$$v\";\|= \"$$n\";" $$j/Version.java) = 2; \
+	find $(JNA_SRC)/src -name '*.java' ! -path '*/com/sun/jna/Version.java' \
+	    | LC_ALL=C sort > $$j/sources.txt; \
+	echo $$j/Version.java >> $$j/sources.txt; \
+	$(LWJGL_JAVAC) --release 8 -d $$j/classes -h $$j/h @$$j/sources.txt
+	touch $@
+
+$(JNA_O): $(JNA_DIR)/classes.stamp apps/jna/builtin.c $(LIBFFI_A) $(TOS_CC) $(LIBC64)
+	rm -rf $(JNA_DIR)/obj && mkdir -p $(JNA_DIR)/obj
+	set -e; o=$(JNA_DIR)/obj; n=$(JNA_NATIVE); \
+	c=$$($(call JNA_PROP,jni.md5)); test -n "$$c"; \
+	for f in dispatch callback; do \
+	    $(TOS_CC) $(JNA_CFLAGS) -DJNA_JNI_VERSION="\"$$n\"" -DCHECKSUM="\"$$c\"" \
+	        -DJNI_OnLoad=jnidispatch_JNI_OnLoad -DJNI_OnUnload=jnidispatch_JNI_OnUnload \
+	        -c $(JNA_SRC)/native/$$f.c -o $$o/$$f.o; \
+	done
+	$(TOS_CC) $(JNA_CFLAGS) -Wall -c apps/jna/builtin.c -o $(JNA_DIR)/obj/builtin.o
+	$(CC) -r -nostdlib -o $(JNA_DIR)/obj/jnidispatch.o $(JNA_DIR)/obj/dispatch.o \
+	    $(JNA_DIR)/obj/callback.o $(JNA_DIR)/obj/builtin.o
+	$(OBJCOPY) -w --keep-global-symbol='Java_com_sun_jna_*' \
+	    --keep-global-symbol='JNI_On*_jnidispatch' $(JNA_DIR)/obj/jnidispatch.o $@
+
+$(JNA_JAR): $(JNA_DIR)/classes.stamp
+	rm -f $@ && env -u JAVA_TOOL_OPTIONS -u _JAVA_OPTIONS $(BOOT_JDK)/bin/jar \
+	    --create --file $@ -C $(JNA_DIR)/java/classes .
+
+jna: $(JNA_O) $(JNA_JAR)
 
 # VERSION orders signed updates monotonically. VERSION_LABEL is the
 # SemVer-style version shown to people; releases stay in the 0.x

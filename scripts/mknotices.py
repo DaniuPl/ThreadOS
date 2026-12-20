@@ -147,6 +147,11 @@ SOURCES = {
         ("modules/lwjgl/stb/src/main/c/stb_image.h", "comment"),
         ("modules/lwjgl/core/src/main/c/dependencies/miniz/miniz.c",
          "comment"))],
+    "jemalloc": [("jemalloc/jemalloc-*.tar.bz2", "COPYING", "file")],
+    # JNA is Apache-2.0 or LGPL-2.1, as LICENSE says; ThreadOS takes it
+    # under the Apache licence, whose text is AL2.0
+    "jna": [("jna/jna-*.tar.xz", "LICENSE", "file"),
+            ("jna/jna-*.tar.xz", "AL2.0", "file")],
     "llvm": [("llvm/llvm-project-*.src.tar.xz", p, "file") for p in (
         "llvm/LICENSE.TXT",
         "llvm/lib/Support/COPYRIGHT.regex",

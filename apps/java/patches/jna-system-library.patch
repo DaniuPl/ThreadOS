@@ -1,0 +1,27 @@
+JNA loads its native half through System.loadLibrary on ThreadOS
+
+JNA (com.sun.jna.Native) finds jnidispatch on jna.boot.library.path,
+then - only where the property jna.nosys is false - through
+System.loadLibrary("jnidispatch"), and otherwise unpacks the copy in
+its jar to a temporary file and loads that. ThreadOS loads no shared
+library: jnidispatch is linked into java (apps/jna), and the JDK takes
+a library for built in by its name, which System.loadLibrary has and
+the temporary file has not. Linux distributions that package JNA
+point it at their own copy the same way. A program that sets
+jna.nosys itself still gets its own value.
+
+--- a/src/java.base/share/classes/jdk/internal/util/SystemProps.java
++++ b/src/java.base/share/classes/jdk/internal/util/SystemProps.java
+@@ -130,6 +130,12 @@
+         putIfAbsent(props, "sun.cpu.isalist", raw.propDefault(Raw._sun_cpu_isalist_NDX));
+         putIfAbsent(props, "sun.cpu.endian", raw.propDefault(Raw._sun_cpu_endian_NDX));
+ 
++        // ThreadOS: JNA's native half is linked into java, and only
++        // System.loadLibrary finds it there. JNA asks for it so only
++        // where jna.nosys is false; by default it unpacks the copy in
++        // its jar, a shared library nothing here can load.
++        putIfAbsent(props, "jna.nosys", "false");
++
+         /* Construct i18n related options */
+         fillI18nProps(props,"user.language", raw.propDefault(Raw._display_language_NDX),
+                 raw.propDefault(Raw._format_language_NDX));

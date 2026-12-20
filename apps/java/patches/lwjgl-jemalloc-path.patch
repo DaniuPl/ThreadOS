@@ -1,0 +1,33 @@
+LWJGL opens jemalloc by a path on ThreadOS, as java carries it
+
+LWJGL takes jemalloc for its allocator when it can load it, and it
+loads it while it sets that allocator up. A Minecraft launcher on
+ThreadOS unpacks no native library (there are none for it), so
+LWJGL finds jemalloc only by asking the system for libjemalloc.so -
+and then asks where the library it got lies, through
+SharedLibraryUtil.getLibraryPath, which allocates its answer with the
+allocator not yet set: a NullPointerException, jemalloc's class
+left unusable, and the C library's malloc in its place. Given a path
+(org.lwjgl.system.jemalloc.libname), LWJGL opens that and asks
+nothing more. The path is where the JDK's own libraries lie, which
+java carries the same way: dlopen gives the program itself for
+libjemalloc.so wherever it is asked for (apps/lwjgl/builtin.c), so
+no file is read. A program that sets the property itself still gets
+its own value.
+
+--- a/src/java.base/share/classes/jdk/internal/util/SystemProps.java
++++ b/src/java.base/share/classes/jdk/internal/util/SystemProps.java
+@@ -74,6 +74,13 @@
+         putIfAbsent(props, "user.dir", raw.propDefault(Raw._user_dir_NDX));
+         putIfAbsent(props, "user.name", raw.propDefault(Raw._user_name_NDX));
+
++        // ThreadOS: jemalloc is linked into java. Found by its bare name
++        // LWJGL asks for its path, allocating with an allocator it is
++        // still setting up - jemalloc - and gives up on it; by a path it
++        // does not ask (the patch's header says more)
++        putIfAbsent(props, "org.lwjgl.system.jemalloc.libname",
++                javaHome + "/lib/libjemalloc.so");
++
+         // Platform defined encodings cannot be overridden on the command line
+         put(props, "sun.jnu.encoding", raw.propDefault(Raw._sun_jnu_encoding_NDX));
+         String nativeEncoding = raw.propDefault(Raw._native_encoding_NDX);

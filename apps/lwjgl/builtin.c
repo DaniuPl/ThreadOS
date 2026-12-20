@@ -55,10 +55,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad_lwjgl_tinyfd(JavaVM *vm, void *reserved)
 
 /* The libraries LWJGL opens with dlopen and finds functions in with
    dlsym, by the names it asks for on Linux, as its jars carry them or
-   as a system has them: GLFW, OpenGL through OSMesa, and OpenAL Soft,
-   all linked into java. dlopen gives the program itself for these
-   (libc/overlay/src/ldso/dlopen.c), and dlsym finds their functions in
-   the program's table of its own symbols. */
+   as a system has them: GLFW, OpenGL through OSMesa, OpenAL Soft,
+   FreeType and jemalloc, all linked into java. dlopen gives the
+   program itself for these (libc/overlay/src/ldso/dlopen.c), and dlsym
+   finds their functions in the program's table of its own symbols. */
 const char *const __tos_libraries[] = {
     "libglfw.so",
     "libGL.so.1",
@@ -67,5 +67,9 @@ const char *const __tos_libraries[] = {
     "libOSMesa.so",
     "libopenal.so",
     "libopenal.so.1",
+    "libfreetype.so",
+    "libfreetype.so.6",
+    "libjemalloc.so",
+    "libjemalloc.so.2",
     0
 };
