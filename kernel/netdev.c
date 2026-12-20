@@ -208,6 +208,9 @@ void netdev_dhcp_result(int answered)
 {
     if (nic == primary)
         gave_up = !answered;
+    /* The network layer saw nothing for it: what the card saw */
+    if (!answered && nic == NIC_RTL8168)
+        rtl8168_report();
 }
 
 int netdev_choose(void)

@@ -15,11 +15,13 @@ Here the card's only cable leads to this test, which plays the router:
 192.168.77.1, handing out 192.168.77.50, frame by frame over a socket.
 
   at first the router does not answer DHCP: for each request it sends
-  an ARP question and a UDP datagram to the card's MAC for another
-  address (192.168.77.99). The system takes the fallback address and
+  an ARP question, a UDP datagram to the card's MAC for another
+  address (192.168.77.99), and a broadcast of neither kind (0x8899, a
+  switch's loop check). The system takes the fallback address and
   says what it received: the ARP, and IPv4 for other addresses, with
   the last one's addresses and ports - what tells, from a laptop's
   screen, answers that come and are not taken from none coming at all
+  - and the last frame of another kind, by its type and addresses
 
   then it answers, to the card's MAC and 192.168.77.50, with the
   broadcast flag of the request set and ignored: the lease is taken,
@@ -180,6 +182,8 @@ class Router:
                 self.send(ethernet(chaddr, udp_packet(ROUTER, 5353,
                                                       ELSEWHERE, 9999,
                                                       b"not for you")))
+                self.send(ethernet(b"\xff" * 6, b"\x23" + b"\0" * 45,
+                                   0x8899))
             return
         if kind not in (1, 3):
             return
@@ -235,6 +239,11 @@ def main():
         check("and the last of those, by its addresses and ports",
               "the last from %s to %s, UDP 5353 to 9999"
               % (dotted(ROUTER), dotted(ELSEWHERE)) in line)
+        check("and the last frame of another kind, by its type and "
+              "addresses",
+              m is not None and int(m.group(4)) >= 1 and
+              "the last of another kind type 8899 from %s to everybody)"
+              % ":".join("%02x" % b for b in ROUTER_MAC) in line)
 
         print("--- the router answers, to the address it offers ---")
         router.answering = True

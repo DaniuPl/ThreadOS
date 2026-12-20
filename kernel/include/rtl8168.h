@@ -24,5 +24,8 @@ uint32_t rtl8168_rx_packets(void);
 uint32_t rtl8168_tx_packets(void);
 int rtl8168_poll(void);
 int rtl8168_link(void);            /* 1 = a cable, and the other end answers */
+/* Says in the log what the card itself counted - frames sent, received,
+   missed, failed - and what it handed back; for when nobody answers */
+void rtl8168_report(void);
 
 #endif

@@ -820,6 +820,9 @@ void net_rx(const uint8_t *frame, uint16_t len)
         handle_ip(payload, payload_len, frame + 6);
     } else {
         seen.other++;
+        seen.other_type = type;
+        memcpy(seen.other_dst, frame, 6);
+        memcpy(seen.other_src, frame + 6, 6);
         rx_dropped++;
     }
 }
@@ -827,6 +830,13 @@ void net_rx(const uint8_t *frame, uint16_t len)
 void net_rx_kinds(struct net_rx_kinds *k)
 {
     *k = seen;
+}
+
+void net_print_mac(const uint8_t *mac)
+{
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 6; i++)
+        printk("%s%c%c", i ? ":" : "", hex[mac[i] >> 4], hex[mac[i] & 15]);
 }
 
 /* --- ping --------------------------------------------------------------- */

@@ -63,15 +63,20 @@ int net_udp_pending(int sock, int owner);
 /* Bytes of the frames received and sent since start */
 void net_bytes(uint64_t *rx, uint64_t *tx);
 
-/* The frames received since start, by kind, and the last IPv4 packet
-   that was for another address (with its ports for UDP and TCP) */
+/* The frames received since start, by kind, the last IPv4 packet
+   that was for another address (with its ports for UDP and TCP), and
+   the last frame of another kind than ARP and IPv4 */
 struct net_rx_kinds {
     uint32_t arp, ip, ip_others, other;
     uint32_t last_src, last_dst;
     uint8_t last_proto;
     uint16_t last_sport, last_dport;
+    uint16_t other_type;
+    uint8_t other_src[6], other_dst[6];
 };
 void net_rx_kinds(struct net_rx_kinds *k);
+/* aa:bb:cc:dd:ee:ff */
+void net_print_mac(const uint8_t *mac);
 
 int net_udp_send(int sock, int owner, uint32_t ip, uint16_t port,
                  const void *data, uint16_t len);

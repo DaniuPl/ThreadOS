@@ -7,16 +7,24 @@ Realtek's description of it rather than from the driver, and the
 driver's own source, compiled as it is with the address and
 undefined-behaviour sanitizers, is run against it.
 
-Twice: as an 8168B, the PHY up and behind PHYAR, and as an 8168GU -
-the generation of 2015 laptops - its PHY powered down and behind OCP,
-and its receiving gated until the driver opens it. Each time: the
-card started, its address read, the PHY powered up only where it was
-down; a hundred frames sent through a ring of 32 reach the wire whole
-and in order, a short one padded; a hundred received through a ring of
-64 reach the network code whole and in order, those for other
-addresses filtered out by the card as the driver set it; a frame with
-a bad CRC dropped; a burst larger than the ring losing only what did
-not fit.
+Three times: as an 8168B, the PHY up and behind PHYAR; as an 8168G,
+and as an 8168GU - the generation of 2015 laptops - its PHY powered
+down and behind OCP. The two G chips start as firmware leaves them for
+wake-on-LAN: receiving gated, "out of band" (their own controller
+holding the MAC, and sending nothing until the driver has taken it
+back and had the shared FIFO laid out again, in that order), ASPM on.
+Each time: the card started, its address read, the PHY powered up only
+where it was down; what Linux's r8169 writes to such a card - C+
+command, ASPM off on the link and in the chip, FIFO sizes, pause
+thresholds, the packet filter reset, the PCIe PHY table of the chip's
+version - written; a hundred frames sent through a ring of 32 reach
+the wire whole and in order, a short one padded; a hundred received
+through a ring of 64 reach the network code whole and in order, those
+for other addresses filtered out by the card as the driver set it; a
+frame with a bad CRC dropped; a burst larger than the ring losing only
+what did not fit; and the report a failed DHCP leaves in the log - the
+frames the card handed back, its status bits, and its own counts from
+the tally it writes into memory - matching what the model counted.
 
 The kernel images given on the command line are not needed; the test
 runs on the host.
@@ -74,6 +82,7 @@ def main():
         if not binary:
             return summary()
         for chip, bmcr, name in (("380", "1140", "8168B, its PHY up"),
+                                 ("4c0", "1140", "8168G, its PHY up"),
                                  ("509", "1940", "8168GU, its PHY down")):
             try:
                 out = subprocess.run([binary, chip, bmcr],

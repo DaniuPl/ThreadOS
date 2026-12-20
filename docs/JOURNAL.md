@@ -16302,3 +16302,54 @@ works and is checked by `make test`.
       control: the driver from before against the new model, 35
       checks fail - BT_CONFIG 0x17 in every scenario, and no channel
       in the joining line.
+
+- [x] **Cable: the 8168GU started as Linux starts it, and what the card counted in the log**
+      (kernel/rtl8168.c, kernel/netdev.c, kernel/net.c, kernel/dhcp.c,
+      tests/hw/rtl8168_model.c, scripts/tests/t_rtl8168.py,
+      scripts/tests/t_dhcpunicast.py)
+      With the DHCP fix of 2537935 the laptop's RTL8168GU (chip 509)
+      still got no address, and the new breakdown said why it was not
+      that: over six retries 31 frames came in - 0 ARP, 2 IPv4, none
+      for another address, 29 of other kinds - so no answer was ever
+      sent to it at all. Frames came in; nothing the
+      card sent was answered. The driver did for the 8168G only the
+      two things a card that merely sends and receives seemed to need
+      (the receive gate, the PHY's power); Linux's r8169 does much more
+      to it, before the reset and at start, and most of it bears on
+      the transmit side: it takes the MAC back from the chip's own
+      controller when firmware left it "out of band" for wake-on-LAN
+      (NOW_IS_OOB in MCU), has the FIFO the receiver and transmitter
+      share laid out again (OCP 0xE8DE, two steps, each waited for),
+      sets the FIFO sizes, pause thresholds, packet filter and the
+      rest of rtl_hw_start_8168g through ERI, the PCIe PHY table of
+      the chip's version, the C+ command masked of what firmware left
+      (debug output, ASF), the early transmit threshold (0x27 rather
+      than the older chips' 0x3F), interrupt coalescing off, ASPM L1
+      off on the PCIe link and ASPM and clock requests off in the chip
+      ("can even harm bus communication" on the 8168GU), and which
+      events bring the link out of L1. The driver now does all of
+      that (the ASPM entry latency apart: ASPM stays off). Which of
+      it was missing on the laptop is not known yet, so the log now
+      says: at start, how the card was found (out of band or not, the
+      C+ command, ASPM L1 on the link, whether the FIFO list came
+      ready), and each time DHCP gets no answer, how many frames the
+      card handed back, the status bits it raised, and its own tally
+      counters - frames sent, send errors, aborts, collisions,
+      received, missed, to us, broadcast - which it writes into memory
+      when asked (DTCCR). The DHCP line also names the last frame of
+      another kind than ARP and IPv4, by type and addresses, to tell
+      a switch's loop checks from frames misread.
+      Test: the chip model (t_rtl8168) gains MCU, the MAC's OCP, ERI,
+      EPHY, the tally dump and a PCI Express capability; the 8168G and
+      8168GU start out of band, and send nothing - their descriptors
+      stay theirs - until the MAC is taken back and the list laid out
+      after it, in that order. That is the model's assumption, from
+      what Linux does and what the laptop showed, not Realtek's word.
+      The values written are checked against Linux's, copied into the
+      model, and the report against the model's own counts; three
+      chips (8168B, 8168G, 8168GU), 83 checks pass. t_dhcpunicast
+      sends a broadcast of type 0x8899 and checks it is named (91 with
+      t_rtl8168); netswitch, dhcplink and net64 pass. Negative control:
+      the driver from before against the new model, 37 checks fail -
+      the G chips send nothing, none of Linux's values written, and no
+      report.

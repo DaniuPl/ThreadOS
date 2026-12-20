@@ -285,6 +285,19 @@ static void say_counts(void)
         else
             printk(", protocol %u", k.last_proto);
     }
+    /* Neither ARP nor IPv4 on a home network: a switch's loop check, a
+       powerline adapter, IPv6 - or frames misread. Which, the last one
+       says. */
+    if (k.other) {
+        static const uint8_t all[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+        printk("; the last of another kind type %x from ", k.other_type);
+        net_print_mac(k.other_src);
+        printk(" to ");
+        if (!memcmp(k.other_dst, all, 6))
+            printk("everybody");
+        else
+            net_print_mac(k.other_dst);
+    }
     printk(")");
 }
 

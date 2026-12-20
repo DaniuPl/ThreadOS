@@ -15,7 +15,19 @@
  *   broadcast, our address, never another's;
  *   the PHY behind PHYAR on the older chips and behind OCP from the
  *   8168G on (each ignores the other road), possibly powered down;
- *   from the 8168G on, receiving gated until MISC says otherwise.
+ *   from the 8168G on, receiving gated until MISC says otherwise;
+ *   the 8168G and later found as firmware leaves them for wake-on-LAN:
+ *   "out of band" (NOW_IS_OOB in MCU), the chip's own controller
+ *   holding the MAC. Such a chip sends nothing - its transmit
+ *   descriptors stay its own - until the driver has taken the MAC back
+ *   and then had the shared FIFO's list laid out again (OCP 0xE8DE:
+ *   bit 14 cleared, ready waited for, bit 15 set), the order Linux's
+ *   rtl_hw_init_8168g keeps. That is the assumption the laptop's
+ *   8168GU suggested: frames came in, nothing sent was ever answered;
+ *   the extended (ERI), MAC OCP and PCIe PHY (EPHY) registers, and the
+ *   values Linux's r8169 writes there, copied here from r8169_main.c;
+ *   the tally counters the chip writes into memory when asked (DTCCR);
+ *   a PCI Express capability whose Link Control has ASPM L1 on.
  *
  * Usage: rtl8168_model <chip version, hex> <initial BMCR, hex>
  * Prints "ok: ..." or "FAIL: ..." per check.
@@ -25,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "include/pci.h"
 #include "include/rtl8168.h"
@@ -45,6 +58,26 @@ static int phy_writes;
 static uint32_t phy_reply;         /* what PHYAR/OCP read back */
 static unsigned rx_at, tx_at;      /* where the card is in each ring */
 static int missed, filtered;
+
+/* The 8168G and later: MCU, the MAC's OCP registers, ERI, EPHY */
+#define MCU_OOB      0x80
+#define MCU_RXTX     0x30
+#define MCU_LL_READY 0x02
+static uint16_t mac_ocp[0x8000];   /* by address / 2 */
+static uint32_t ocp_reply;
+static int ll_wait;                /* MCU reads before the list is ready */
+static int ll_step, ll_waited, ll_ok;
+static uint8_t eri[0x400];
+static int pf_cleared, pf_reset;   /* the packet filter, off and on again */
+static uint16_t ephy[32];
+static int stray_ephy;
+
+/* What the card counts, for the tally dump */
+static uint32_t c_tx, c_rx, c_rx_err, c_missed, c_unicast, c_bcast;
+
+/* PCI configuration space: a capability list ending in PCI Express */
+static uint32_t cfg[64];
+static int stray_cfg;
 
 static const uint8_t card_mac[6] = { 0x00, 0xE0, 0x4C, 0x68, 0x01, 0x02 };
 
@@ -79,6 +112,8 @@ static void transmit(void)
 {
     if (!(regs[0x37] & 0x04))
         return;                        /* the transmitter is off */
+    if (g_family && ((regs[0xD3] & MCU_OOB) || !ll_ok))
+        return;                        /* out of band, or no FIFO list */
     struct desc *t = ring(0x20);
     for (;;) {
         struct desc *d = &t[tx_at];
@@ -89,6 +124,8 @@ static void transmit(void)
         if (whole && phy_up() && wire_n < 512) {
             memcpy(wire[wire_n], (void *)(uintptr_t)d->addr, len);
             wire_len[wire_n++] = (uint16_t)len;
+            c_tx++;
+            regs[0x3E] |= 0x04;        /* TOK */
         }
         int eor = (d->opts1 >> 30) & 1;
         d->opts1 &= ~(1u << 31);
@@ -118,6 +155,7 @@ static void arrive(const uint8_t *f, uint16_t len, int bad_crc)
     struct desc *d = &r[rx_at];
     if (!(d->opts1 & (1u << 31))) {
         missed++;                      /* the driver has not given it back */
+        c_missed++;
         return;
     }
     uint32_t size = d->opts1 & 0x3FFF;
@@ -125,7 +163,19 @@ static void arrive(const uint8_t *f, uint16_t len, int bad_crc)
     uint32_t rms = regs[0xDA] | regs[0xDB] << 8;
     if ((uint32_t)len + 4 > size || (uint32_t)len + 4 > rms) {
         missed++;
+        c_missed++;
         return;
+    }
+    if (bad_crc) {
+        c_rx_err++;
+        regs[0x3E] |= 0x02;            /* RER */
+    } else {
+        c_rx++;
+        if (bcast)
+            c_bcast++;
+        else
+            c_unicast++;
+        regs[0x3E] |= 0x01;            /* ROK */
     }
     memcpy((void *)(uintptr_t)d->addr, f, len);
     memset((uint8_t *)(uintptr_t)d->addr + len, 0xCC, 4);     /* the CRC */
@@ -145,6 +195,13 @@ uint32_t model_in(uint16_t port, int size)
         regs[0x6C] = phy_up() ? 0x13 : 0x00;   /* link, 1000, full */
     if (r == 0x60 || r == 0xB8)
         return phy_reply;
+    if (r == 0xB0)
+        return ocp_reply;
+    if (r == 0xD3 && g_family && ll_wait > 0 && --ll_wait == 0) {
+        regs[0xD3] |= MCU_LL_READY;
+        if (ll_step == 1)
+            ll_waited = 1;
+    }
     uint32_t v = 0;
     for (int i = 0; i < size; i++)
         v |= (uint32_t)regs[r + i] << (8 * i);
@@ -171,6 +228,87 @@ static void phy_access(uint32_t v, int ocp)
     }
 }
 
+static void mac_ocp_write(uint32_t reg, uint16_t v)
+{
+    mac_ocp[reg / 2] = v;
+    if (reg != 0xE8DE)
+        return;
+    /* The list is laid out again: not ready for a few looks */
+    regs[0xD3] &= ~MCU_LL_READY;
+    ll_wait = 3;
+    if (v & 0x8000) {
+        /* the second step: only after the first, and its wait */
+        if (ll_step == 1 && ll_waited)
+            ll_ok = 1;
+    } else if (!(v & 0x4000) && !(regs[0xD3] & MCU_OOB)) {
+        ll_step = 1;                   /* the first, in band */
+        ll_waited = 0;
+    }
+}
+
+static void eri_access(uint32_t v)
+{
+    uint32_t addr = v & 0xFFC;
+    if (addr + 4 > sizeof(eri))
+        abort();
+    if (v & (1u << 31)) {
+        uint32_t data = reg32(0x70), bytes = (v >> 12) & 0xF;
+        int pf_before = addr == 0xDC ? (eri[0xDC] & 1) : -1;
+        for (int b = 0; b < 4; b++)
+            if (bytes & (1u << b))
+                eri[addr + b] = (uint8_t)(data >> (8 * b));
+        if (pf_before == 1 && !(eri[0xDC] & 1))
+            pf_cleared = 1;
+        if (pf_before == 0 && (eri[0xDC] & 1) && pf_cleared)
+            pf_reset = 1;
+        v &= ~(1u << 31);              /* done */
+    } else {
+        uint32_t d = eri[addr] | eri[addr + 1] << 8 | eri[addr + 2] << 16 |
+                     (uint32_t)eri[addr + 3] << 24;
+        for (int i = 0; i < 4; i++)
+            regs[0x70 + i] = (uint8_t)(d >> (8 * i));
+        v |= 1u << 31;                 /* the data is there */
+    }
+    for (int i = 0; i < 4; i++)
+        regs[0x74 + i] = (uint8_t)(v >> (8 * i));
+}
+
+static void ephy_access(uint32_t v)
+{
+    int reg = (v >> 16) & 0x1F;
+    if (v & (1u << 31)) {
+        ephy[reg] = (uint16_t)v;
+        v &= ~(1u << 31);
+    } else {
+        v = (1u << 31) | (uint32_t)reg << 16 | ephy[reg];
+    }
+    for (int i = 0; i < 4; i++)
+        regs[0x80 + i] = (uint8_t)(v >> (8 * i));
+}
+
+static void put32le(uint8_t *p, uint32_t v)
+{
+    for (int i = 0; i < 4; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* The tally counters, into memory where DTCCR says (Linux's struct
+   rtl8169_counters); the 64-bit ones with their high half zero */
+static void tally_dump(void)
+{
+    uint64_t a = (reg32(0x10) & ~0x3Fu) | (uint64_t)reg32(0x14) << 32;
+    uint8_t *t = (uint8_t *)(uintptr_t)a;
+    memset(t, 0, 64);
+    put32le(t + 0, c_tx);
+    put32le(t + 8, c_rx);
+    put32le(t + 24, c_rx_err);
+    t[28] = (uint8_t)c_missed;
+    t[29] = (uint8_t)(c_missed >> 8);
+    put32le(t + 40, c_unicast);
+    put32le(t + 48, c_bcast);
+    regs[0x10] &= ~0x08;               /* done */
+}
+
 void model_out(uint16_t port, uint32_t value, int size)
 {
     int r = port - IO_BASE;
@@ -180,8 +318,28 @@ void model_out(uint16_t port, uint32_t value, int size)
         phy_access(value, r == 0xB8);
         return;
     }
+    if (r == 0xB0 && size == 4) {
+        uint32_t reg = (value >> 15) & 0xFFFE;
+        if (value & (1u << 31))
+            mac_ocp_write(reg, (uint16_t)value);
+        else
+            ocp_reply = mac_ocp[reg / 2];
+        return;
+    }
+    if (r == 0x74 && size == 4) {
+        eri_access(value);
+        return;
+    }
+    if (r == 0x80 && size == 4) {
+        if (!g_family) {
+            stray_ephy++;
+            return;
+        }
+        ephy_access(value);
+        return;
+    }
     if ((r >= 0x20 && r < 0x28) || (r >= 0xE4 && r < 0xEC) || r == 0xDA ||
-        r == 0xEC) {
+        r == 0xEC || (r >= 0x51 && r <= 0x56)) {
         if (!unlocked)
             return;                    /* locked: the write goes nowhere */
     }
@@ -203,6 +361,31 @@ void model_out(uint16_t port, uint32_t value, int size)
     }
     if (r == 0x38 && (value & 0x40))
         transmit();
+    if (r == 0x10 && size == 4 && (value & 0x08))
+        tally_dump();
+}
+
+uint32_t pci_config_read(int bus, int slot, int func, int off)
+{
+    (void)bus;
+    (void)slot;
+    (void)func;
+    return cfg[(off & 0xFC) / 4];
+}
+
+void pci_config_write(int bus, int slot, int func, int off, uint32_t value)
+{
+    (void)bus;
+    (void)slot;
+    (void)func;
+    if ((off & 0xFC) != 0x80) {
+        stray_cfg++;
+        return;
+    }
+    /* Link Control as written; Link Status: a one clears its top two
+       bits, the rest read-only */
+    uint32_t st = (cfg[0x20] >> 16) & ~(value >> 16 & 0xC000);
+    cfg[0x20] = st << 16 | (value & 0xFFFF);
 }
 
 /* --- what the driver sees around it ------------------------------------ */
@@ -263,7 +446,67 @@ void net_rx_from(int card, const void *frame, uint16_t len)
 
 /* --- the checks -------------------------------------------------------- */
 
+/* The report is the driver's newest call: a driver without it still
+   builds against the model, and that check fails */
+void rtl8168_report(void);
+#pragma weak rtl8168_report
+
 static int failures;
+
+/* What the driver prints, taken from stdout while it runs (and printed
+   after, so that it is still seen) */
+static char said[16384];
+static int said_pipe[2], said_saved;
+
+static void listen(void)
+{
+    fflush(stdout);
+    if (pipe(said_pipe) != 0)
+        abort();
+    said_saved = dup(1);
+    dup2(said_pipe[1], 1);
+}
+
+static const char *heard(void)
+{
+    fflush(stdout);
+    dup2(said_saved, 1);
+    close(said_saved);
+    close(said_pipe[1]);
+    size_t n = 0;
+    ssize_t k;
+    while (n < sizeof(said) - 1 &&
+           (k = read(said_pipe[0], said + n, sizeof(said) - 1 - n)) > 0)
+        n += (size_t)k;
+    said[n] = 0;
+    close(said_pipe[0]);
+    fputs(said, stdout);
+    return said;
+}
+
+/* Linux's PCIe PHY tables (r8169_main.c, e_info_8168g_1 and _2):
+   register, bits cleared, bits set, in order */
+struct fix { int reg; uint16_t clear, set; };
+static const struct fix linux_8168g_1[] = {
+    { 0x00, 0x0008, 0x0000 }, { 0x0c, 0x3ff0, 0x0820 },
+    { 0x1e, 0x0000, 0x0001 }, { 0x19, 0x8000, 0x0000 }, { -1, 0, 0 } };
+static const struct fix linux_8168g_2[] = {
+    { 0x00, 0x0008, 0x0000 }, { 0x0c, 0x3ff0, 0x0820 },
+    { 0x19, 0xffff, 0x7c00 }, { 0x1e, 0xffff, 0x20eb },
+    { 0x0d, 0xffff, 0x1666 }, { 0x00, 0xffff, 0x10a3 },
+    { 0x06, 0xffff, 0xf050 }, { 0x04, 0x0000, 0x0010 },
+    { 0x1d, 0x4000, 0x0000 }, { -1, 0, 0 } };
+
+static uint16_t ephy_start(int reg)
+{
+    return (uint16_t)(0x9A5C + reg * 0x0101);
+}
+
+static uint32_t eri32(int a)
+{
+    return eri[a] | eri[a + 1] << 8 | eri[a + 2] << 16 |
+           (uint32_t)eri[a + 3] << 24;
+}
 
 static void check(const char *what, int ok)
 {
@@ -300,8 +543,42 @@ int main(int argc, char **argv)
     regs[0x42] = (uint8_t)((xid & 0xF) << 4);
     if (g_family)
         regs[0xF2] = 0x08;             /* RXDV_GATED_EN, as it comes up */
+    /* As firmware leaves the card: C+ with debug output, ASF management
+       and checksums on; ASPM and clock requests on, ready for L2/L3;
+       interrupt coalescing set; ASPM L0s and L1 on the PCIe link */
+    regs[0xE0] = 0x21;
+    regs[0xE1] = 0x61;
+    regs[0x53] = 0x85;
+    regs[0x54] = 0x22;
+    regs[0x56] = 0x41;
+    regs[0xE2] = 0x51;
+    regs[0xE3] = 0x51;
+    cfg[0x04 / 4] = 0x0010u << 16;     /* a capability list */
+    cfg[0x34 / 4] = 0x40;
+    cfg[0x40 / 4] = 0x5001;            /* power management, then 0x50 */
+    cfg[0x50 / 4] = 0x7005;            /* MSI, then 0x70 */
+    cfg[0x70 / 4] = 0x00020010;        /* PCI Express, the last */
+    cfg[0x80 / 4] = 0xC011u << 16 | 0x0043;
+    int g_start = xid == 0x4c0 || xid == 0x509;
+    if (g_family) {
+        /* Out of band, its own list laid out for its own controller */
+        regs[0xD3] = MCU_OOB | MCU_RXTX | MCU_LL_READY;
+        mac_ocp[0xE8DE / 2] = 0x4000;
+        mac_ocp[0xC0AC / 2] = 0x0001;
+        eri[0xDC] = 0x01;
+        eri[0x2FC] = 0x06;
+        eri[0x1B1] = 0x10;             /* bit 12 of 0x1B0 */
+        eri[0xC0] = eri[0xC1] = 0xFF;
+        eri[0xB8] = eri[0xB9] = 0xFF;
+        put32le(eri + 0xC8, 0x12345678);
+        for (int i = 0; i < 32; i++)
+            ephy[i] = ephy_start(i);
+    }
 
-    check("the card is found and started", rtl8168_init() == 1);
+    listen();
+    int started = rtl8168_init();
+    const char *boot_log = heard();
+    check("the card is found and started", started == 1);
     check("and the Device Manager is told: rtl8168 has it, and it is up",
           dev_rec.claims == 1 && !strcmp(dev_rec.driver, "rtl8168") &&
           dev_rec.up);
@@ -321,6 +598,66 @@ int main(int argc, char **argv)
         check("receiving is no longer gated (8168G and later)",
               !(reg32(0xF0) & (1u << 19)));
     check("there is a link", rtl8168_link() == 1);
+
+    /* What Linux's r8169 does to such a card, done here too */
+    check("the C+ command as found, without its debug output and ASF "
+          "bits (0x6121 to 0x2021)",
+          (regs[0xE0] | regs[0xE1] << 8) == 0x2021);
+    check("ASPM L1 off on the PCIe link; L0s, the rest of Link Control "
+          "and Link Status as they were, nothing else written",
+          (cfg[0x20] & 0xFFFF) == 0x0041 && cfg[0x20] >> 16 == 0xC011 &&
+          stray_cfg == 0);
+    check("interrupt coalescing off", regs[0xE2] == 0 && regs[0xE3] == 0);
+    check(g_family ? "the early transmit threshold: Linux's EarlySize, 0x27"
+                   : "the largest frame to send: 0x3F (8064 bytes)",
+          regs[0xEC] == (g_family ? 0x27 : 0x3F));
+    check("the configuration registers locked again",
+          !unlocked);
+    if (g_family) {
+        check("the MAC taken back from the chip's own controller "
+              "(out of band no more)", !(regs[0xD3] & MCU_OOB));
+        check("and then the shared FIFO's list laid out again, each step "
+              "waited for (OCP 0xE8DE)", ll_ok);
+        check("ASPM and clock requests off in the chip (Config5, Config2)",
+              regs[0x56] == 0x40 && regs[0x53] == 0x05);
+        check("L1 left on data, LTR and transmit polls (OCP 0xC0AC)",
+              mac_ocp[0xC0AC / 2] == 0x1F81);
+        check("the log says how the card was found: out of band, C+ 6121, "
+              "ASPM L1 on; and that the list is laid out",
+              strstr(boot_log, "[rtl8168] as found: out of band (taken back), "
+                          "C+ command 6121, ASPM L1 on (turned off); the "
+                          "FIFO list laid out") != 0);
+    } else {
+        check("ASPM settings in the chip left alone before the 8168G",
+              regs[0x56] == 0x41 && regs[0x53] == 0x85 &&
+              regs[0x54] == 0x22);
+        check("and nothing written to a PCIe PHY it does not have, nor "
+              "anything of the 8168G's said",
+              stray_ephy == 0 && !strstr(boot_log, "as found"));
+    }
+    if (g_start) {
+        check("the 8168G's FIFO sizes and pause thresholds (ERI 0xC8, "
+              "0xE8, 0xCC, 0xD0)",
+              eri32(0xC8) == 0x00080002 && eri32(0xE8) == 0x00100006 &&
+              eri[0xCC] == 0x38 && eri[0xD0] == 0x48);
+        check("its packet filter reset: off, then on again",
+              pf_reset && (eri[0xDC] & 1));
+        check("and the rest of Linux's rtl_hw_start_8168g (ERI 0x2F8, 0xC0, "
+              "0xB8, 0x2FC, 0x1B0; Config3 not ready for L2/L3)",
+              (eri32(0x2F8) & 0xFFFF) == 0x1D8F &&
+              (eri32(0xC0) & 0xFFFF) == 0 && (eri32(0xB8) & 0xFFFF) == 0 &&
+              eri32(0x2FC) == 0x01 && !(eri32(0x1B0) & (1u << 12)) &&
+              regs[0x54] == 0x20);
+        uint16_t want[32];
+        for (int i = 0; i < 32; i++)
+            want[i] = ephy_start(i);
+        const struct fix *t = xid == 0x509 ? linux_8168g_2 : linux_8168g_1;
+        for (; t->reg >= 0; t++)
+            want[t->reg] = (uint16_t)((want[t->reg] & ~t->clear) | t->set);
+        check(xid == 0x509 ? "the PCIe PHY as Linux's table for the 8168GU"
+                           : "the PCIe PHY as Linux's table for the 8168G",
+              !memcmp(want, ephy, sizeof(want)));
+    }
 
     /* Sending: more frames than the ring has descriptors, any length */
     uint8_t f[2048];
@@ -400,6 +737,30 @@ int main(int argc, char **argv)
     check("a burst of 70 into a ring of 64: 64 taken, 6 lost, and the "
           "ring takes more afterwards",
           first == 64 && lost == 6 && got_n == 74 && missed == 6);
+
+    /* What the card counted, as the driver says it when DHCP gets no
+       answer */
+    if (!rtl8168_report) {
+        check("the driver says what the card counted (rtl8168_report)", 0);
+    } else {
+        listen();
+        rtl8168_report();
+        const char *r = heard();
+        char want1[128], want2[400];
+        snprintf(want1, sizeof(want1),
+                 "[rtl8168] %d of %d frames handed back by the card; "
+                 "status 7 (sent)", wire_n, wire_n);
+        snprintf(want2, sizeof(want2),
+                 "[rtl8168] the card counts %u sent (0 errors, 0 aborted, "
+                 "0 underrun, 0+0 collisions), %u received (%u errors, "
+                 "%u missed; %u to us, %u broadcast, 0 multicast)",
+                 c_tx, c_rx, c_rx_err, c_missed, c_unicast, c_bcast);
+        check("the report: every frame handed back, and the status bits "
+              "the card raised (sent, received, a receive error)",
+              strstr(r, want1) != 0);
+        check("the report: the card's own counts, from the tally it wrote "
+              "into memory", strstr(r, want2) != 0 && c_rx > c_unicast);
+    }
 
     printf("%d check(s) failed\n", failures);
     return failures ? 1 : 0;
