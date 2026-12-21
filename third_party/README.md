@@ -144,8 +144,10 @@ Trimmed, not modified:
   driver is our own code (`kernel/iwlwifi.c`).
 - **WebKit**: the archive is kept intact; the files ThreadOS needs
   changed are patched in the build directory from `apps/webkit/patches/`,
-  each patch saying why. JavaScriptCore runs with its baseline and DFG
-  JITs and YARR's; the FTL and WebAssembly are not built.
+  each patch saying why. JavaScriptCore runs with its baseline, DFG and
+  FTL JITs and YARR's, and WebAssembly with its in-place interpreter and
+  the BBQ and OMG JITs, on the PC; the ARM64 build has no FTL and no
+  WebAssembly yet.
 - **ICU**: the archive is kept intact. Its `common` and `i18n` libraries
   are compiled from the sources (`apps/webkit/icu.mk`); of its data
   file, the build keeps what `apps/webkit/icu-data.py` lists - the

@@ -16398,3 +16398,47 @@ works and is checked by `make test`.
       checked on a small Makefile (with it the package alone is made;
       without, the programs' prerequisites first). The workflow itself
       runs only when a release is asked for.
+- [x] **WebAssembly in Weft and jsc, and the FTL**
+      (Makefile, third_party/README.md, scripts/tests/js/wasm.js,
+      scripts/tests/t_jsc.py, t_webkit.py)
+      JavaScriptCore was built with its baseline and DFG JITs only: no
+      WebAssembly, and so no FTL, whose backend (B3) does not build
+      without it in this release. Sites that run WebAssembly did not
+      work in Weft at all - Cloudflare's "Verify you are human" check
+      among them, which stands in front of claude.ai - and the heaviest
+      scripts never reached the fastest tier. On the PC both are now on,
+      as upstream builds x86-64: WebAssembly with its in-place
+      interpreter and the BBQ and OMG JITs, and the FTL (JSC_TIERS in
+      the Makefile). Nothing in ThreadOS had to change: a memory is
+      4 GiB of address space reserved with mmap and mprotect, and an
+      access past its end is a page fault that JavaScriptCore's SIGSEGV
+      handler turns into a trap by moving the interrupted program
+      counter, which the signal frame has had since HotSpot. The ARM64
+      build keeps to the baseline and DFG JITs until its tests run with
+      more. jsc grows from 20 to 26 MB.
+      Test: wasm.js assembles its modules byte by byte, so no tool makes
+      them and every engine gets the same bytes - integers, 64-bit ones
+      as BigInt, doubles that must equal JavaScript's, recursion, a data
+      segment ("Hello Code from ThreadOS") read from JavaScript, memory
+      written from both sides, unaligned, grown (the old buffer
+      detached), a JavaScript import called and one that throws through
+      the module, forty instances each with its own memory, a table
+      called through, globals, an exception tag thrown and caught, and
+      every trap: out of bounds across the end, far past it and at a
+      "negative" address, division by zero and overflow, a conversion
+      that does not fit, unreachable, a call through the wrong type or
+      an empty slot, recursion with no end - and errors are told apart
+      by kind, which V8 and JavaScriptCore agree on where their words
+      do not. t_jsc runs it with the JITs and with the interpreter
+      alone and holds both to Node.js line for line (35 lines): with
+      --logWasmMemory jsc says a fast memory was reserved, so the
+      out-of-bounds traps went through the fault, and hot code ran 55
+      times as fast as the same function in fresh modules; interpreted,
+      once. jit.js now reaches the FTL's code. The group passes, 32
+      checks. t_webkit gets wasm.js in a page too: it must print what
+      Node.js prints, read its greeting out of the module's memory and
+      run hot code at least three times as fast as cold. Weft is built
+      with the same JSC_TIERS; its run is recorded when that build ends.
+      Negative control: against the old jsc 9 checks fail -
+      WebAssembly is undefined, the FTL is off, and nothing of wasm.js
+      runs.

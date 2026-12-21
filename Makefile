@@ -1967,16 +1967,31 @@ DISK64_ELFS := $(BUILD)/user64/bigprog.elf $(BUILD)/user64/argtest.elf
 # --- WebKit: JavaScriptCore -------------------------------------------
 # WPE WebKit's release (third_party/README.md), built by its own CMake
 # through apps/webkit/threados.cmake: the JSCOnly port with its JITs -
-# baseline and DFG, and YARR's for regular expressions - which write
-# their code into memory asked for executable (mmap with PROT_EXEC, the
-# kernel's window for code), the system's malloc, everything static.
-# Not the FTL: its backend, B3, does not build without WebAssembly in
-# this release. -Os because the initrd is memory. The shell, jsc, runs
-# scripts; the browser engine is the next stage.
+# baseline, DFG and FTL, and YARR's for regular expressions - which
+# write their code into memory asked for executable (mmap with
+# PROT_EXEC, the kernel's window for code), the system's malloc,
+# everything static. -Os because the initrd is memory. The shell, jsc,
+# runs scripts; the browser engine is the next stage.
 WEBKIT_TAR := third_party/webkit/wpewebkit-2.54.2.tar.xz
 WEBKIT_DIR := $(BUILD)/webkit
 WEBKIT_SRC := $(WEBKIT_DIR)/wpewebkit-2.54.2
 JSC_DIR    := $(WEBKIT_DIR)/jsc
+
+# WebAssembly - the sites that use it, Cloudflare's checks among them,
+# do not work without it - with its in-place interpreter and the BBQ and
+# OMG JITs, and the FTL, which shares their backend (B3) and does not
+# build without them in this release: upstream's choice for x86-64. A
+# memory is 4 GiB of address space reserved, an access out of bounds a
+# fault JavaScriptCore's SIGSEGV handler turns into a trap. On the
+# PC only for now: the ARM64 build keeps to the baseline and DFG JITs,
+# which is what its tests have seen (jit-without-wasm-includes.patch is
+# for that build).
+ifeq ($(TARGET),aarch64)
+JSC_TIERS  := -DENABLE_FTL_JIT=OFF -DENABLE_WEBASSEMBLY=OFF
+else
+JSC_TIERS  := -DENABLE_FTL_JIT=ON -DENABLE_WEBASSEMBLY=ON \
+              -DENABLE_WEBASSEMBLY_BBQJIT=ON -DENABLE_WEBASSEMBLY_OMGJIT=ON
+endif
 
 $(WEBKIT_SRC)/CMakeLists.txt: $(WEBKIT_TAR)
 	rm -rf $(WEBKIT_SRC) && mkdir -p $(WEBKIT_DIR)
@@ -2000,7 +2015,7 @@ $(JSC_DIR)/build.ninja: $(WEBKIT_SRC)/CMakeLists.txt apps/webkit/threados.cmake 
 	    -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-Os -DNDEBUG" \
 	    -DCMAKE_CXX_FLAGS_RELEASE="-Os -DNDEBUG" \
 	    -DENABLE_STATIC_JSC=ON -DENABLE_JIT=ON -DENABLE_C_LOOP=OFF \
-	    -DENABLE_DFG_JIT=ON -DENABLE_FTL_JIT=OFF -DENABLE_WEBASSEMBLY=OFF \
+	    -DENABLE_DFG_JIT=ON $(JSC_TIERS) \
 	    -DENABLE_SAMPLING_PROFILER=OFF -DUSE_SYSTEM_MALLOC=ON \
 	    -DENABLE_API_TESTS=OFF -DDEVELOPER_MODE=OFF > cmake.log
 
@@ -2025,8 +2040,8 @@ USER64_ELFS += $(BUILD)/user64/jsc.elf
 # on the processor into shared memory, which apps/webkit/wpethreados.c
 # copies into a window: there is no EGL, no GPU, no Wayland or DRM, no
 # accessibility bus and no spelling. Pages' scripts run compiled, by
-# JavaScriptCore's JITs as in jsc (above): baseline, DFG and regular
-# expressions', not the FTL or WebAssembly. Pages' video and audio,
+# JavaScriptCore's JITs as in jsc (above): baseline, DFG, FTL and
+# regular expressions', and WebAssembly. Pages' video and audio,
 # Media Source Extensions (what YouTube streams through) and Web Audio
 # are played by GStreamer (above), its frames painted by Skia like the
 # rest of the page, its sound through threadosaudiosink.
@@ -2058,8 +2073,8 @@ WPE_LIBS     := $(GLIB_A) $(LIBSOUP_A) $(GIONET_A) $(LIBXML2_A) \
                 $(WEBP_A) $(TASN1_A) $(GCRYPT_A) $(EPOXY_A) $(XKB_A) \
                 $(HB64_A) $(ICU_PC) $(GST_THREADOS_A)
 WPE_OPTIONS  := -DPORT=WPE -DENABLE_JIT=ON -DENABLE_C_LOOP=OFF \
-                -DENABLE_DFG_JIT=ON -DENABLE_FTL_JIT=OFF \
-                -DENABLE_WEBASSEMBLY=OFF -DENABLE_SAMPLING_PROFILER=OFF \
+                -DENABLE_DFG_JIT=ON $(JSC_TIERS) \
+                -DENABLE_SAMPLING_PROFILER=OFF \
                 -DUSE_SYSTEM_MALLOC=ON -DENABLE_API_TESTS=OFF \
                 -DDEVELOPER_MODE=OFF -DENABLE_DOCUMENTATION=OFF \
                 -DENABLE_INTROSPECTION=OFF -DENABLE_JOURNALD_LOG=OFF \

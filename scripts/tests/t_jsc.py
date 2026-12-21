@@ -30,11 +30,25 @@ the same files - another engine, V8, on the same ICU:
   code, regular expressions, a loop compiled while it runs, generators:
   the JIT's machine code, written into memory the kernel hands out for
   code. jsc says which tiers ran - the DFG compiled the hot functions,
-  and code of the last tier ran (the DFG's: this build has no FTL) - and
-  the same script without the JIT (--useJIT=false) prints the same, says
-  none of that, and takes more than twice as long. The machine is
-  QEMU's "max", whose processor has AVX the system has not turned on:
-  the JIT must not use it (apps/webkit/patches/jit-avx-needs-os.patch)
+  and code of the last tier, the FTL's, ran - and the same script
+  without the JIT (--useJIT=false) prints the same, says none of that,
+  and takes more than twice as long. The machine is QEMU's "max", whose
+  processor has AVX the system has not turned on: the JIT must not use
+  it (apps/webkit/patches/jit-avx-needs-os.patch)
+
+  wasm.js, WebAssembly: modules written byte by byte - integers, 64-bit
+  ones as BigInt, doubles, recursion, a data segment, memory read and
+  written from both sides and grown, calls into JavaScript and an
+  exception out of one, a table called through, globals, exception tags
+  - and every trap: out of bounds, division by zero, a conversion that
+  does not fit, unreachable, a call through the wrong type or an empty
+  slot, recursion with no end. Out-of-bounds accesses land in the 4 GiB
+  a "fast memory" reserves (the log says it was reserved) and are caught
+  by the page fault, through JavaScriptCore's SIGSEGV handler, which
+  moves the program on to the trap. With the BBQ and OMG JITs hot code
+  runs several times as fast as the same function in fresh modules; with
+  the in-place interpreter alone (--useBBQJIT=false --useOMGJIT=false)
+  it prints the same and is not faster hot than cold
 
   an endless loop, compiled, is stopped by the watchdog (--watchdog):
   the engine breaks into running machine code with a signal to the
@@ -186,18 +200,70 @@ def jit(q):
                   all(c in (0, 1000000) for c in counts.values()) and
                   final == "not reached")
             continue
-        check(f"jsc's JITs are on: baseline, DFG and the regular "
+        check(f"jsc's JITs are on: baseline, DFG, FTL and the regular "
               f"expressions' ({options})",
-              options == "useJIT 1 useDFGJIT 1 useFTLJIT 0 useRegExpJIT 1")
+              options == "useJIT 1 useDFGJIT 1 useFTLJIT 1 useRegExpJIT 1")
         check(f"DFG compiled each hot function ({counts})",
               all(c is not None and 1 <= c < 1000000
                   for c in counts.values()))
-        check(f"and code of the last tier, the DFG's, ran ({final})",
+        check(f"and code of the last tier, the FTL's, ran ({final})",
               bool(final) and final.startswith("reached after "))
     check(f"compiled, a hot loop runs more than twice as fast as "
           f"interpreted ({times})",
           None not in times.values() and
           2 * times["with the JIT"] < times["without it"])
+
+
+# What --logWasmMemory says when a fast memory was reserved: its base and
+# how many there are now
+FAST = re.compile(r"Allocated virtual: \{basePtr = 0x0*[1-9a-f][0-9a-f]*, "
+                  r"kind = Success\w*\}; state: fast memories = +[1-9]")
+
+
+def wasm(q):
+    """wasm.js with JavaScriptCore's WebAssembly JITs and with its
+    interpreter alone, against Node.js"""
+    want = node(os.path.join(JS_DIR, "wasm.js"))
+    if want is None:
+        print("SKIPPED: no Node.js to compare wasm.js with")
+        return
+    want = [l for l in want if not l.startswith("~")]
+    for label, command in (
+            ("with the JITs", "run jsc --logWasmMemory=1 wasm.js"),
+            ("interpreted",
+             "run jsc --useBBQJIT=false --useOMGJIT=false wasm.js")):
+        got, code = run(q, command, timeout=900)
+        logged = [l for l in got if re.match(r"(Allocated|Freed) ", l)]
+        plain = [l for l in got if not l.startswith("~") and l not in logged]
+        first = next((i for i, (w, g) in enumerate(zip(want, plain))
+                      if w != g), None)
+        where = (f"first difference at line {first + 1}: node "
+                 f"{want[first]!r}, jsc {plain[first]!r}"
+                 if first is not None else
+                 f"node {len(want)} lines, jsc {len(plain)}")
+        check(f"{label}: jsc wasm.js prints exactly what Node.js prints "
+              f"({where})", plain == want)
+        check(f"{label}: and ends with code 0 (got {code})", code == 0)
+        options = tagged(got, "~options ")
+        up = tagged(got, "~speed-up ") or ""
+        n = int(up.split()[0]) if up[:1].isdigit() else None
+        if label == "with the JITs":
+            check(f"{label}: the in-place interpreter, BBQ and OMG, and fast "
+                  f"memories ({options})",
+                  options == "useWasmIPInt 1 useBBQJIT 1 useOMGJIT 1 "
+                             "useWasmFastMemory 1")
+            fast = next((l for l in logged if FAST.match(l)), None)
+            check(f"{label}: a fast memory was reserved, so out-of-bounds "
+                  f"accesses were caught by the fault ({fast or logged[:2]})",
+                  fast is not None)
+            check(f"{label}: hot code runs at least three times as fast as "
+                  f"the same function cold ({up})", n is not None and n >= 3)
+        else:
+            check(f"{label}: no JIT for WebAssembly ({options})",
+                  options == "useWasmIPInt 1 useBBQJIT 0 useOMGJIT 0 "
+                             "useWasmFastMemory 1")
+            check(f"{label}: and hot code is no faster than cold, all of it "
+                  f"interpreted ({up})", n is not None and n <= 2)
 
 
 def watchdog(q):
@@ -219,7 +285,7 @@ def avx(q):
 
 
 def main():
-    for name in ("core.js", "intl.js", "jit.js"):
+    for name in ("core.js", "intl.js", "jit.js", "wasm.js"):
         with open(os.path.join(JS_DIR, name), "rb") as fh:
             ptest.SERVED["/" + name] = fh.read()
     ptest.SERVED["/throws.js"] = THROWS
@@ -242,10 +308,11 @@ def main():
             got, code = run(q, "run jsc -e print(6*7,typeof(WebAssembly))")
             check(f"jsc evaluates an expression from the command line "
                   f"({got}, code {code})",
-                  got == ["42 undefined"] and code == 0)
+                  got == ["42 object"] and code == 0)
 
             fetched = 0
-            names = ("core.js", "intl.js", "throws.js", "jit.js", "spin.js")
+            names = ("core.js", "intl.js", "throws.js", "jit.js", "spin.js",
+                     "wasm.js")
             for name in names:
                 _, c = run(q, f"run httpget 10.0.2.2 {port} /{name} {name}")
                 fetched += c == 0
@@ -271,6 +338,7 @@ def main():
 
             check("the machine's processor has AVX (QEMU's \"max\")", avx(q))
             jit(q)
+            wasm(q)
             watchdog(q)
         finally:
             q.close()

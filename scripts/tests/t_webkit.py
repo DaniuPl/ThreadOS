@@ -72,6 +72,14 @@ the way a person drives it and read off the screen:
   an interpreter alone gets nowhere near (t_jsc holds the measure to
   jsc with and without its JIT); the web process lives on
 
+  WebAssembly in a page: wasm.js (scripts/tests/js), modules assembled
+  byte by byte and run - memory, traps caught as faults, tables,
+  globals, exceptions - prints in the page what Node.js prints, its
+  "Hello Code from ThreadOS" read out of a data segment, and hot code
+  runs at least three times as fast as cold, where the interpreter
+  alone would not (t_jsc holds the measure to jsc with and without the
+  WebAssembly JITs); the web process lives on
+
 Run on its own or through scripts/run_tests.py.
 """
 
@@ -806,6 +814,61 @@ def jit_title(title):
           f"({up})", up is not None and up >= 5)
 
 
+WASM_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "js",
+                       "wasm.js")
+# wasm.js runs to its end asynchronously and calls wasmDone(), which
+# names its lines in the title as jit.html does
+WASM_PAGE = (b'<!doctype html><html><head><meta charset="utf-8"><script>'
+             b'var lines = [];'
+             b'var print = function (s) { lines.push(String(s)); };'
+             b'var wasmDone = function () {'
+             b'  var plain = lines.filter(function (l) { return l[0] !== "~"; });'
+             b'  var text = plain.join("\\n"), h = 0x811c9dc5 | 0;'
+             b'  for (var i = 0; i < text.length; i++)'
+             b'    h = Math.imul(h ^ text.charCodeAt(i), 16777619);'
+             b'  var up = lines.filter(function (l) {'
+             b'    return l.indexOf("~speed-up ") === 0; })[0];'
+             b'  document.title = "wasm " + plain.length + " " + (h >>> 0) +'
+             b'    " " + (up ? up.split(" ")[1] : "none") + " " +'
+             b'    plain.filter(function (l) {'
+             b'      return l.indexOf("data: ") === 0; }).join("").split(" ")[4];'
+             b'};'
+             b'</script><script src="wasm.js"></script>'
+             b'</head><body>wasm</body></html>')
+
+
+def wasm_page(q, port):
+    """wasm.js in a page, against Node.js, and hot code against cold"""
+    q.click_desktop()
+    time.sleep(1)
+    seen = len(q.serial())
+    q.type_line(f"run weft http://10.0.2.2:{port}/wasm.html")
+    title = wait_line(q, seen, "[weft] title wasm ", 600)
+    got = title[len("[weft] title wasm "):].split() if title else []
+    if shutil.which("node"):
+        p = subprocess.run(["node", WASM_JS], capture_output=True, text=True,
+                           timeout=120)
+        want = [l for l in p.stdout.split("\n") if l and l[0] != "~"]
+        check(f"wasm.js in a page prints what Node.js prints: {len(want)} "
+              f"lines, hash {fnv(want)} (the page: {got[:2]})",
+              got[:2] == [str(len(want)), str(fnv(want))])
+    else:
+        print("SKIPPED: no Node.js to compare wasm.js with")
+    check(f"and the page read its greeting out of the module's memory "
+          f"({got[3:4]})", got[3:4] == ["ThreadOS"])
+    up = int(got[2]) if len(got) >= 3 and got[2].isdigit() else None
+    check(f"WebAssembly compiled: hot code runs at least three times as "
+          f"fast as cold ({up})", up is not None and up >= 3)
+    if title is None:
+        tell(q, seen)
+    gone = re.search(r"process 'wpewebproc' has ended[^\n]*",
+                     q.serial()[seen:])
+    check(f"and the web process did not end under it "
+          f"({gone.group(0) if gone else 'it lives'})", gone is None)
+    q.sendkey("ctrl-w")
+    wait_line(q, seen, "[weft] done, exit code", 60)
+
+
 def jit_page(q, port):
     """jit.js in a page, against Node.js, and hot code against cold"""
     q.click_desktop()
@@ -858,6 +921,12 @@ def main():
         jit_js = fh.read()
     ROUTES["/jit.js"] = lambda h, body: (
         200, [("Content-Type", "text/javascript; charset=utf-8")], jit_js)
+    ROUTES["/wasm.html"] = lambda h, body: (
+        200, [("Content-Type", "text/html; charset=utf-8")], WASM_PAGE)
+    with open(WASM_JS, "rb") as fh:
+        wasm_js = fh.read()
+    ROUTES["/wasm.js"] = lambda h, body: (
+        200, [("Content-Type", "text/javascript; charset=utf-8")], wasm_js)
     port, stop = start_http_server()
     work = tempfile.mkdtemp()
     iso = os.path.join(work, "t.iso")
@@ -957,6 +1026,7 @@ def main():
             view_transition(q, port)
             via_proxy(q)
             jit_page(q, port)
+            wasm_page(q, port)
         finally:
             q.close()
     finally:
