@@ -3,10 +3,11 @@
 
 #include <stdint.h>
 
-/* Minimal TCP: active open (client), passive open (server), data
-   transfer with acknowledgements and retransmission. 'owner' is a
-   process pid (-1 = a kernel connection); connections left by dead
-   processes are closed, just like UDP sockets and desktop windows. */
+/* TCP: active open (client), passive open (server), data transfer
+   with windows of up to 256 KiB, retransmission and congestion
+   control. 'owner' is a process pid (-1 = a kernel connection);
+   connections left by dead processes are closed, just like UDP
+   sockets and desktop windows. */
 
 void tcp_init(void);
 
@@ -17,7 +18,8 @@ int tcp_connect(uint32_t ip, uint16_t port, int owner, uint32_t timeout_ms);
    at once and tcp_poll says when it is connected (or failed) */
 int tcp_connect_start(uint32_t ip, uint16_t port, int owner);
 /* What a connection could do now, for poll(): TCP_POLL_* bits, and in
-   the top 16 the bytes waiting to be read. -1 = no such connection. */
+   the top 16 the bytes waiting to be read (at most 0x7FFF, so the value
+   stays positive). -1 = no such connection. */
 #define TCP_POLL_IN        0x01  /* data waiting */
 #define TCP_POLL_OUT       0x02  /* a send would not wait */
 #define TCP_POLL_EOF       0x04  /* the other side has finished */
@@ -34,7 +36,8 @@ int tcp_listen(uint16_t port, int owner);
 /* Accepts an established connection from a listening socket's queue */
 int tcp_accept(int listener, int owner, uint32_t timeout_ms);
 
-/* Sends data and waits for an acknowledgement. Returns bytes sent or -1. */
+/* Queues data for sending; waits only for room in the send buffer, not
+   for acknowledgements. Returns bytes queued or -1. */
 int tcp_send(int conn, int owner, const void *data, uint16_t len,
              uint32_t timeout_ms);
 
@@ -43,6 +46,7 @@ int tcp_send(int conn, int owner, const void *data, uint16_t len,
 int tcp_recv(int conn, int owner, void *buf, uint16_t max,
              uint32_t timeout_ms);
 
+/* Returns at once: the rest of the data and the FIN go out after it */
 void tcp_close(int conn, int owner);
 
 /* Entry from the IP layer (card interrupt context) */

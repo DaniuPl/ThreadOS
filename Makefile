@@ -744,6 +744,11 @@ $(BUILD)/user64/nettest.elf: libc/tests/nettest.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/nettest.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/nettest.o) -o $@
 
+$(BUILD)/user64/tcpbench.elf: libc/tests/tcpbench.c $(LIBC64) libc/libc64.ld \
+                              | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/tcpbench.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/tcpbench.o) -o $@
+
 $(BUILD)/user64/randtest.elf: libc/tests/randtest.c $(LIBC64) libc/libc64.ld \
                               | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/randtest.o
@@ -1009,6 +1014,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/imgtest.elf $(BUILD)/user64/xmltest.elf \
                $(BUILD)/user64/fctest.elf $(BUILD)/user64/souptest.elf \
                $(BUILD)/user64/nettest.elf $(BUILD)/user64/zlibtest.elf \
+               $(BUILD)/user64/tcpbench.elf \
                $(BUILD)/user64/randtest.elf \
                $(BUILD)/user64/curl.elf $(BUILD)/user64/fonttest.elf \
                $(BUILD)/user64/update.elf $(BUILD)/user64/wpedeps.elf \
@@ -3379,6 +3385,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    wpedeps=$(BUILD)/user64/wpedeps.elf \
 	    sqlite3=$(BUILD)/user64/sqlite3.elf \
 	    nettest=$(BUILD)/user64/nettest.elf \
+	    tcpbench=$(BUILD)/user64/tcpbench.elf \
 	    randtest=$(BUILD)/user64/randtest.elf \
 	    zlibtest=$(BUILD)/user64/zlibtest.elf \
 	    curl=$(BUILD)/user64/curl.elf \

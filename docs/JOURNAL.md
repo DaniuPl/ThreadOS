@@ -16438,7 +16438,55 @@ works and is checked by `make test`.
       checks. t_webkit gets wasm.js in a page too: it must print what
       Node.js prints, read its greeting out of the module's memory and
       run hot code at least three times as fast as cold. Weft is built
-      with the same JSC_TIERS; its run is recorded when that build ends.
+      with the same JSC_TIERS, and t_webkit passes with it (the TCP
+      entry below has the run).
       Negative control: against the old jsc 9 checks fail -
       WebAssembly is undefined, the FTL is off, and nothing of wasm.js
       runs.
+- [x] **TCP with big windows, segments in flight and data past a hole
+      kept** (kernel/tcp.c, kernel/include/tcp.h, libc/tests/tcpbench.c,
+      scripts/tests/t_tcpwin.py)
+      YouTube in Weft sat on its spinner and every page loaded slowly.
+      The kernel's TCP was the toy it started as: one segment in flight,
+      send() waiting for its ACK, an 8 KiB window, no options in the
+      SYN - so servers sent 536 bytes at a time - and a segment that
+      came after a lost one thrown away, so the sender had to repeat
+      everything from the hole on. From a server 80 ms away that is at
+      best 100 KB/s down and one segment a round trip up. Now the SYN
+      offers an MSS of 1460, window scaling and SACK; a connection's
+      receive buffer grows to 256 KiB of pages from the frame allocator
+      once a thread is there to ask (connect, accept), and stays at the
+      8 KiB in its table entry when free memory is under 16 MiB; a
+      segment past a hole is written where it belongs in that buffer,
+      up to eight runs are kept and reported in SACK blocks, and the
+      ACK jumps when the hole fills; ACKs go every second segment or
+      after 20 ms. send() copies into a buffer of up to 64 KiB and
+      returns: segments go out as far as the peer's window and a
+      congestion window allow (slow start from ten segments, congestion
+      avoidance, fast retransmit, NewReno), the timeout follows the
+      measured round trip (RFC 6298, Karn), and a shut window is probed.
+      close() returns at once; the rest of the data and the FIN go out
+      after it, and the connection leaves the table when its FIN is
+      acknowledged (or 20 s on). The SACK blocks a peer sends are not
+      acted on - recovery is NewReno's - and there is no TIME_WAIT.
+      Test: t_tcpwin plays a router and a server 40 ms away each way
+      over an 8 MB/s link, with a TCP of its own written in the test so
+      it can count, and the system runs tcpbench, which asks for a
+      stream or sends one; both ends hash the bytes. The SYN offers all
+      three options; 2 MiB come in 1.2 s with a window of 256 KiB and
+      255 KiB in flight; with one segment held back 120 ms and another
+      lost, the ACKs carry SACK blocks for what came after the late one,
+      the ACK jumps 30 segments when it comes, and only the two are sent
+      again; 1 MiB goes up in 1.7 s with 64 KiB in flight. The group
+      passes, 13 checks. Negative control: against the old kernel 9
+      fail - no options, an 8 KiB window, 7 KiB in flight, 42.8 s for
+      the download, no SACK, an ACK that moves one 536-byte segment,
+      17 KB sent again, and 69 s for the upload, 1400 bytes in flight.
+      The groups that use the network pass on the new kernel: net, net64,
+      http, socket, tls64, curl, soup, trust, mbedtls, netcheck,
+      netswitch, dhcplink, dhcpunicast, e1000, virtio, usbnet and
+      webfetch, and t_webkit with the Weft built before WebAssembly
+      (its 54 checks but the three of wasm.js). With the Weft built
+      with WebAssembly and the FTL, on the new kernel, t_webkit passes
+      all 57: wasm.js in a page prints what Node.js prints, and hot
+      code runs 25 times as fast as cold.
