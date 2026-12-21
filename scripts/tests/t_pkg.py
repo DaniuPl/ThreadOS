@@ -530,8 +530,11 @@ def main():
             disk.debugfs("rdump /usr %s" % got)
             want = walk(os.path.join(SDK, "usr"))
             have = walk(os.path.join(got, "usr"))
+            # What the other packages left installed: base, and ladder
+            # with its link and the directory it climbs to.
             for p in ("local", "local/mine.txt", "share", "share/base",
-                      "share/base/base.txt"):
+                      "share/base/base.txt", "share/ladder",
+                      "share/ladder/up", "z", "z/z.txt"):
                 have.pop(p, None)
             diff = sorted(set(want) ^ set(have)) + \
                 sorted(p for p in want if p in have and want[p] != have[p])
