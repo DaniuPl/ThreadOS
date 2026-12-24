@@ -16638,3 +16638,15 @@ works and is checked by `make test`.
       desktop's fixes and the F12 check as it is now, three at once
       pass 22 of 22, the frame saved found on the second or third
       screen after the key.
+- [x] **The tests' DNS servers take turns on port 53** (scripts/ptest.py)
+      t_socket failed once in a run of the network groups: its name
+      that nobody knows came back found. t_net and t_net64 run a DNS
+      server of their own that answers every name, on the host's port
+      53 like t_socket's, and SO_REUSEADDR let both bind it - the
+      questions went to whichever bound last. With such a server
+      started beside it, t_socket fails the same way every time.
+      start_dns_server now takes a lock on a file first and lets it go
+      when its server has closed the port, so groups with a server wait
+      for each other: t_socket beside that server passes, the server
+      getting the port as t_socket ends, and socket, net, net64 and
+      tls64 run at once pass, net64 having waited its turn.

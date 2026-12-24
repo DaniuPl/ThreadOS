@@ -1649,13 +1649,25 @@ def start_dns_server(answer_ip=(10, 0, 2, 2), only=None):
     says why it is giving up, instead of a traceback that looks like a
     bug in the system.
 
+    Port 53 is one for the whole host, and SO_REUSEADDR lets another
+    group's server bind it as well - and take the questions meant for
+    this one: t_net's answers every name, so the name t_socket expects
+    nobody to know came back found when the two ran at once. Groups
+    with a server of their own take turns, by a lock on a file, held
+    until the server has let go of the port (or the process ends).
+
     Returns (stop, ok)."""
+    import fcntl
+    lock = open(os.path.join(tempfile.gettempdir(),
+                             "threados-test-dns.lock"), "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(("0.0.0.0", 53))
     except OSError:
         sock.close()
+        lock.close()
         return (lambda: None), False
     stop = threading.Event()
 
@@ -1694,6 +1706,7 @@ def start_dns_server(answer_ip=(10, 0, 2, 2), only=None):
                       + b"\x00\x04" + bytes(answer_ip))
             sock.sendto(header + data[12:qend] + answer, addr)
         sock.close()
+        lock.close()
 
     threading.Thread(target=serve, daemon=True).start()
     return stop.set, True
