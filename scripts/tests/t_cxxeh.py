@@ -13,7 +13,11 @@ library and the programs around it do: by type, through a thousand
 frames running their destructors, rethrown, nested, out of the standard
 library (at(), stoi, a failed allocation, a bad cast, an error_code's
 message), from constructors, through std::function, between threads in
-an exception_ptr, and from eight threads at once.
+an exception_ptr, and from eight threads at once. It also reads numbers
+from a stream: libstdc++, built for glibc, skips the spaces between them
+by the character table it reads out of a glibc locale, which musl's
+locale has not - every such read was a fault until cxxrt.cpp made the
+library's locales in glibc's shape.
 
 - every line it prints on ThreadOS, on two cores, is the line the same
   source built for this machine prints here;
@@ -121,6 +125,8 @@ def main():
               f"{diff[:1]})", got == ref[0])
     for want in ("cxxeh: through 1000 frames: from the bottom, 0 guards left",
                  "cxxeh: error_code(ENOENT): No such file or directory",
+                 "cxxeh: read from a stream: 42 -17 3.25 31 word 7 (good)",
+                 "cxxeh: toupper, tolower: MIXED CASE 123, mixed case 123",
                  "cxxeh: exception_ptr: from another thread, code 11",
                  "cxxeh: 8 threads, 2000 throws each: 16000 caught"):
         check(f"... among them: {want!r}", want in got)

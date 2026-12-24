@@ -20,8 +20,8 @@
 # same key, and the .tpkg archives it names - Python's, from make
 # python, Java's, from make java (which builds OpenJDK with a JDK
 # 25 of Ubuntu's: any 25 will do, OpenJDK's configure and jlink ask
-# for the same feature release and nothing finer), and PortableMC's,
-# from make portablemc. pkg reads them from
+# for the same feature release and nothing finer), PortableMC's,
+# from make portablemc, and Luanti's, from make luanti. pkg reads them from
 # the latest release, so every release
 # has them; each package's version is the release's number, so pkg
 # upgrade brings the one built against the newest system.
@@ -275,12 +275,13 @@ jobs:
       - name: Packages
         run: |
           make -j$(nproc) VERSION=$CODE \
-            VERSION_LABEL="0.1.0-alpha.$CODE" python java portablemc
+            VERSION_LABEL="0.1.0-alpha.$CODE" python java portablemc luanti
           rm -rf build/packages && mkdir -p build/packages/python \
-            build/packages/java build/packages/portablemc
+            build/packages/java build/packages/portablemc build/packages/luanti
           cp -a build/python-sdk/usr build/packages/python/
           cp -a build/java-sdk/usr build/packages/java/
           cp -a build/portablemc-sdk/usr build/packages/portablemc/
+          cp -a build/luanti-sdk/usr build/packages/luanti/
 
       # Nothing is published that the first x86-64 processor cannot run
       # (scripts/tests/t_isa.py says why)

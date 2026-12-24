@@ -22,7 +22,10 @@
 // which finds its way up the stack through the tables libc/libceh.ld
 // keeps and _dl_find_object (libc/overlay/src/ldso) points it at.
 
+#include <cctype>
+#include <cerrno>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -327,4 +330,104 @@ extern "C" int __cxa_thread_atexit_impl(void (*fn)(void *), void *obj, void *)
     d->next = static_cast<thread_dtor *>(pthread_getspecific(dtor_key));
     pthread_setspecific(dtor_key, d);
     return 0;
+}
+
+// The C locale, in glibc's shape. libstdc++ was built for glibc, whose
+// locale_t points at a structure that carries the character tables
+// after its categories: ctype<char> takes the table it classifies by,
+// and those of toupper and tolower, from there (the library's
+// config/os/gnu-linux/ctype_configure_char.cc) - and a stream looks up
+// every character it skips or parses in them. musl's locale_t is its
+// six categories alone, so the library read whatever lay past them,
+// and a program that read a number from a stream (Luanti, every
+// setting) took a fault. The Makefile renames the library's calls that
+// make, copy and free a locale (all of them in c++locale.o) to these,
+// which give it glibc's shape: musl's categories first - the library
+// hands the locale to musl's uselocale, strtod_l and nl_langinfo_l,
+// which read only those - then the tables, the C locale's: musl has no
+// other single-byte one.
+namespace {
+constexpr int MUSL_CATEGORIES = 6;   // musl's struct __locale_struct
+
+struct glibc_locale {
+    const void *categories[13];      // glibc's __locales; musl's six first
+    const unsigned short *ctype_b;
+    const int *ctype_tolower;
+    const int *ctype_toupper;
+    const char *names[13];
+};
+static_assert(offsetof(glibc_locale, ctype_b) == 13 * sizeof(void *),
+              "glibc's tables follow its thirteen categories");
+
+// glibc's tables run from -128 (a signed char) to 255; the locale
+// points at 0 in them
+unsigned short class_table[384];
+int lower_table[384], upper_table[384];
+pthread_once_t tables_once = PTHREAD_ONCE_INIT;
+
+void make_tables()
+{
+    for (int i = 0; i < 384; i++) {
+        int c = i - 128, u = c & 0xff, m = 0;
+        if (u < 128) {   // the C locale has classes for ASCII alone
+            m = (isupper(u) ? _ISupper : 0) | (islower(u) ? _ISlower : 0) |
+                (isalpha(u) ? _ISalpha : 0) | (isdigit(u) ? _ISdigit : 0) |
+                (isxdigit(u) ? _ISxdigit : 0) | (isspace(u) ? _ISspace : 0) |
+                (isprint(u) ? _ISprint : 0) | (isgraph(u) ? _ISgraph : 0) |
+                (isblank(u) ? _ISblank : 0) | (iscntrl(u) ? _IScntrl : 0) |
+                (ispunct(u) ? _ISpunct : 0) | (isalnum(u) ? _ISalnum : 0);
+        }
+        class_table[i] = static_cast<unsigned short>(m);
+        lower_table[i] = u < 128 ? tolower(u) : c;
+        upper_table[i] = u < 128 ? toupper(u) : c;
+    }
+}
+}
+
+extern "C" locale_t __gnu_newlocale(int mask, const char *name, locale_t base)
+{
+    pthread_once(&tables_once, make_tables);
+    // glibc reads 1 << LC_ALL as every category, musl LC_ALL_MASK
+    if (mask & (1 << LC_ALL))
+        mask = (mask & ~(1 << LC_ALL)) | LC_ALL_MASK;
+    // musl changes in place a locale it did not make itself: given a
+    // copy of the base's categories, it changes and returns the copy
+    const void *cats[MUSL_CATEGORIES] = {};
+    auto *g = reinterpret_cast<glibc_locale *>(base);
+    if (g)
+        std::memcpy(cats, g->categories, sizeof cats);
+    locale_t made = newlocale(mask, name,
+                              g ? reinterpret_cast<locale_t>(cats) : nullptr);
+    if (!made)
+        return nullptr;   // errno says why, as glibc's would
+    if (!g)
+        g = static_cast<glibc_locale *>(std::calloc(1, sizeof(glibc_locale)));
+    if (g) {
+        std::memcpy(g->categories, made, sizeof cats);
+        g->ctype_b = class_table + 128;
+        g->ctype_tolower = lower_table + 128;
+        g->ctype_toupper = upper_table + 128;
+        for (auto &n : g->names)
+            n = "C";
+    }
+    // musl's own copy, if it made one, is in g now (its builtin locales
+    // are never freed)
+    if (made != reinterpret_cast<locale_t>(cats))
+        freelocale(made);
+    if (!g)
+        errno = ENOMEM;
+    return reinterpret_cast<locale_t>(g);
+}
+
+extern "C" locale_t __gnu_duplocale(locale_t l)
+{
+    auto *g = static_cast<glibc_locale *>(std::malloc(sizeof(glibc_locale)));
+    if (g)
+        *g = *reinterpret_cast<glibc_locale *>(l);
+    return reinterpret_cast<locale_t>(g);
+}
+
+extern "C" void __gnu_freelocale(locale_t l)
+{
+    std::free(l);
 }

@@ -172,6 +172,44 @@ SOURCES = {
         "LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO",
         "src/*/share/legal/*.md", "src/*/unix/legal/*.md",
         "src/*/linux/legal/*.md")],
+    # SDL's zlib licence, and that of the YUV conversion it builds in;
+    # hidapi's, whose code is not built, is left out
+    "sdl": [("sdl/SDL2-*.tar.gz", "LICENSE.txt", "file"),
+            ("sdl/SDL2-*.tar.gz", "src/video/yuv2rgb/LICENSE", "file"),
+            ("sdl/SDL2-*.tar.gz", "SDL's video driver for ThreadOS "
+             "(apps/sdl) is ThreadOS's own code; the lines that add it to "
+             "SDL's build and list of drivers (apps/sdl/patches) make this "
+             "an altered version of SDL, as its licence asks to be said.",
+             "note")],
+    # zstd is BSD or GPL-2.0; ThreadOS takes it under the BSD licence
+    "zstd": [("zstd-*.tar.gz", "LICENSE", "file")],
+    "libzip": [("libzip-*.tar.xz", "LICENSE", "file")],
+    "libogg": [("libogg-*.tar.xz", "COPYING", "file")],
+    "libvorbis": [("libvorbis-*.tar.xz", "COPYING", "file")],
+    # LICENSE.txt is the media's licences and the code's (Luanti's LGPL
+    # notice, IrrlichtMt's, JThread's, Lua's, the fonts'); then the
+    # LGPL's text, and what the bundled libraries keep in their sources.
+    # Minetest Game's own licence, and each of its mods'
+    "luanti": [("luanti/luanti-*.tar.gz", p, h) for p, h in (
+        ("LICENSE.txt", "file"), ("COPYING.LESSER", "file"),
+        ("irr/LICENSE", "file"), ("lib/lua/COPYRIGHT", "file"),
+        ("lib/lstrpack/LICENSE.txt", "file"),
+        ("lib/gmp/mini-gmp.c", "comment"),
+        ("lib/jsoncpp/jsoncpp.cpp", "comment"),
+        ("lib/sha256/sha256.c", "comment"),
+        ("lib/bitop/bit.cpp", "comment"),
+        ("lib/tiniergltf/Readme.md", "file"),
+        ("fonts/*-LICENSE.txt", "file"))] + [
+        ("luanti/minetest_game-*.tar.gz", "LICENSE.txt", "file"),
+        ("luanti/minetest_game-*.tar.gz", "mods/*/license.txt", "file"),
+        ("luanti/luanti-*.tar.gz", "ThreadOS's copy of Luanti is changed "
+         "(December 2026): with no HOME in its environment it keeps its "
+         "worlds and settings in the signed-in person's /home/<name>, or "
+         "with nobody signed in in /tmp; and its network settings ask for "
+         "IPv4 by default, as ThreadOS has no IPv6. The "
+         "changes are the patches in apps/luanti/patches of ThreadOS's source, "
+         "applied to Luanti's release archive, which is in its "
+         "third_party/luanti.", "note")],
     # The GPL's text, and the notice its section 5 asks of a copy that
     # was changed: what was, and where the changes are
     "portablemc": [

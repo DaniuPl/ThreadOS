@@ -1,0 +1,64 @@
+SDL2: the ThreadOS video driver (apps/sdl/SDL_threadosvideo.c, which the
+Makefile copies into src/video/threados) named in SDL's build, its
+configuration header and its list of video drivers. It is chosen by
+SDL_THREADOS, which is off unless asked for, and comes first in the list:
+the system's windows before any other driver's.
+
+This is an altered version of SDL 2.32.10 (zlib licence, clause 2).
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -489,6 +489,7 @@
+ set_option(SDL_KMSDRM              "Use KMS DRM video driver" ${UNIX_SYS})
+ dep_option(SDL_KMSDRM_SHARED       "Dynamically load KMS DRM support" ON "SDL_KMSDRM" OFF)
+ set_option(SDL_OFFSCREEN           "Use offscreen video driver" ON)
++set_option(SDL_THREADOS            "Use the ThreadOS video driver" OFF)
+ option_string(SDL_BACKGROUNDING_SIGNAL "number to use for magic backgrounding signal or 'OFF'" OFF)
+ option_string(SDL_FOREGROUNDING_SIGNAL "number to use for magic foregrounding signal or 'OFF'" OFF)
+ set_option(SDL_HIDAPI              "Enable the HIDAPI subsystem" ON)
+@@ -1262,6 +1263,13 @@
+     set(HAVE_OFFSCREEN TRUE)
+     set(HAVE_SDL_VIDEO TRUE)
+   endif()
++  if(SDL_THREADOS)
++    set(SDL_VIDEO_DRIVER_THREADOS 1)
++    file(GLOB VIDEO_THREADOS_SOURCES ${SDL2_SOURCE_DIR}/src/video/threados/*.c)
++    list(APPEND SOURCE_FILES ${VIDEO_THREADOS_SOURCES})
++    set(HAVE_THREADOS TRUE)
++    set(HAVE_SDL_VIDEO TRUE)
++  endif()
+ endif()
+ 
+ # Platform-specific options and settings
+--- a/include/SDL_config.h.cmake
++++ b/include/SDL_config.h.cmake
+@@ -413,6 +413,7 @@
+ #cmakedefine SDL_VIDEO_DRIVER_DIRECTFB_DYNAMIC @SDL_VIDEO_DRIVER_DIRECTFB_DYNAMIC@
+ #cmakedefine SDL_VIDEO_DRIVER_DUMMY @SDL_VIDEO_DRIVER_DUMMY@
+ #cmakedefine SDL_VIDEO_DRIVER_OFFSCREEN @SDL_VIDEO_DRIVER_OFFSCREEN@
++#cmakedefine SDL_VIDEO_DRIVER_THREADOS @SDL_VIDEO_DRIVER_THREADOS@
+ #cmakedefine SDL_VIDEO_DRIVER_WINDOWS @SDL_VIDEO_DRIVER_WINDOWS@
+ #cmakedefine SDL_VIDEO_DRIVER_WINRT @SDL_VIDEO_DRIVER_WINRT@
+ #cmakedefine SDL_VIDEO_DRIVER_WAYLAND @SDL_VIDEO_DRIVER_WAYLAND@
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -481,6 +481,7 @@
+ extern VideoBootStrap Emscripten_bootstrap;
+ extern VideoBootStrap QNX_bootstrap;
+ extern VideoBootStrap OFFSCREEN_bootstrap;
++extern VideoBootStrap THREADOS_bootstrap;
+ extern VideoBootStrap NGAGE_bootstrap;
+ extern VideoBootStrap OS2DIVE_bootstrap;
+ extern VideoBootStrap OS2VMAN_bootstrap;
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -72,6 +72,9 @@
+ 
+ /* Available video drivers */
+ static VideoBootStrap *bootstrap[] = {
++#ifdef SDL_VIDEO_DRIVER_THREADOS
++    &THREADOS_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_COCOA
+     &COCOA_bootstrap,
+ #endif

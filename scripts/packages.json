@@ -35,6 +35,18 @@
       "source": "https://github.com/mindstorm38/portablemc",
       "depends": ["python", "java"],
       "tree": "../build/packages/portablemc"
+    },
+    {
+      "id": "luanti",
+      "version": 1,
+      "label": "5.18.1",
+      "arch": "x86_64",
+      "summary": "Luanti: a voxel game, with Minetest Game",
+      "about": "Luanti 5.18.1, the voxel game engine once called Minetest, with Minetest Game 5.8.0 - mine, build and explore a world of blocks alone, or join a server. luanti starts its menu; other games and mods come from its content browser. Worlds and settings are kept in /home/NAME/.minetest, with nobody signed in in /tmp.",
+      "licence": "LGPL-2.1-or-later AND CC-BY-SA-3.0",
+      "source": "https://www.luanti.org/",
+      "depends": [],
+      "tree": "../build/packages/luanti"
     }
   ]
 }

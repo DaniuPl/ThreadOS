@@ -28,7 +28,7 @@ FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
 .PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
         libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl openal portablemc \
-        jemalloc jna
+        jemalloc jna sdl luanti
 
 all: kernel64
 
@@ -220,6 +220,7 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/uls64.elf $(BUILD)/user64/uupper64.elf \
                $(BUILD)/user64/unet64.elf \
                $(BUILD)/user64/guiapp64.elf $(BUILD)/user64/gdeaf.elf \
+               $(BUILD)/user64/gslow.elf \
                $(BUILD)/user64/wininput.elf \
                $(BUILD)/user64/seq.elf $(BUILD)/user64/spin.elf \
                $(BUILD)/user64/sndtone.elf \
@@ -1030,16 +1031,22 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
 # pieces (operator new, std::string, the __throw_* family ending the
 # program) and libc/cxx/compat.h the glibc names the headers expect.
 CXX64_INCS := $(shell echo | $(CXX) -xc++ -E -v - 2>&1 | sed -n 's/^ \(.*c++.*\)$$/-isystem \1/p')
-# The library is a copy with one name changed: built for glibc, it
+# The library is a copy with a few names changed. Built for glibc, it
 # calls strerror_r for glibc's, which returns the message, and musl's
 # - the standard's - returns a number, which std::error_code::message
-# took for the message's address. The copy calls cxxrt.cpp's
-# __gnu_strerror_r instead. Every rule that links the library builds
-# cxxrt.o first, which waits for the copy.
+# took for the message's address; and it reads the character tables
+# glibc keeps in a locale, which musl's locale has not. The copy calls
+# cxxrt.cpp's __gnu_strerror_r instead, and its __gnu_newlocale,
+# __gnu_duplocale and __gnu_freelocale, which make locales in glibc's
+# shape. Every rule that links the library builds cxxrt.o first, which
+# waits for the copy.
 LIBSTDCXX_HOST := $(shell $(CXX) -print-file-name=libstdc++.a)
 LIBSTDCXX      := $(BUILD)/libc64/libstdc++.a
 $(LIBSTDCXX): $(LIBSTDCXX_HOST) | $(BUILD)/libc64
-	$(OBJCOPY) --redefine-sym strerror_r=__gnu_strerror_r $< $@.new
+	$(OBJCOPY) --redefine-sym strerror_r=__gnu_strerror_r \
+	    --redefine-sym __newlocale=__gnu_newlocale \
+	    --redefine-sym __duplocale=__gnu_duplocale \
+	    --redefine-sym __freelocale=__gnu_freelocale $< $@.new
 	mv $@.new $@
 # -Os and a section per function: whatever is in the initrd is memory
 # the machine never gets back, and the swap test runs in 16 MiB
@@ -2841,6 +2848,169 @@ $(BUILD)/user64/altest.elf: libc/tests/altest.c $(OPENAL_A) $(BUILD)/libc64/cxxr
 	    -c $< -o $(OPENAL_DIR)/altest.o
 	$(call CXX64_EH_LINK,$(OPENAL_DIR)/altest.o $(OPENAL_A)) -o $@
 
+# --- Luanti: the libraries under it -------------------------------------
+# What Luanti (below) needs that nothing else here has built: Zstandard,
+# which its map blocks and network packets are compressed with; libzip,
+# for the zip files mods and games come in; Ogg Vorbis, its sounds; and
+# SDL2, its windows and input. Each is its release archive
+# (third_party/README.md), unmodified but for SDL's video driver,
+# built static by its own CMake into the libraries' tree.
+
+# The compilers every CMake build below is given: the C one by the
+# cross file, the C++ one, which CMake looks for even for a C project
+# that names none, beside it
+LUANTI_CMAKE := -G Ninja -DCMAKE_TOOLCHAIN_FILE=$(abspath $(CMAKE_CROSS)) \
+                -DCMAKE_CXX_COMPILER=$(abspath $(TOS_CXX)) \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX=$(abspath $(LIBS64)) \
+                -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF
+
+# zstd: the library alone, without its programs; and without threads of
+# its own - Luanti compresses one block at a time
+ZSTD_VER    := 1.6.0
+ZSTD_SHA256 := 2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
+ZSTD_TAR    := third_party/zstd-$(ZSTD_VER).tar.gz
+ZSTD_DIR    := $(BUILD)/zstd
+ZSTD_A      := $(LIBS64)/lib/libzstd.a
+
+$(ZSTD_A): $(ZSTD_TAR) $(TOS_CC) $(TOS_CXX) $(CMAKE_CROSS) $(MUSL_HEADERS)
+	sha256sum $< | grep -q '^$(ZSTD_SHA256) ' || \
+	    { echo "third_party: not zstd $(ZSTD_VER)'s archive"; exit 1; }
+	rm -rf $(ZSTD_DIR) && mkdir -p $(ZSTD_DIR)
+	tar -xzf $< -C $(ZSTD_DIR)
+	cmake -S $(ZSTD_DIR)/zstd-$(ZSTD_VER) -B $(ZSTD_DIR)/build $(LUANTI_CMAKE) \
+	    -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_SHARED=OFF -DZSTD_BUILD_PROGRAMS=OFF \
+	    -DZSTD_BUILD_TESTS=OFF -DZSTD_MULTITHREAD_SUPPORT=OFF \
+	    > $(ZSTD_DIR)/cmake.log 2>&1 || { tail -40 $(ZSTD_DIR)/cmake.log; exit 1; }
+	ninja -C $(ZSTD_DIR)/build install > $(ZSTD_DIR)/ninja.log 2>&1 \
+	    || { tail -40 $(ZSTD_DIR)/ninja.log; exit 1; }
+
+# libzip: reading and writing zip archives, through our zlib (deflate,
+# which is what every zip a mod comes in uses); no encryption and no
+# other compression, which would each be another library
+LIBZIP_VER    := 1.12.1
+LIBZIP_SHA256 := c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913
+LIBZIP_TAR    := third_party/libzip-$(LIBZIP_VER).tar.xz
+LIBZIP_DIR    := $(BUILD)/libzip
+LIBZIP_A      := $(LIBS64)/lib/libzip.a
+
+$(LIBZIP_A): $(LIBZIP_TAR) $(TOS_CC) $(TOS_CXX) $(CMAKE_CROSS) $(MUSL_HEADERS) \
+             $(LIBS64_ZLIB)
+	sha256sum $< | grep -q '^$(LIBZIP_SHA256) ' || \
+	    { echo "third_party: not libzip $(LIBZIP_VER)'s archive"; exit 1; }
+	rm -rf $(LIBZIP_DIR) && mkdir -p $(LIBZIP_DIR)
+	tar -xJf $< -C $(LIBZIP_DIR)
+	cmake -S $(LIBZIP_DIR)/libzip-$(LIBZIP_VER) -B $(LIBZIP_DIR)/build $(LUANTI_CMAKE) \
+	    -DENABLE_COMMONCRYPTO=OFF -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF \
+	    -DENABLE_OPENSSL=OFF -DENABLE_WINDOWS_CRYPTO=OFF -DENABLE_BZIP2=OFF \
+	    -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF \
+	    -DBUILD_OSSFUZZ=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
+	    > $(LIBZIP_DIR)/cmake.log 2>&1 || { tail -40 $(LIBZIP_DIR)/cmake.log; exit 1; }
+	ninja -C $(LIBZIP_DIR)/build install > $(LIBZIP_DIR)/ninja.log 2>&1 \
+	    || { tail -40 $(LIBZIP_DIR)/ninja.log; exit 1; }
+
+# libogg and libvorbis: the Ogg container and the Vorbis sound in it,
+# the one format Luanti's sounds come in. vorbisfile, which reads a
+# whole .ogg, is libvorbis's too.
+OGG_VER       := 1.3.6
+OGG_SHA256    := 5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061
+OGG_TAR       := third_party/libogg-$(OGG_VER).tar.xz
+OGG_DIR       := $(BUILD)/libogg
+OGG_A         := $(LIBS64)/lib/libogg.a
+VORBIS_VER    := 1.3.7
+VORBIS_SHA256 := b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b
+VORBIS_TAR    := third_party/libvorbis-$(VORBIS_VER).tar.xz
+VORBIS_DIR    := $(BUILD)/libvorbis
+VORBIS_A      := $(LIBS64)/lib/libvorbis.a
+
+$(OGG_A): $(OGG_TAR) $(TOS_CC) $(TOS_CXX) $(CMAKE_CROSS) $(MUSL_HEADERS)
+	sha256sum $< | grep -q '^$(OGG_SHA256) ' || \
+	    { echo "third_party: not libogg $(OGG_VER)'s archive"; exit 1; }
+	rm -rf $(OGG_DIR) && mkdir -p $(OGG_DIR)
+	tar -xJf $< -C $(OGG_DIR)
+	cmake -S $(OGG_DIR)/libogg-$(OGG_VER) -B $(OGG_DIR)/build $(LUANTI_CMAKE) \
+	    -DINSTALL_DOCS=OFF -DBUILD_TESTING=OFF \
+	    > $(OGG_DIR)/cmake.log 2>&1 || { tail -40 $(OGG_DIR)/cmake.log; exit 1; }
+	ninja -C $(OGG_DIR)/build install > $(OGG_DIR)/ninja.log 2>&1 \
+	    || { tail -40 $(OGG_DIR)/ninja.log; exit 1; }
+
+$(VORBIS_A): $(VORBIS_TAR) $(OGG_A) $(TOS_CC) $(TOS_CXX) $(CMAKE_CROSS) $(MUSL_HEADERS)
+	sha256sum $< | grep -q '^$(VORBIS_SHA256) ' || \
+	    { echo "third_party: not libvorbis $(VORBIS_VER)'s archive"; exit 1; }
+	rm -rf $(VORBIS_DIR) && mkdir -p $(VORBIS_DIR)
+	tar -xJf $< -C $(VORBIS_DIR)
+	cmake -S $(VORBIS_DIR)/libvorbis-$(VORBIS_VER) -B $(VORBIS_DIR)/build $(LUANTI_CMAKE) \
+	    > $(VORBIS_DIR)/cmake.log 2>&1 || { tail -40 $(VORBIS_DIR)/cmake.log; exit 1; }
+	ninja -C $(VORBIS_DIR)/build install > $(VORBIS_DIR)/ninja.log 2>&1 \
+	    || { tail -40 $(VORBIS_DIR)/ninja.log; exit 1; }
+
+# SDL2: windows, input and OpenGL contexts for games, through a video
+# driver of ThreadOS's own, apps/sdl/SDL_threadosvideo.c - a window is a
+# ThreadOS window, OpenGL is OSMesa, as GLFW's are (apps/glfw). The
+# Makefile copies it in beside SDL's drivers; apps/sdl/patches names it
+# in SDL's build and its list of drivers, and is the only change to
+# SDL's own files. No sound (SDL's would be another ThreadOS backend:
+# Luanti's sound is OpenAL's), no joysticks but SDL's stand-in, none of
+# the Linux desktop's services (D-Bus, udev, input methods).
+SDL2_VER     := 2.32.10
+SDL2_SHA256  := 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165
+SDL2_TAR     := third_party/sdl/SDL2-$(SDL2_VER).tar.gz
+SDL2_PATCHES := $(sort $(wildcard apps/sdl/patches/*.patch))
+SDL2_OWN     := apps/sdl/SDL_threadosvideo.c
+SDL2_DIR     := $(BUILD)/sdl
+SDL2_SRC     := $(SDL2_DIR)/SDL2-$(SDL2_VER)
+SDL2_A       := $(LIBS64)/lib/libSDL2.a
+
+$(SDL2_SRC)/unpacked.stamp: $(SDL2_TAR) $(SDL2_PATCHES) $(SDL2_OWN)
+	sha256sum $< | grep -q '^$(SDL2_SHA256) ' || \
+	    { echo "third_party/sdl: not SDL $(SDL2_VER)'s archive"; exit 1; }
+	rm -rf $(SDL2_SRC) && mkdir -p $(SDL2_DIR)
+	tar -xzf $< -C $(SDL2_DIR)
+	for p in $(SDL2_PATCHES); do \
+	    patch -s -d $(SDL2_SRC) -p1 < $$p || exit 1; done
+	mkdir -p $(SDL2_SRC)/src/video/threados
+	cp $(SDL2_OWN) $(SDL2_SRC)/src/video/threados/
+	touch $@
+
+# usys64.h by -isystem: its C casts are not SDL's to be warned of
+$(SDL2_A): $(SDL2_SRC)/unpacked.stamp user64/usys64.h $(MESA_A) $(TOS_CC) $(TOS_CXX) \
+           $(CMAKE_CROSS) $(MUSL_HEADERS)
+	rm -rf $(SDL2_DIR)/build
+	cmake -S $(SDL2_SRC) -B $(SDL2_DIR)/build $(LUANTI_CMAKE) \
+	    -DCMAKE_C_FLAGS="-isystem $(abspath user64)" \
+	    -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF -DSDL2_DISABLE_UNINSTALL=ON \
+	    -DSDL_THREADOS=ON -DSDL_OPENGL=ON -DSDL_OPENGLES=OFF -DSDL_OFFSCREEN=OFF \
+	    -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF -DSDL_DIRECTFB=OFF \
+	    -DSDL_RPI=OFF -DSDL_VIVANTE=OFF -DSDL_VULKAN=OFF -DSDL_AUDIO=OFF \
+	    -DSDL_DBUS=OFF -DSDL_IBUS=OFF -DSDL_LIBUDEV=OFF -DSDL_HIDAPI=OFF \
+	    -DSDL_HAPTIC=OFF -DSDL_LIBSAMPLERATE=OFF \
+	    > $(SDL2_DIR)/cmake.log 2>&1 || { tail -40 $(SDL2_DIR)/cmake.log; exit 1; }
+	grep -q 'define SDL_VIDEO_DRIVER_THREADOS 1' \
+	    $(SDL2_DIR)/build/include/SDL_config.h 2>/dev/null || \
+	    grep -rq 'define SDL_VIDEO_DRIVER_THREADOS 1' $(SDL2_DIR)/build/include* || \
+	    { echo "SDL: configured without the ThreadOS video driver"; exit 1; }
+	ninja -C $(SDL2_DIR)/build install > $(SDL2_DIR)/ninja.log 2>&1 \
+	    || { tail -40 $(SDL2_DIR)/ninja.log; exit 1; }
+	sed -i 's/^Requires.private:.*/Requires.private: osmesa/' \
+	    $(LIBS64)/lib/pkgconfig/sdl2.pc
+	grep -q '^Requires.private: osmesa$$' $(LIBS64)/lib/pkgconfig/sdl2.pc
+
+# sdl2.pc names OSMesa, which the driver's contexts come from: a program
+# links -lSDL2 and gets the rest from pkg-config --static
+sdl: $(SDL2_A) $(BUILD)/user64/sdltest.elf
+
+# sdltest: an SDL program as a game is one, held by t_sdl to what it
+# draws, with OpenGL and without, and to the events SDL gives it.
+# Linked as glfwtest is: Mesa is C++.
+$(BUILD)/user64/sdltest.elf: libc/tests/sdltest.c $(SDL2_A) $(TOS_CC) $(LIBC64) \
+                             $(BUILD)/libc64/cxxrt.o | $(BUILD)/user64
+	$(TOS_CC) -O2 -Wall -Wextra -c -o $(SDL2_DIR)/sdltest.o $< \
+	    $$($(LIBS64_PC) pkg-config --cflags sdl2)
+	$(TOS_CC) -s -Wl,--gc-sections -Wl,--allow-multiple-definition \
+	    -o $@ $(SDL2_DIR)/sdltest.o \
+	    $$($(LIBS64_PC) pkg-config --static --libs sdl2) \
+	    $(BUILD)/libc64/cxxrt.o $(LIBSTDCXX)
+
 # --- Java: OpenJDK ------------------------------------------------------
 # OpenJDK 25's release (third_party/README.md): HotSpot with both of its
 # JITs and the whole class library, built against musl as the static JDK
@@ -3294,6 +3464,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    uupper64=$(BUILD)/user64/uupper64.elf \
 	    unet64=$(BUILD)/user64/unet64.elf \
 	    guiapp=$(BUILD)/user64/guiapp64.elf gdeaf=$(BUILD)/user64/gdeaf.elf \
+	    gslow=$(BUILD)/user64/gslow.elf \
 	    wininput=$(BUILD)/user64/wininput.elf \
 	    seq=$(BUILD)/user64/seq.elf spin=$(BUILD)/user64/spin.elf \
 	    sndtone=$(BUILD)/user64/sndtone.elf \
@@ -3429,6 +3600,113 @@ $(WEAVEICONS_HDR): docs/weave/canvas/Icon.dc.html scripts/mkweaveicons.py
 	python3 scripts/mkweaveicons.py $< $@
 $(BUILD)/64/weave.o: $(WEAVEICONS_HDR)
 $(BUILD)/64/weave.o: CFLAGS64 += -I$(BUILD)/gen
+
+# --- Luanti -------------------------------------------------------------
+# Luanti's release (third_party/luanti): the voxel game engine - its
+# client, which runs a world on the machine or joins a server - with
+# Minetest Game, the game it has been played with since it was called
+# Minetest. Other games (VoxeLibre, Mineclonia, ...) are installed from
+# its content browser, ContentDB, through curl. Built by its own CMake:
+# its Irrlicht draws with OpenGL - legacy OpenGL 2.1 or OpenGL 3.2 -
+# which is OSMesa here, in an SDL window (above); its sound is OpenAL
+# Soft (above), its scripts the Lua 5.1 it carries. apps/luanti/patches
+# is what ThreadOS needs changed in it, each saying why.
+#
+# Luanti throws and catches C++ exceptions, and OpenAL inside it does
+# too: the program is linked as CXX64_EH_LINK links one - by
+# threados-cc's copy that keeps the unwinding tables (TOS_CC_EH), the
+# runtime built for exceptions and GCC's unwinder after the program.
+# Not part of the default build: `make luanti`. What it leaves in
+# $(LUANTI_SDK) is the tree as it lies on a system: /usr/bin/luanti and
+# /usr/share/luanti, which the luanti package is made of.
+LUANTI_VER     := 5.18.1
+LUANTI_SHA256  := bb471ca0499e890efa482b37dd6d7f81e4c212927fd3939a598831ba50368b62
+LUANTI_TAR     := third_party/luanti/luanti-$(LUANTI_VER).tar.gz
+MTG_VER        := 5.8.0
+MTG_SHA256     := 33a3bb43b08497a0bdb2f49f140a2829e582d5c16c0ad52be1595c803f706912
+MTG_TAR        := third_party/luanti/minetest_game-$(MTG_VER).tar.gz
+LUANTI_PATCHES := $(sort $(wildcard apps/luanti/patches/*.patch))
+LUANTI_DIR     := $(BUILD)/luanti
+LUANTI_SRC     := $(LUANTI_DIR)/luanti-$(LUANTI_VER)
+LUANTI_SDK     := $(BUILD)/luanti-sdk
+LUANTI_LIBS    := $(ZSTD_A) $(LIBZIP_A) $(VORBIS_A) $(SDL2_A) $(OPENAL_A) \
+                  $(MESA_A) $(LIBPNG_A) $(LIBJPEG_A) $(LIBS64_FT_A) \
+                  $(LIBS64_SQLITE) $(LIBS64_ZLIB) $(CURL_TOOL) $(MBEDTLS_STAMP)
+# The last link: the program's objects and libraries, then OSMesa's own
+# (LLVM is C++, as Luanti is), then the C++ runtime that throws
+LUANTI_LINK    := $(abspath $(TOS_CC_EH)) <FLAGS> <CMAKE_CXX_LINK_FLAGS> \
+                  <LINK_FLAGS> <OBJECTS> -o <TARGET> <LINK_LIBRARIES> \
+                  $(abspath $(MBEDTLS_A)) \
+                  -L$(abspath $(LIBS64))/lib -lOSMesa -lz -lm \
+                  -Wl,-u,pthread_mutexattr_init,-u,pthread_mutexattr_settype,-u,pthread_mutexattr_destroy \
+                  $(abspath $(BUILD)/libc64/cxxrt-eh.o) $(abspath $(LIBSTDCXX)) \
+                  $(LIBGCC_EH) -Wl,--gc-sections -Wl,--allow-multiple-definition
+
+$(LUANTI_SRC)/unpacked.stamp: $(LUANTI_TAR) $(MTG_TAR) $(LUANTI_PATCHES)
+	sha256sum $(LUANTI_TAR) | grep -q '^$(LUANTI_SHA256) ' || \
+	    { echo "third_party/luanti: not Luanti $(LUANTI_VER)'s archive"; exit 1; }
+	sha256sum $(MTG_TAR) | grep -q '^$(MTG_SHA256) ' || \
+	    { echo "third_party/luanti: not Minetest Game $(MTG_VER)'s archive"; exit 1; }
+	rm -rf $(LUANTI_DIR) && mkdir -p $(LUANTI_DIR)
+	tar -xzf $(LUANTI_TAR) -C $(LUANTI_DIR)
+	tar -xzf $(MTG_TAR) -C $(LUANTI_DIR)
+	for p in $(LUANTI_PATCHES); do \
+	    patch -s -d $(LUANTI_SRC) -p1 < $$p || exit 1; done
+	touch $@
+
+# Configured afresh each time: what it found is in the cache, and a new
+# library is a new configuration. usys64.h and userctl.h by -isystem,
+# for the patch that asks the system for the home.
+$(LUANTI_SDK)/done.stamp: $(LUANTI_SRC)/unpacked.stamp $(LUANTI_LIBS) $(TOS_CC_EH) \
+                          $(TOS_CXX) $(CMAKE_CROSS) $(BUILD)/libc64/cxxrt-eh.o \
+                          $(LIBSTDCXX) user64/usys64.h user/userctl.h
+	rm -rf $(LUANTI_DIR)/build $(LUANTI_SDK)
+	cmake -S $(LUANTI_SRC) -B $(LUANTI_DIR)/build $(LUANTI_CMAKE) \
+	    -DCMAKE_INSTALL_PREFIX=/usr \
+	    -DCMAKE_CXX_FLAGS="-isystem $(abspath user64) -isystem $(abspath user)" \
+	    -DCMAKE_CXX_LINK_EXECUTABLE="$(LUANTI_LINK)" \
+	    -DRUN_IN_PLACE=FALSE -DBUILD_CLIENT=TRUE -DBUILD_SERVER=FALSE \
+	    -DBUILD_UNITTESTS=FALSE -DBUILD_BENCHMARKS=FALSE \
+	    -DBUILD_DOCUMENTATION=FALSE -DENABLE_LTO=FALSE \
+	    -DENABLE_UPDATE_CHECKER=FALSE -DENABLE_LUAJIT=FALSE \
+	    -DENABLE_GETTEXT=FALSE -DENABLE_CURSES=FALSE -DENABLE_POSTGRESQL=FALSE \
+	    -DENABLE_LEVELDB=FALSE -DENABLE_REDIS=FALSE -DENABLE_SPATIAL=FALSE \
+	    -DENABLE_PROMETHEUS=FALSE -DENABLE_OPENSSL=FALSE \
+	    -DENABLE_SYSTEM_GMP=FALSE -DENABLE_SYSTEM_JSONCPP=FALSE \
+	    -DUSE_SDL2_STATIC=TRUE -DENABLE_GLES2=FALSE \
+	    -DOpenGL_GL_PREFERENCE=LEGACY \
+	    -DOPENGL_gl_LIBRARY=$(abspath $(MESA_A)) \
+	    -DOPENGL_INCLUDE_DIR=$(abspath $(LIBS64))/include \
+	    -DOPENAL_LIBRARY=$(abspath $(OPENAL_A)) \
+	    -DOPENAL_INCLUDE_DIR=$(abspath $(LIBS64))/include/AL \
+	    -DCURL_LIBRARY=$(abspath $(CURL_LIB)) \
+	    -DCURL_INCLUDE_DIR=$(abspath $(CURL_TREE))/include \
+	    > $(LUANTI_DIR)/cmake.log 2>&1 || { tail -60 $(LUANTI_DIR)/cmake.log; exit 1; }
+	ninja -C $(LUANTI_DIR)/build > $(LUANTI_DIR)/ninja.log 2>&1 \
+	    || { grep -B2 -A12 -m3 'error' $(LUANTI_DIR)/ninja.log; tail -30 $(LUANTI_DIR)/ninja.log; exit 1; }
+	DESTDIR=$(abspath $(LUANTI_SDK)) ninja -C $(LUANTI_DIR)/build install \
+	    > $(LUANTI_DIR)/install.log 2>&1 || { tail -30 $(LUANTI_DIR)/install.log; exit 1; }
+	$(STRIP) $(LUANTI_SDK)/usr/bin/luanti
+	# A Linux desktop's menu entry, icons and manual pages: nothing here
+	# reads them
+	rm -rf $(LUANTI_SDK)/usr/share/applications $(LUANTI_SDK)/usr/share/icons \
+	    $(LUANTI_SDK)/usr/share/metainfo $(LUANTI_SDK)/usr/share/man
+	mkdir -p $(LUANTI_SDK)/usr/share/luanti/games
+	cp -a $(LUANTI_DIR)/minetest_game-$(MTG_VER) \
+	    $(LUANTI_SDK)/usr/share/luanti/games/minetest_game
+	touch $@
+
+luanti: $(LUANTI_SDK)/done.stamp $(BUILD)/user64/gamedeps.elf
+
+# gamedeps: zstd, libzip and vorbisfile asked what Luanti asks of them
+# (t_gamedeps). Not in the initrd: the test fetches it, with the files
+# it asks about.
+$(BUILD)/user64/gamedeps.elf: libc/tests/gamedeps.c $(ZSTD_A) $(LIBZIP_A) \
+                              $(VORBIS_A) $(LIBS64_ZLIB) $(TOS_CC) $(LIBC64) \
+                              | $(BUILD)/user64
+	$(TOS_CC) -O2 -Wall -Wextra -s -Wl,--gc-sections -o $@ $< \
+	    $$($(LIBS64_PC) pkg-config --cflags --static --libs libzstd libzip vorbisfile) \
+	    -lm
 
 # --- ACPICA -------------------------------------------------------------
 # The interpreter of the firmware's AML (Linux's and the BSDs'): the

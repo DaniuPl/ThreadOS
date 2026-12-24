@@ -220,6 +220,55 @@ int main(int argc, char **argv)
            waited >= 250 && waited < 3000 ? "about 300 ms" : "the wrong time");
     close(u);
 
+    /* Loopback, as a game played alone talks to itself: its server
+       sends 48 packets of 512 bytes before its client reads one. On
+       Linux they all wait for the client, in order, from 127.0.0.1 and
+       the port that sent them */
+    int rx = socket(AF_INET, SOCK_DGRAM, 0), tx = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in lo = { .sin_family = AF_INET,
+                              .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    struct sockaddr_in rxa, txa;
+    socklen_t al = sizeof(rxa);
+    int got = 0, inorder = 1, fromok = 1;
+    if (bind(rx, (struct sockaddr *)&lo, sizeof(lo)) ||
+        bind(tx, (struct sockaddr *)&lo, sizeof(lo)) ||
+        getsockname(rx, (struct sockaddr *)&rxa, &al) ||
+        (al = sizeof(txa), getsockname(tx, (struct sockaddr *)&txa, &al))) {
+        printf("loopback: %s\n", strerror(errno));
+    } else {
+        unsigned char pkt[512], in[1024];
+        /* (the port getsockname says; the address is 127.0.0.1, where
+           ThreadOS's getsockname says the machine's own) */
+        rxa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        for (int k = 0; k < 48; k++) {
+            for (size_t i = 0; i < sizeof(pkt); i++)
+                pkt[i] = pattern(i, k);
+            sendto(tx, pkt, sizeof(pkt), 0, (struct sockaddr *)&rxa,
+                   sizeof(rxa));
+        }
+        struct pollfd rp = { rx, POLLIN, 0 };
+        while (poll(&rp, 1, 1000) == 1) {
+            struct sockaddr_in from;
+            socklen_t fl = sizeof(from);
+            ssize_t n = recvfrom(rx, in, sizeof(in), 0,
+                                 (struct sockaddr *)&from, &fl);
+            if (n <= 0)
+                break;
+            for (size_t i = 0; i < sizeof(pkt); i++)
+                pkt[i] = pattern(i, got);
+            inorder &= n == (ssize_t)sizeof(pkt) && !memcmp(in, pkt, sizeof(pkt));
+            fromok &= from.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+                      from.sin_port == txa.sin_port;
+            got++;
+        }
+        printf("loopback: %d of 48 datagrams waited, %s, %s\n", got,
+               inorder ? "in order" : "not as sent",
+               fromok ? "from 127.0.0.1 and the sender's port"
+                      : "from somewhere else");
+    }
+    close(rx);
+    close(tx);
+
     /* A server: one connection from the host */
     int l = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;

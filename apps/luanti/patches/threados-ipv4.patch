@@ -1,0 +1,31 @@
+ThreadOS's network has no IPv6, so Luanti's defaults ask for none.
+
+Luanti makes its sockets IPv6 by default, and a game played alone is a
+server on a socket of its own and a client connecting to it. On
+ThreadOS an IPv6 socket cannot be made (EAFNOSUPPORT), and the game
+stopped before its world was loaded. A setting in minetest.conf still
+counts over these.
+
+This is a modified version of Luanti 5.18.1's src/defaultsettings.cpp
+(LGPL-2.1-or-later, section 2a); this repository's history dates the
+change.
+
+--- a/src/defaultsettings.cpp
++++ b/src/defaultsettings.cpp
+@@ -441,8 +441,16 @@
+ #endif
+ 
+ 	// Network
++#ifdef THREADOS_LIBC
++	// ThreadOS's network has no IPv6: a socket of it cannot be made,
++	// and a game of one's own, whose server is a socket too, would not
++	// start
++	settings->setDefault("enable_ipv6", "false");
++	settings->setDefault("ipv6_server", "false");
++#else
+ 	settings->setDefault("enable_ipv6", "true");
+ 	settings->setDefault("ipv6_server", "true");
++#endif
+ 	settings->setDefault("max_packets_per_iteration", "1024");
+ 	settings->setDefault("port", "30000");
+ 	settings->setDefault("strict_protocol_version_checking", "false");

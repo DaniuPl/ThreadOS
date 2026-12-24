@@ -54,6 +54,12 @@ as code of our own around it (`apps/js`).
 | `portablemc/` | PortableMC, a Minecraft launcher - a Python program that signs in to Microsoft, downloads a version of the game, its libraries and assets from Mojang, and starts it with java (`portablemc-4.4.1.tar.gz`, the release's source distribution) | 4.4.1 | GPL-3.0-only (`LICENSE`); a program of its own, which Python runs: nothing is linked with it | https://files.pythonhosted.org/packages/source/p/portablemc/portablemc-4.4.1.tar.gz (SHA-256 `f142173b8777dab2e78ad92df110d919bedc4a009b648d5351c4b7be5e8fc1e4`, as PyPI lists it); the project: https://github.com/mindstorm38/portablemc |
 | `jemalloc/` | jemalloc, a memory allocator - the one LWJGL hands a Java game's native memory to, Minecraft's among them (`jemalloc-5.4.0.tar.bz2`, the release's archive) | 5.4.0 | BSD 2-clause (`COPYING`) | https://github.com/jemalloc/jemalloc/releases/download/5.4.0/jemalloc-5.4.0.tar.bz2 (SHA-256 `200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d`, computed on download; `VERSION` in it: `5.4.0-0-g7a34f18502e7b222724097cdcd499b437d189acc`) |
 | `jna/` | JNA, Java Native Access - Java calling C libraries without JNI code of its own; Minecraft's system report (OSHI) and its narrator use it (`jna-5.17.0.tar.xz`) | 5.17.0 (tag `5.17.0`; its native library 7.0.4) | Apache-2.0, taken under that one of its two licences (Apache-2.0 OR LGPL-2.1-or-later, `LICENSE`; the texts `AL2.0` and `LGPL2.1`) | https://github.com/java-native-access/jna, tag `5.17.0` (commit `695ae749e7bfd92f88324147c5d96b7129efec3e`), packed with `git archive` (the paths under Trimmed); SHA-256 of the archive `c94121ec252f68c7d6ef97fdca867824936eab619d4bbdbeb21252582e54a87e` |
+| `sdl/` | SDL 2, the library games open their windows and OpenGL contexts and read keys, the mouse and the clipboard with - Luanti's (`SDL2-2.32.10.tar.gz`); its video driver for ThreadOS's windows, with OSMesa's contexts, is ThreadOS's own code, in `apps/sdl` | 2.32.10 | zlib (`LICENSE.txt`); the YUV conversion it builds in BSD-3-Clause (`src/video/yuv2rgb/LICENSE`) | https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz (SHA-256 `5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165`, computed on download; libsdl.org's copy is the same file) |
+| `zstd-1.6.0.tar.gz` | Zstandard, a compression format and its library - the one Luanti stores map blocks and sends them in | 1.6.0 | BSD-3-Clause, taken under that one of its two licences (BSD or GPL-2.0-only: `LICENSE`, `COPYING`) | https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz (SHA-256 `2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8`, as the release's .sha256 lists it) |
+| `libzip-1.12.1.tar.xz` | libzip, reading and writing ZIP archives - Luanti's for the mods and games it installs from ContentDB | 1.12.1 | BSD-3-Clause (`LICENSE`) | https://github.com/nih-at/libzip/releases/download/v1.12.1/libzip-1.12.1.tar.xz (SHA-256 `c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913`, computed on download; libzip.org's copy is the same file) |
+| `libogg-1.3.6.tar.xz` | libogg, the Ogg container, under libvorbis | 1.3.6 | BSD-3-Clause (`COPYING`) | https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.xz (SHA-256 `5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061`, as Xiph's SHA256SUMS lists it) |
+| `libvorbis-1.3.7.tar.xz` | libvorbis, the Vorbis audio codec - every sound of Luanti and its games is an Ogg Vorbis file | 1.3.7 | BSD-3-Clause (`COPYING`) | https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz (SHA-256 `b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b`, as Xiph's SHA256SUMS lists it) |
+| `luanti/` | Luanti, a voxel game engine, with IrrlichtMt, Lua 5.1 and the small libraries it carries (`luanti-5.18.1.tar.gz`); Minetest Game, the game it is played with out of the box (`minetest_game-5.8.0.tar.gz`) | 5.18.1 (tag `5.18.1`); Minetest Game 5.8.0 (tag `5.8.0`) | Luanti's code LGPL-2.1-or-later (`LICENSE.txt`, `COPYING.LESSER`), its media CC BY-SA 3.0 and 4.0 with the exceptions `LICENSE.txt` lists; IrrlichtMt zlib (`irr/LICENSE`), Lua MIT (`lib/lua/COPYRIGHT`), mini-gmp LGPL-3.0-or-later or GPL-2.0-or-later, JsonCpp public domain or MIT, Lua BitOp MIT, the SHA-256 code OpenSSL's licence, lstrpack MIT, tiniergltf MIT (each in its source); Minetest Game's code LGPL-2.1-or-later and its media CC BY-SA 3.0 and others, per mod (`LICENSE.txt`, `mods/*/license.txt`) | https://github.com/luanti-org/luanti/archive/refs/tags/5.18.1.tar.gz (SHA-256 `bb471ca0499e890efa482b37dd6d7f81e4c212927fd3939a598831ba50368b62`, computed on download; the same files as the tag) and https://github.com/luanti-org/minetest_game/archive/refs/tags/5.8.0.tar.gz (SHA-256 `33a3bb43b08497a0bdb2f49f140a2829e582d5c16c0ad52be1595c803f706912`, computed on download) |
 
 Trimmed, not modified:
 
@@ -321,6 +327,39 @@ Trimmed, not modified:
   for Linux (`apps/jna`, the Makefile's `jna`) with the libffi of
   `libffi-*.tar.gz`, not JNA's copy of it, and linked into java; the
   jar of the classes is built only for the test (`t_mcnatives`).
+
+- **SDL**: the release's archive, kept intact. Its library is built
+  static (`make sdl`) with ThreadOS's video driver
+  (`apps/sdl/SDL_threadosvideo.c`, copied in beside SDL's own drivers)
+  and its dummy one, OpenGL through OSMesa, POSIX's threads, timers and
+  module loading, and the stand-in joystick; not its sound (Luanti's is
+  OpenAL Soft's), haptics, HIDAPI, Vulkan, OpenGL ES or any of the
+  Linux desktop's drivers and services (X11, Wayland, KMS, D-Bus, udev,
+  IBus), nor its tests. `apps/sdl/patches` adds the driver to SDL's
+  build and puts it first in its list of drivers.
+
+- **zstd, libzip, libogg, libvorbis**: the release archives, kept
+  intact. Each library is built static by its own CMake (`make luanti`
+  builds them): zstd without its programs, tests or threads; libzip
+  without its tools, tests, examples and documentation, and without
+  encryption, bzip2, xz or zstd inside ZIP files (Deflate is what
+  ContentDB's archives use); libogg and libvorbis without their
+  documentation.
+
+- **Luanti and Minetest Game**: both archives kept intact. Of Luanti
+  the client is built (`make luanti`), with its own Lua 5.1 - not
+  LuaJIT - and its copies of mini-gmp and JsonCpp; not the dedicated
+  server, the unit tests or the benchmarks, gettext's translations,
+  the curses console or the PostgreSQL, LevelDB, Redis and Prometheus
+  back ends (maps are kept in SQLite). It draws through OpenGL 2.1 or
+  3.2 (OSMesa's llvmpipe), not OpenGL ES. Two changes are patched in
+  (`apps/luanti/patches`): ThreadOS starts programs with no
+  environment, and with no HOME Luanti keeps its worlds and settings
+  in the signed-in person's `/home/<name>` (with nobody signed in, in
+  `/tmp`); and ThreadOS's network has no IPv6, so its defaults ask for
+  IPv4 sockets. Its development test game
+  (`games/devtest`) is not installed; Minetest Game is, whole, among
+  its games.
 
 ## Fonts, outside this directory
 

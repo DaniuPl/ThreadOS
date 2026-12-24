@@ -16,7 +16,12 @@ Both now work the way they do in a system somebody uses:
   A program that does NOT answer is killed. A window nobody can close
   is worse than an application that loses its say - so after about two
   seconds the desktop stops asking. That is what 'gdeaf' is for: it
-  opens a window and never listens.
+  opens a window and never listens. A program that looks at its events
+  only now and then - 'gslow', every three seconds, as a game drawing
+  in software on a busy machine does once a frame - is given as long
+  again as its looks have lately been apart, and hears the close; one
+  that looked often and then stopped ('gslow stop', whose one long gap
+  was long ago) is killed after two seconds, as before.
 
   Resizing an application window makes it a new content buffer and
   tells the application the new size. Once, when the corner is let go -
@@ -175,6 +180,54 @@ def main():
             # And the desktop is alive after all that
             check("the desktop is still running",
                   at(600, 300)[1] > 20 or at(600, 300)[2] > 20)
+
+            # --- a program that listens, slowly ------------------------
+            # 'gslow' looks at its events every three seconds, as a game
+            # drawing in software on a busy machine does once a frame.
+            # Closed just after a look, it hears the close at its next
+            # one, three seconds on: it is given that long and two more
+            print("--- a program that listens slowly ---")
+            mark = len(q2.serial())
+            q2.type_line("run gslow")
+            q2.wait_after(mark, "[gslow] looked", timeout=60, line=True)
+            looks = len(q2.serial())
+            q2.wait_after(looks, "[gslow] looked", timeout=60, line=True)
+            looks = len(q2.serial())
+            q2.wait_after(looks, "[gslow] looked", timeout=60, line=True)
+            # Its window is where the killed one's was: what that one
+            # left unread - the close - is not handed on
+            before = q2.serial()[mark:]
+            check("the window opened in the killed program's place does "
+                  "not get the close it left unread: gslow looks and looks "
+                  "again (%d looks, %s)" % (before.count("[gslow] looked"),
+                                            "[gslow] heard" in before),
+                  before.count("[gslow] looked") >= 3 and
+                  "[gslow] heard" not in before)
+            q2.sendkey("alt-f4")
+            log = q2.wait_after(looks, ["[gslow] heard the close", "killed"],
+                                timeout=60, line=True)
+            check("a program that looks at its events every three seconds "
+                  "hears its window being closed, and is not killed (%s)"
+                  % [l.strip() for l in log.split("\n")
+                     if "gslow" in l or "killed" in l],
+                  "[gslow] heard the close" in log and "killed" not in log)
+
+            # 'gslow stop' went six seconds between two looks, then
+            # looked every 20 ms, then stopped: the long gap forgotten,
+            # it is taken away after two seconds, before it wakes at seven
+            mark = len(q2.serial())
+            q2.type_line("run gslow stop")
+            q2.wait_after(mark, "[gslow] stopped looking", timeout=60,
+                          line=True)
+            stopped = len(q2.serial())
+            q2.sendkey("alt-f4")
+            log = q2.wait_after(stopped, ["killed", "[gslow] woke"],
+                                timeout=60, line=True)
+            check("one that has stopped looking is still killed: a gap it "
+                  "went once and then made up for buys it nothing (%s)"
+                  % [l.strip() for l in log.split("\n")
+                     if "gslow" in l or "killed" in l],
+                  "killed" in log and "[gslow] woke" not in log)
         finally:
             q2.close()
             if os.path.exists(slog2):

@@ -755,6 +755,10 @@ struct window {
        stop asking - an application that does not answer must not hold
        the screen forever. */
     int closing;
+    /* When the program last looked at its events (pit_ticks), and the
+       longest it has lately gone between two looks - a long gap is
+       forgotten an eighth with every look after it */
+    uint32_t looked, look_gap;
     /* A window on its way: opening, going down into the dock or coming
        back out of it (ANIM_*), since frame 'anim_at'. What it means for
        the window happens at once - a minimised window is minimised the
@@ -786,6 +790,13 @@ struct window {
    long enough for a program that is doing something else, short enough
    that a hung one does not hold the screen. */
 #define CLOSE_FRAMES (2 * FRAME_HZ)
+/* ...and as long again as it has lately gone between two looks at its
+   events, up to ten seconds more. A game drawing in software on a busy
+   machine looks once a frame, and a frame there can take three
+   seconds: two would take it away in the middle of one, its world
+   unsaved. A program that looked often and then stopped is still
+   taken away after two. */
+#define CLOSE_MORE_MAX (10 * FRAME_HZ)
 
 /* How many application windows the compositor holds at once. */
 #define MAX_WIN 12
@@ -7761,7 +7772,9 @@ static void close_window(int i)
         return;
     if (w->content && w->owner >= 0) {
         win_enqueue(w, WEV_CLOSE, 0, 0, 0);
-        w->closing = CLOSE_FRAMES;
+        uint32_t more = w->look_gap * FRAME_HZ / 100;   /* ticks are 10 ms */
+        w->closing = CLOSE_FRAMES + (int)(more < CLOSE_MORE_MAX ? more
+                                                                : CLOSE_MORE_MAX);
         /* The focus STAYS while the window does. A program may decline
            to close - and then Alt+F4 has to reach it a second time,
            which it cannot do if asking once took the keyboard away
@@ -9737,6 +9750,11 @@ int desktop_win_create(int owner, int cw, int ch, const char *title)
         w->minimized = 0;
         w->theme_bar = 0;
         w->input = 0;
+        w->looked = 0;
+        w->look_gap = 0;
+        /* nor what its program left unread - a close the desktop gave
+           up asking about would end the next program at its first look */
+        w->ev_head = w->ev_tail = 0;
         w->used = 1;
         w->desk = cur_desk;        /* where the person is looking */
         raise_win(i);              /* a new window on top */
@@ -10480,6 +10498,13 @@ int desktop_win_poll(int winid, int owner, void *out)
         return -1;
     uint32_t flags = irq_save();
     int got = 0;
+    uint32_t now = pit_ticks();
+    if (win->looked && now != win->looked) {
+        uint32_t gap = now - win->looked;
+        win->look_gap = gap > win->look_gap ? gap
+                                            : win->look_gap - win->look_gap / 8;
+    }
+    win->looked = now;
     if (win->ev_tail != win->ev_head) {
         *(struct wevent *)out = win->evq[win->ev_tail];
         win->ev_tail = (win->ev_tail + 1) % WEV_QLEN;

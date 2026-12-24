@@ -5,7 +5,9 @@
 // finds its handler by type, through the frames between, running
 // their destructors; rethrown, nested, carried between threads in an
 // exception_ptr; the standard library's own errors (at(), stoi, a
-// failed allocation, a bad cast) catchable as the standard says; many
+// failed allocation, a bad cast) catchable as the standard says; a
+// stream that throws on a bad number - after the numbers before it,
+// read through the character tables of the library's locale; many
 // threads throwing at once. Every line it prints is the same as its
 // build for the host prints there (t_cxxeh compares them).
 
@@ -16,11 +18,14 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <ios>
+#include <locale>
 #include <limits>
 #include <map>
 #include <memory>
 #include <new>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -217,6 +222,54 @@ void errors()
     }
 }
 
+// Numbers and a word read from a stream, which skips the spaces
+// between them by asking the locale's ctype<char> - the tables
+// libstdc++ reads out of a locale, which on musl cxxrt.cpp's
+// __gnu_newlocale makes - and characters classed and changed through
+// the same tables; then a stream told to throw on a bad number, which
+// does
+void streams()
+{
+    std::istringstream in{"  42\t-17\n3.25 0x1F word  7"};
+    int a = 0, b = 0, last = 0;
+    double d = 0;
+    unsigned x = 0;
+    std::string w;
+    in >> a >> b >> d >> std::hex >> x >> std::dec >> w >> last;
+    std::printf("cxxeh: read from a stream: %d %d %.2f %u %s %d (%s)\n",
+                a, b, d, x, w.c_str(), last, in ? "good" : "failed");
+    const auto &ct = std::use_facet<std::ctype<char>>(std::locale::classic());
+    std::string classes;
+    for(char c : std::string{"aZ5 \t._~\x7f\xe9"}) {
+        classes += ct.is(std::ctype_base::alpha, c) ? 'a' : '-';
+        classes += ct.is(std::ctype_base::digit, c) ? 'd' : '-';
+        classes += ct.is(std::ctype_base::space, c) ? 's' : '-';
+        classes += ct.is(std::ctype_base::punct, c) ? 'p' : '-';
+        classes += ct.is(std::ctype_base::upper, c) ? 'u' : '-';
+        classes += ct.is(std::ctype_base::cntrl, c) ? 'c' : '-';
+        classes += ct.is(std::ctype_base::print, c) ? 'r' : '-';
+        classes += ' ';
+    }
+    std::printf("cxxeh: classes: %s\n", classes.c_str());
+    std::string up{"Mixed Case 123"}, low{up};
+    ct.toupper(&up[0], &up[0] + up.size());
+    ct.tolower(&low[0], &low[0] + low.size());
+    std::printf("cxxeh: toupper, tolower: %s, %s\n", up.c_str(), low.c_str());
+    std::istringstream bad{"12 nope"};
+    bad.exceptions(std::ios::failbit);
+    int first = 0, second = -1;
+    try {
+        bad >> first >> second;
+        std::printf("cxxeh: read %d %d from \"12 nope\"\n", first, second);
+    } catch(const std::ios_base::failure &) {
+        std::printf("cxxeh: a stream told to throw on a bad number: "
+                    "ios_base::failure, after %d\n", first);
+    } catch(const std::exception &) {
+        std::printf("cxxeh: a stream told to throw on a bad number: "
+                    "another exception, after %d\n", first);
+    }
+}
+
 struct Made {
     std::unique_ptr<Guard> g;
     Made() try : g{std::make_unique<Guard>(1)} {
@@ -314,6 +367,7 @@ int main(int argc, char **argv)
     rethrow();
     library();
     errors();
+    streams();
     structure();
     threads();
     std::printf("cxxeh: %d guards alive at the end\n", alive);

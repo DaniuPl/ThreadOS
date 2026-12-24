@@ -16490,3 +16490,151 @@ works and is checked by `make test`.
       with WebAssembly and the FTL, on the new kernel, t_webkit passes
       all 57: wasm.js in a page prints what Node.js prints, and hot
       code runs 25 times as fast as cold.
+- [x] **Luanti: SDL2 with a ThreadOS video driver, the game, and what it
+      needed of the system** (apps/sdl/, apps/luanti/patches/,
+      libc/cxx/cxxrt.cpp, kernel/net.c, kernel/desktop.c,
+      libc/tests/sdltest.c, libc/tests/gamedeps.c, user64/gslow.c,
+      scripts/tests/t_sdl.py, t_luanti.py, t_gamedeps.py, t_winmgr.py,
+      scripts/packages.json, release.yml)
+      Minecraft itself is not ours to hand out; Luanti, the open voxel
+      game once called Minetest, is. Luanti 5.18.1 is C++ over
+      IrrlichtMt, which opens its window and OpenGL context through
+      SDL2, so SDL 2.32.10 comes in from its release with a video driver
+      of ThreadOS's own (apps/sdl/SDL_threadosvideo.c; a patch names it
+      in SDL's build and puts it first among the drivers): a window is
+      a ThreadOS window, OpenGL is OSMesa's llvmpipe as for GLFW (2.1,
+      or 3.2 with the compatibility profile, which Luanti's "opengl3"
+      asks for), a window without OpenGL gets a surface; keys come as
+      their HID usages, which are SDL's scancodes, and text as the
+      UTF-8 the desktop sends; the pointer enters, leaves, moves,
+      clicks and scrolls, is held for relative motion, and the window
+      goes to the whole screen and back; the clipboard is the
+      desktop's. Two things a game needs that GLFW's layer does not
+      do yet: asked to close, the driver answers win_keep - the desktop
+      takes a program away 2 s after a close it did not answer, and
+      Luanti saving its world takes longer - and a key press waits in
+      the window's queue while text input is off and keys or clicks
+      before it are unread. SDL settles whether a key's character is
+      text when it pumps the key; Irrlicht turns text input on after
+      the first event that reaches a chat box, so the keys pumped along
+      with that one, typed in the same frame - and an llvmpipe frame is
+      long - lost their characters ("hello" became "hlo"). A program
+      that never reads its events is not kept waiting past one pump.
+      Luanti's dependencies come from their releases too, built static
+      by make luanti: zstd 1.6.0 (map blocks), libzip 1.12.1 (mods
+      from ContentDB), libogg 1.3.6 and libvorbis 1.3.7 (every sound).
+      Of Luanti the client is built, with its own Lua 5.1; Minetest Game
+      5.8.0 is installed among its games. Two patches: with no HOME
+      (ThreadOS starts programs with no environment) its worlds and
+      settings go in the signed-in person's /home/NAME, else /tmp; and
+      it asks for IPv4 sockets, as ThreadOS has no IPv6.
+      Two things in the system were wrong for it. The host's libstdc++
+      was built for glibc, whose locale_t carries the character tables
+      after its categories; musl's is the six categories alone, so
+      ctype<char> classified by whatever lay past them and the first
+      number read from a stream (Settings::getU64) took a fault. The
+      Makefile now renames the library's __newlocale, __duplocale and
+      __freelocale to versions in cxxrt.cpp that build a locale of
+      glibc's shape: musl's categories first, for musl's uselocale and
+      strtod_l, then the C locale's tables. (jsc and WebKit link the
+      host's libstdc++ as it is and are not affected.) And UDP
+      loopback answered from the system's own address, while a game
+      played alone is a client and a server in one program that talk
+      over 127.0.0.1, and the client drops a datagram from any address
+      but its server's; and before DHCP there was no loopback at all.
+      A datagram to 127.x now comes from 127.0.0.1, as from Linux's lo,
+      with or without an address. Then one run in four ended with the
+      server timing the client out ("Connection timed out", code 1),
+      the desktop empty by the time F12 was pressed: a UDP socket held
+      four datagrams, a receiver looks every 10 ms, and the server
+      sends the map dozens of 512-byte packets at a time - a kernel
+      that reported its drops counted about 700 in one game. A socket
+      opened while memory is plentiful (as TCP's rule: 16 MiB left to
+      the rest) now gets frames for 64 datagrams, kept with its slot
+      for the next socket, since an interrupt on another core may
+      still be writing into them; four in the table otherwise.
+      Packaging: a luanti package for pkg (scripts/packages.json),
+      built by release.yml from make luanti.
+      Test: t_sdl runs sdltest, which asks for what Luanti asks for,
+      through every path of the driver (78 checks): the picture,
+      corner by corner, with and without OpenGL; every key's scancode,
+      name and text, Shift; the pointer, buttons, wheel, relative
+      motion, the whole screen, focus lost and given back; F2 opens a
+      chat box as Luanti's does - text off, a slow frame, text on after
+      the first event - and "hello" typed in that frame must all reach
+      it; Alt+F4, after which sdltest saves for 3 s and must end with
+      code 0. t_cxxeh reads numbers, words and a bad number from
+      streams and classifies characters as host g++ does. t_gamedeps
+      runs gamedeps (26 checks): zstd frames built here from RFC 8878
+      (raw, RLE, skippable) come out as their bytes, a bad magic is
+      refused, 300 KB compressed at three levels and as a 4 KB stream
+      come back to the same CRC, and zstd(1) on the host reads a frame
+      made there; a zip from Python's zipfile is read entry by entry
+      with every size, method and CRC zipfile wrote, half of it is
+      refused, and a zip made there passes zipfile's testzip; two of
+      Minetest Game's sounds decode to the channels, rate and sample
+      count their Ogg pages give, their loudness block by block within
+      3% of FFmpeg's own decoder, and a spoiled header is refused.
+      t_socket now sends 48 datagrams of 512 bytes over 127.0.0.1
+      before the receiver reads one: all 48 wait, in order, from
+      127.0.0.1 and the sender's port - what the same code prints on
+      Linux; the kernel with four places gives 4 of 48. (getsockname
+      on a UDP socket bound to 127.0.0.1 says the machine's address,
+      not Linux's 127.0.0.1; the test sends to 127.0.0.1 itself, and
+      that difference is left for the C library's sockets.)
+      Three games at once on the four processors here (twelve virtual
+      ones) showed two more things. A frame of Luanti's took up to
+      three seconds, and the desktop, which waited two for an answer
+      to Alt+F4, killed it in the middle of one with its world unsaved.
+      A program is now given as long again as it has lately gone
+      between two looks at its events, up to ten seconds more; a long
+      gap is forgotten an eighth with every look after it, so a
+      program that looked often and then stopped still goes after two.
+      And a window slot used again kept the events its last program
+      left unread: a close the desktop had given up asking about ended
+      the next program to open a window there at its first look.
+      t_winmgr runs 'gslow' where the killed 'gdeaf' was: it looks
+      three times (on the old desktop it hears gdeaf's close at once),
+      looks every three seconds and, closed just after a look, hears
+      it (killed on a desktop without the longer time); 'gslow stop'
+      goes six seconds between two looks, looks every 20 ms, stops,
+      and is killed before it wakes seven seconds on (on a desktop that
+      never forgets a gap, it wakes).
+      t_luanti boots the desktop on a disk with the game and a world
+      holding a mod of its own (no clouds, Minetest Game's weather off,
+      a line when the land around the player is made), types the
+      command into the terminal, and checks (22): tester joins from
+      127.0.0.1; the mod ran in Luanti's Lua; the picture stands still
+      with the land on it (on a busy machine the empty grey world can
+      stand still first, for seconds); F12's screenshot, read off the
+      disk, is on QEMU's screen before the key or in a frame shown
+      after it, up to the one with the game's message (new letters in
+      its chat, in the window found by its title) - Luanti saves the
+      frame it is about to show, and on a busy machine a frame takes
+      seconds and the player may still be settling - within a few
+      levels of each colour (the sky fades a step at a time), is a
+      world of 3800 colours, sky over ground, and is not found upside
+      down or with red and blue swapped; T and "hello from threados"
+      typed at QEMU's speed reach the server to the letter; Alt+F4
+      ends the game with code 0 after it saved; and Python's SQLite
+      reads 3218 blocks, the player and the account from its databases.
+      Negative controls: sdltest with the driver of before either fix
+      fails - without win_keep it is killed while saving (exit -1),
+      without the wait its box gets "h"; cxxeh against the old
+      libstdc++ takes the fault; on the kernel without the loopback
+      change Luanti's client never hears its server ("Access denied.
+      Reason: Connection timed out", code 1).
+      Groups run with the new libstdc++ and kernel: cxxeh, gl, glfw,
+      openal, fonts, browser, wpedeps, net, net64, socket, http,
+      python, sdl, luanti, gamedeps pass; jsc passes its 32 alone, and
+      run beside two other QEMUs its count of DFG compiles once missed
+      sumSquares, whose compile, on a thread of its own, had not
+      finished when it was read. With the UDP queue and the desktop's
+      fixes: socket, net, net64, http, dhcplink, dhcpunicast,
+      netcheck, sdl, glfw, gamedeps, desktop64, desktop1, apps, files,
+      clip, winmgr, wininput and luanti pass (socket's one failure in
+      that run was another group's DNS server - the next entry). Five
+      Luanti runs one after another passed with the queue; with the
+      desktop's fixes and the F12 check as it is now, three at once
+      pass 22 of 22, the frame saved found on the second or third
+      screen after the key.

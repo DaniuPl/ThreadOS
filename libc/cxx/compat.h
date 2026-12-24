@@ -39,9 +39,9 @@ static inline int pthread_rwlock_clockwrlock(pthread_rwlock_t *l, clockid_t clk,
 }
 /* The bits of glibc's character table, which libstdc++'s ctype<char>
    names its masks after (bits/ctype_base.h, pulled in by <locale>,
-   <complex> and the streams). Only the values are needed to compile:
-   the table itself is glibc's, and a program that classifies
-   characters through std::ctype is not built here. */
+   <complex> and the streams). The library classifies by a table it
+   takes from the locale; cxxrt.cpp's __gnu_newlocale makes that
+   table, the C locale's, with these bits. */
 enum {
     _ISupper = 0x100, _ISlower = 0x200, _ISalpha = 0x400, _ISdigit = 0x800,
     _ISxdigit = 0x1000, _ISspace = 0x2000, _ISprint = 0x4000,

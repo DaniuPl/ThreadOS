@@ -22,7 +22,9 @@ checks what arrived independently of the guest:
   listens on (ECONNREFUSED)
 
   UDP datagrams answered by the server, and poll() timing out on a
-  quiet datagram socket
+  quiet datagram socket; and 48 datagrams over 127.0.0.1 sent before
+  the receiver reads one - a game's server and its client - all
+  waiting for it, in order, from 127.0.0.1, as Linux keeps them
 
   a server in the guest: the host connects to it through QEMU's port
   forwarding, and gets an answer only the guest could have made
@@ -171,6 +173,12 @@ def judge(lines, srv, reply, tcp_port, listen_port):
               "to") and srv.datagrams == 3)
     check("poll on a quiet datagram socket times out after its 300 ms",
           has("poll on a quiet datagram socket: 0 after about 300 ms"))
+    got = [l for l in lines if l.startswith("loopback: ")]
+    check("UDP over 127.0.0.1: 48 datagrams sent before one is read all "
+          "wait, in order, from 127.0.0.1 and the sender's port, as on "
+          "Linux (%s)" % got,
+          got == ["loopback: 48 of 48 datagrams waited, in order, from "
+                  "127.0.0.1 and the sender's port"])
     check(f"a server in the guest answers the host ({reply!r})",
           reply == b"HELLO FROM THE HOST\n")
     check("and sees the host's side of QEMU's network, on its own port",

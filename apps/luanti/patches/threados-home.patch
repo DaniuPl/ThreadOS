@@ -1,0 +1,56 @@
+Where Luanti keeps its worlds, settings and the mods and games it
+downloads.
+
+On Linux Luanti takes the home from HOME, and stops if there is none.
+ThreadOS starts its programs with no environment; the home is the
+signed-in account's, /home/<name>, which the system says (USER_CTL_WHOAMI,
+the way Weft finds where to keep its cookies). With nobody signed in -
+the guest of a system started from its stick - it is /tmp, which
+everybody may write to. With HOME set, HOME is still what counts.
+
+This is a modified version of Luanti 5.18.1's src/porting.cpp
+(LGPL-2.1-or-later, section 2a); this repository's history dates the
+change.
+
+--- a/src/porting.cpp
++++ b/src/porting.cpp
+@@ -470,9 +470,39 @@
+ #endif
+ 
+ 
++#ifdef THREADOS_LIBC
++#include <sys/stat.h>
++#include "usys64.h"
++#include "userctl.h"
++
++// ThreadOS starts a program with no environment. The home is the
++// signed-in person's, /home/<name>, when they have one to keep things
++// in; without one - nobody signed in - it is /tmp, everybody's, made
++// as the C library makes it for a first temporary file
++static const char *getThreadOSHome()
++{
++	static char home[sizeof("/home/") + USER_NAME_MAX];
++	struct user_ctl c = {};
++	c.op = USER_CTL_WHOAMI;
++	if (syscall64(SYS64_USER, (int64_t)(uintptr_t)&c, 0) == 0 &&
++			c.name[0] && c.index) {
++		c.name[USER_NAME_MAX] = 0;
++		snprintf(home, sizeof(home), "/home/%s", c.name);
++		return home;
++	}
++	if (mkdir("/tmp", 01777) == 0)
++		chmod("/tmp", 01777);
++	return "/tmp";
++}
++#endif
++
+ [[maybe_unused]] static inline const char *getHomeOrFail()
+ {
+ 	const char *home = getenv("HOME");
++#ifdef THREADOS_LIBC
++	if (!home)
++		home = getThreadOSHome();
++#endif
+ 	// In rare cases the HOME environment variable may be unset
+ 	FATAL_ERROR_IF(!home,
+ 		"Required environment variable HOME is not set");

@@ -19,6 +19,7 @@
 #include "include/string.h"
 #include "include/io.h"
 #include "include/pit.h"
+#include "include/pmm.h"
 #include "include/task.h"
 #include "include/tcp.h"
 
@@ -69,11 +70,18 @@ struct arp_entry {
 static struct arp_entry arp_cache[ARP_CACHE_SIZE];
 static int arp_next;                 /* we overwrite the oldest entry */
 
-/* UDP sockets: each has a port and a short datagram queue, filled by
-   the card's interrupt and drained by receivers (the kernel or a
-   ring 3 process through a syscall). */
+/* UDP sockets: each has a port and a datagram queue, filled by the
+   card's interrupt (or by a sender on this machine) and drained by
+   receivers (the kernel or a ring 3 process through a syscall), which
+   look every 10 ms (net_udp_recv). Four datagrams fit in the table;
+   a socket opened while memory is plentiful gets frames for 64. A
+   game played alone talks to itself over 127.0.0.1 - Luanti's client
+   and server - and the server sends the map dozens of packets at a
+   time: four places lost hundreds of them, and now and then the two
+   lost touch altogether. */
 #define UDP_SOCKS     8
-#define UDP_QUEUE     4
+#define UDP_QUEUE_MIN 4
+#define UDP_QUEUE     64
 #define UDP_DATA_MAX  1024
 #define UDP_PORT_MIN  49152        /* ephemeral ports */
 
@@ -84,12 +92,21 @@ struct udp_dgram {
     uint8_t data[UDP_DATA_MAX];
 };
 
+#define UDP_PER_FRAME (PAGE_SIZE / sizeof(struct udp_dgram))
+#define UDP_FRAMES    ((UDP_QUEUE + UDP_PER_FRAME - 1) / UDP_PER_FRAME)
+#define UDP_SPARE     4096         /* frames left to everything else, as TCP leaves */
+
 struct udp_sock {
     int used;
     int owner;                     /* the process pid; -1 = a kernel socket */
     uint16_t port;
     int head, count;               /* a ring queue */
-    struct udp_dgram q[UDP_QUEUE];
+    int cap;                       /* UDP_QUEUE_MIN, or UDP_QUEUE in frames */
+    /* The long queue's frames. They stay with the slot when the socket
+       closes, for the next one: an interrupt on another core may still
+       be putting a datagram into them */
+    uint8_t *frames[UDP_FRAMES];
+    struct udp_dgram q[UDP_QUEUE_MIN];
 };
 
 static struct udp_sock udp_socks[UDP_SOCKS];
@@ -445,6 +462,47 @@ static void udp_reap(void)
             udp_socks[i].used = 0;
 }
 
+/* The i-th place of a socket's queue */
+static struct udp_dgram *udp_slot(struct udp_sock *s, int i)
+{
+    if (s->cap == UDP_QUEUE_MIN)
+        return &s->q[i];
+    return (struct udp_dgram *)(s->frames[i / UDP_PER_FRAME] +
+                                (i % UDP_PER_FRAME) * sizeof(struct udp_dgram));
+}
+
+/* Gives a socket the long queue, if its slot has not had it before.
+   Thread context, interrupts on; only while memory is plentiful - a
+   socket can live with four places */
+static void udp_grow(struct udp_sock *s)
+{
+    if (s->cap == UDP_QUEUE)
+        return;
+    uint32_t total = pmm_total_frames(), used = pmm_used_frames();
+    if (used > total || total - used < UDP_SPARE + UDP_FRAMES)
+        return;
+    uint8_t *pg[UDP_FRAMES];
+    for (unsigned i = 0; i < UDP_FRAMES; i++) {
+        uint32_t f = pmm_alloc_frame();
+        if (!f) {
+            while (i--)
+                pmm_free_frame((uint64_t)(uintptr_t)pg[i]);
+            return;
+        }
+        pg[i] = (uint8_t *)(uintptr_t)f;
+    }
+    uint32_t flags = irq_save();
+    for (unsigned i = 0; i < UDP_FRAMES; i++)
+        s->frames[i] = pg[i];
+    /* What came in the meantime moves over, in its order */
+    for (int i = 0; i < s->count; i++)
+        memcpy(pg[i / UDP_PER_FRAME] + (i % UDP_PER_FRAME) * sizeof(struct udp_dgram),
+               &s->q[(s->head + i) % UDP_QUEUE_MIN], sizeof(struct udp_dgram));
+    s->head = 0;
+    s->cap = UDP_QUEUE;
+    irq_restore(flags);
+}
+
 static int udp_port_taken(uint16_t port)
 {
     for (int i = 0; i < UDP_SOCKS; i++)
@@ -486,7 +544,10 @@ int net_udp_open(uint16_t port, int owner)
         udp_socks[i].port = port;
         udp_socks[i].head = 0;
         udp_socks[i].count = 0;
+        if (!udp_socks[i].cap)
+            udp_socks[i].cap = UDP_QUEUE_MIN;
         irq_restore(flags);
+        udp_grow(&udp_socks[i]);
         return i;
     }
     irq_restore(flags);
@@ -516,21 +577,25 @@ int net_udp_send(int sock, int owner, uint32_t ip, uint16_t port,
     if (sock < 0 || sock >= UDP_SOCKS || !udp_socks[sock].used ||
         udp_socks[sock].owner != owner)
         return -1;
-    if (!my_ip)
-        return -1;                   /* the system has no address yet */
-
     /* Loopback: a datagram to our own address (or to 127.x) comes back
        straight into the socket queues, without going out on the wire.
        Thanks to that two processes can talk over UDP even without a
-       network. */
-    if (ip == my_ip || (ip >> 24) == 127) {
+       network - 127.x before the system has an address too. One sent
+       to 127.x comes from 127.0.0.1, as from Linux's lo: a program
+       that talks to itself there checks where the answers come from
+       (a game of Luanti's own, its client and server, drops any other) */
+    if ((ip >> 24) == 127 || (my_ip && ip == my_ip)) {
         if (len > UDP_DATA_MAX)
             return -1;
         uint32_t flags = irq_save();
-        udp_deliver(port, my_ip, udp_socks[sock].port, data, len);
+        udp_deliver(port, (ip >> 24) == 127 ? 0x7F000001u : my_ip,
+                    udp_socks[sock].port, data, len);
         irq_restore(flags);
         return len;
     }
+
+    if (!my_ip)
+        return -1;                   /* the system has no address yet */
 
     const uint8_t *mac = arp_resolve(ip);
     if (!mac)
@@ -565,14 +630,14 @@ int net_udp_recv(int sock, int owner, uint32_t *from_ip, uint16_t *from_port,
     for (;;) {
         uint32_t flags = irq_save();
         if (s->count) {
-            struct udp_dgram *d = &s->q[s->head];
+            struct udp_dgram *d = udp_slot(s, s->head);
             uint16_t n = d->len < max ? d->len : max;
             memcpy(buf, d->data, n);
             if (from_ip)
                 *from_ip = d->from_ip;
             if (from_port)
                 *from_port = d->from_port;
-            s->head = (s->head + 1) % UDP_QUEUE;
+            s->head = (s->head + 1) % s->cap;
             s->count--;
             irq_restore(flags);
             return n;
@@ -598,11 +663,11 @@ static void udp_deliver(uint16_t port, uint32_t from_ip, uint16_t from_port,
         struct udp_sock *s = &udp_socks[i];
         if (!s->used || s->port != port)
             continue;
-        if (s->count == UDP_QUEUE) {
+        if (s->count == s->cap) {
             udp_dropped++;           /* the receiver cannot keep up */
             return;
         }
-        struct udp_dgram *d = &s->q[(s->head + s->count) % UDP_QUEUE];
+        struct udp_dgram *d = udp_slot(s, (s->head + s->count) % s->cap);
         d->from_ip = from_ip;
         d->from_port = from_port;
         d->len = len > UDP_DATA_MAX ? UDP_DATA_MAX : len;
