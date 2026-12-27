@@ -7,7 +7,8 @@ This one is shorter and lists the commands.
 
 ## What this is
 
-ThreadOS is a hobby operating system written in C and assembly. The PC
+ThreadOS is a hobby operating system written in C and assembly, with
+the newest drivers in Rust (`kernel/rust/`). The PC
 system is one 64-bit long-mode kernel: `kernel/` holds the code that does
 not depend on the CPU mode (drivers, filesystems, network, desktop),
 `kernel64/` and `boot64/` hold paging, interrupts, context switching,
@@ -100,6 +101,9 @@ against that build by passing the two images as arguments:
 python3 scripts/run_tests.py -tfiles $B/threados64.bin $B/initrd64.img
 ```
 
+The kernel needs `rustc` 1.79 or newer with the target
+`x86_64-unknown-none` (`rustup target add x86_64-unknown-none`).
+
 The screen reader in `scripts/ptest.py` needs `freetype-py` and
 `fontTools` (`pip install freetype-py fonttools`), as CI installs them.
 Without them every desktop test reports that the desktop never appeared.
@@ -171,6 +175,7 @@ real. Use a separate `BUILD=` directory for experiments.
 | Add a system call | `kernel64/syscall64.c`, `kernel64/syscall64.h`, `user64/usys64.h` (and `user64/compat64.h` if `user/` programs use it); for musl programs, `libc/overlay/src/threados/syscall.c` |
 | Add a ring 3 program | `user/<name>.c` (or `libc/tests/`, `apps/` for musl programs); add it to `USER64_ELFS` and to the `mkinitrd.py` line of `$(INITRD64)` in the `Makefile` (initrd names are at most 15 characters) |
 | Add a driver | `kernel/<name>.c` + `kernel/include/<name>.h`; add `<name>` to `SHARED64` in the `Makefile` |
+| Add a driver in Rust (PC only) | `kernel/rust/<name>.rs`, named in `lib.rs`; what it needs of the kernel goes through `kernel.rs`, where `unsafe` stays (apart from the functions C calls with a buffer), and structures it shares with C are checked in `kernel/rustabi.c`; its PCI classes go in a `CLASSES` table and in `kernel/devices.c` |
 | Desktop / compositor | `kernel/desktop.c`, `kernel/gfx.c`, `kernel/uitext.c` |
 | GUI widget kit for programs | `user/ugui.h`, `user/udraw.h` |
 | Filesystem (TFS3) | `kernel/fs.c`; FAT in `kernel/fat.c` |

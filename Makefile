@@ -160,7 +160,7 @@ SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pm
             mouse desktop welcome acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
             e1000 rtl8168 virtio_net netdev smp random hid hidin gatt btkind sbc a2dp sound iwlwifi acpios power \
-            devices uvc ipc wpa wlan vol wifinets
+            devices uvc ipc wpa wlan vol wifinets rustabi
 OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/switch64.o \
           $(BUILD)/64/kmain64.o $(BUILD)/64/idt64.o $(BUILD)/64/isr64.o \
@@ -3426,7 +3426,7 @@ LICENSES_TXT := $(BUILD)/LICENSES.txt
 $(LICENSES_TXT): scripts/mknotices.py third_party/README.md LICENSE \
                  fonts/LICENSE-DejaVu.txt fonts/LICENSE-Inter.txt \
                  fonts/LICENSE-JetBrainsMono.txt \
-                 fonts/LICENSE-SourceSerif4.txt \
+                 fonts/LICENSE-SourceSerif4.txt kernel/rust/LICENSE-core.txt \
                  $(wildcard third_party/* third_party/*/*)
 	@mkdir -p $(BUILD)
 	python3 scripts/mknotices.py $@
@@ -3760,8 +3760,34 @@ $(BUILD)/64/%.o: kernel/%.c $(ACPICA_STAMP) kernel/acpica/acthreados.h \
 $(BUILD)/64/desktop.o: user/usched.h
 $(BUILD)/64/wpa.o: user/uwpa.h user/uaes.h user/usha1.h
 
-$(KERNEL64): $(OBJS64) $(ACPICA_LIB) kernel64/linker64.ld
-	$(CC) $(LDFLAGS64) $(OBJS64) $(ACPICA_LIB) -o $@
+# The drivers written in Rust (kernel/rust/lib.rs says which and why),
+# as one library the C calls into. rustc aims at the bare processor:
+# x86_64-unknown-none is to it what CFLAGS64 is to GCC - no SSE, no red
+# zone, nothing past the first x86-64 - and the language's own core
+# library comes built for it from the same place as the compiler, as
+# libgcc does from GCC's. It is made one with the drivers (lto) so that
+# what they do not call stays out: linked as it comes, it brought 180 KB
+# of number parsing and IPv6 addresses into the kernel. Overflowing sums
+# are checked here too: they are how a wrong length becomes a write past
+# a buffer.
+RUSTC     := rustc
+RUST_ARCH := x86_64-unknown-none
+RUSTFLAGS64 := --edition 2021 --crate-type staticlib --crate-name threados_drivers \
+               --target $(RUST_ARCH) -C panic=abort -C opt-level=2 -C debuginfo=1 \
+               -C relocation-model=static -C overflow-checks=on -C lto=fat
+RUST_LIB  := $(BUILD)/64/libdrivers.a
+
+$(RUST_LIB): $(wildcard kernel/rust/*.rs) | $(BUILD)/64
+	@ls "$$(env -u MAKEFLAGS -u MFLAGS $(RUSTC) --print target-libdir --target $(RUST_ARCH))"/libcore-*.rlib >/dev/null 2>&1 || { \
+	    echo "The kernel's Rust drivers need rustc 1.79 or newer with its $(RUST_ARCH) target:"; \
+	    echo "    rustup target add $(RUST_ARCH)      (rustup itself: https://rustup.rs)"; \
+	    exit 1; }
+	@# (rustc would look for make's job slots, which only a recursive
+	@# make is given, and warn that they are not there)
+	env -u MAKEFLAGS -u MFLAGS $(RUSTC) $(RUSTFLAGS64) kernel/rust/lib.rs -o $@
+
+$(KERNEL64): $(OBJS64) $(RUST_LIB) $(ACPICA_LIB) kernel64/linker64.ld
+	$(CC) $(LDFLAGS64) $(OBJS64) $(RUST_LIB) $(ACPICA_LIB) -o $@
 
 kernel64: $(KERNEL64) $(INITRD64) $(DISK64_ELFS)
 	@echo "Done: $(KERNEL64) (long mode, loaded by GRUB)"

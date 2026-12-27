@@ -15,8 +15,9 @@ to the libraries themselves, not to the script's own idea of them:
   ship without its text;
 
   the first line counts the components, and the count is the README
-  table's rows and the fonts (a licence file each in fonts/) - Settings
-  -> About shows that number
+  table's rows, the fonts (a licence file each in fonts/) and what the
+  Rust compiler puts into the kernel (kernel/rust/) - Settings -> About
+  shows that number
   (t_settings), so it has to be right;
 
   the booted kernel has the file in its initrd, at the size the build
@@ -135,11 +136,15 @@ def main():
     # the fonts: in fonts/, with a licence file each (DejaVu, Inter)
     fonts = sorted(f for f in os.listdir(os.path.join(ROOT, "fonts"))
                    if f.startswith("LICENSE-"))
+    # ... and Rust's core library, which comes with the compiler
+    rust = sorted(f for f in os.listdir(os.path.join(ROOT, "kernel", "rust"))
+                  if f.startswith("LICENSE-"))
     m = re.match(r"ThreadOS contains (\d+) third-party components", text)
     check("its first line counts the README table's %d components and the "
-          "%d fonts (%s)" % (len(rows), len(fonts),
-                             m.group(1) if m else "no count"),
-          m is not None and int(m.group(1)) == len(rows) + len(fonts))
+          "%d fonts and Rust's library (%s)"
+          % (len(rows), len(fonts), m.group(1) if m else "no count"),
+          m is not None and len(rust) == 1
+          and int(m.group(1)) == len(rows) + len(fonts) + len(rust))
 
     # Every licence file the README names, out of the archive by GNU tar
     found, missing = 0, []
@@ -176,6 +181,9 @@ def main():
             ("Source Serif 4's licence, its reserved name with it",
              open(os.path.join(ROOT, "fonts", "LICENSE-SourceSerif4.txt"),
                   encoding="utf-8", errors="replace").read().rstrip()),
+            ("the licence of Rust's core library, which is in the kernel",
+             open(os.path.join(ROOT, "kernel", "rust", "LICENSE-core.txt"),
+                  encoding="utf-8").read().rstrip()),
             ("where the source of the release is",
              "https://github.com/DaniuPl/ThreadOS/releases")):
         check("it holds %s" % what, needle in text)

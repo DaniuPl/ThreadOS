@@ -848,6 +848,7 @@ static const char *problem_line(uint32_t why)
     case INST_NOT_FAT:   return "The EFI partition is not a FAT.";
     case INST_NO_ROOM:   return "The EFI partition has no room left.";
     case INST_TOO_SMALL: return "The disk is too small for ThreadOS.";
+    case INST_CARD:      return "ThreadOS does not start from an SD card.";
     default:             return "Nobody knows what is wrong.";
     }
 }

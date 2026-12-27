@@ -80,6 +80,16 @@ def driver_numbers():
         for a, b, c in re.findall(
                 r"pci_find_class\(\s*([\w]+)\s*,\s*([\w]+)\s*,\s*([\w]+)", src):
             classes.add((value(src, a), value(src, b), value(src, c)))
+    # The drivers in Rust keep theirs in a CLASSES table each
+    rdir = os.path.join(kdir, "rust")
+    for name in sorted(os.listdir(rdir)):
+        if not name.endswith(".rs"):
+            continue
+        src = open(os.path.join(rdir, name)).read()
+        for table in re.findall(r"const CLASSES:[^=]*=\s*\[(.*?)\];", src,
+                                re.S):
+            rows = re.findall(r"\((\w+), (\w+), (\w+)\)", table)
+            classes |= {tuple(int(x, 0) for x in row) for row in rows}
     return ids, classes
 
 

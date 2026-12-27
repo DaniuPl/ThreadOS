@@ -241,6 +241,13 @@ EXTRA = [
      "4.005", "SIL Open Font Licence 1.1",
      "https://github.com/adobe-fonts/source-serif",
      [os.path.join(ROOT, "fonts", "LICENSE-SourceSerif4.txt")]),
+    # In the kernel with the drivers of kernel/rust/, as the compiler
+    # brings it: nothing of it is in this tree but its licence
+    ("Rust's core library (in the kernel's drivers written in Rust)",
+     "the one of the compiler that built this system",
+     "MIT or Apache-2.0, at your choice; here MIT",
+     "https://github.com/rust-lang/rust",
+     [os.path.join(ROOT, "kernel", "rust", "LICENSE-core.txt")]),
 ]
 
 SOURCE_NOTE = """\

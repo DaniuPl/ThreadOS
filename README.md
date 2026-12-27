@@ -4,8 +4,8 @@
 [![release](https://img.shields.io/github/v/release/DaniuPl/ThreadOS)](https://github.com/DaniuPl/ThreadOS/releases/latest)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/AyaEyTSG6)
 
-ThreadOS is an operating system for x86-64 PCs, written from scratch in C
-and assembly. It has its own kernel, drivers, filesystem, TCP/IP stack,
+ThreadOS is an operating system for x86-64 PCs, written from scratch in C,
+assembly and, for the newest drivers, Rust. It has its own kernel, drivers, filesystem, TCP/IP stack,
 TLS 1.3, UEFI boot loader, installer and compositing desktop. It runs in
 QEMU and on real UEFI PCs; an ARM64 kernel is on its way.
 
@@ -151,11 +151,12 @@ sudo apt-get install build-essential make python3 \
     qemu-system-x86 grub-pc-bin grub-efi-amd64-bin xorriso mtools \
     ovmf clang lld openssl cmake ninja-build ruby pkg-config gperf bison
 python3 -m pip install --user meson     # 1.4 or newer, for GLib
+rustup target add x86_64-unknown-none   # Rust 1.79 or newer (https://rustup.rs)
 ```
 
 | Needed for | Packages |
 |---|---|
-| the kernel and initrd | `gcc`, `make`, `python3` |
+| the kernel and initrd | `gcc`, `make`, `python3`, `rustc` with its `x86_64-unknown-none` target |
 | the libraries in the initrd (JavaScriptCore, GLib, fontconfig, libxkbcommon) | `cmake`, `ninja-build`, `ruby`, `pkg-config`, `gperf`, `bison`, meson 1.4 or newer |
 | discs (`iso`, `iso64`) | `grub-pc-bin`, `grub-efi-amd64-bin`, `xorriso`, `mtools` |
 | threadboot (`efi`, `stick`) | `clang`, `lld`, `mtools` |
@@ -420,7 +421,9 @@ what bringing one in involves.
   - shared libraries
   - users, an admin role and `sudo`
 - **Storage:** TFS3, our own filesystem (directories, files up to
-  64 MiB), and FAT12/16/32 with long names.
+  64 MiB), and FAT12/16/32 with long names; SATA and NVMe disks, USB
+  sticks, and SD cards in readers that follow the SD Host Controller
+  standard.
 - **Network and security:**
   - ARP, IPv4, ICMP, UDP, TCP, DHCP and DNS
   - TLS 1.3 with X.509 validation
@@ -448,8 +451,8 @@ what bringing one in involves.
   becomes the first of them.
 - Weft on ARM64: programs in user mode, the network, and WebKit built
   for aarch64.
-- Drivers for what laptops still list without one: the SD card reader,
-  the SMBus.
+- Drivers for what laptops still list without one: the SMBus, and SD
+  card readers that do not follow the standard (Realtek's).
 - Images and external style sheets in the browser.
 - Removing the big kernel lock from drivers, the filesystem and swap.
 

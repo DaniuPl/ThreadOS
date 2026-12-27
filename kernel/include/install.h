@@ -48,6 +48,7 @@
 #define INST_NO_ROOM   6
 #define INST_TOO_SMALL 7   /* the disk is too small for a table of its own */
 #define INST_NO_OURS   8   /* no partition of ThreadOS's to start afresh */
+#define INST_CARD      9   /* an SD card: no disk the system could start from */
 
 /* The ways to do it, and the difference between them is everything.
  *

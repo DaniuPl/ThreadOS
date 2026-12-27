@@ -246,6 +246,7 @@ static inline int32_t sys_snd_beep(uint32_t hz, uint32_t ms)
 #define INST_NO_ROOM   6
 #define INST_TOO_SMALL 7
 #define INST_NO_OURS   8
+#define INST_CARD      9
 
 /* The ways, and the difference between them is everything: alongside
    writes three files and touches nothing else; fresh does the same and

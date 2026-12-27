@@ -53,8 +53,8 @@ static int describe(int disk, uint32_t lba, struct vol_info *v)
 
 int vol_list(struct vol_info *out, int max)
 {
-    int n = 0, sys = blk_current();
-    if (sys < 0 || max <= 0)
+    int n = 0, sys = blk_current();  /* -1: no disk of the machine's own */
+    if (max <= 0)
         return 0;
     /* the table is read with the block layer pointed at each disk in
        turn, and pointed back at once - as the shell's 'fat' does; system

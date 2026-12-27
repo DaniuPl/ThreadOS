@@ -28,10 +28,10 @@
  * spinlock held across that, with interrupts off, left the next task
  * that wanted a disk spinning on a core its holder could no longer
  * run on: with one core, the machine stood still for good. There are
- * two locks, the sticks' and the machine's own disks', so a stick
- * slow to answer holds up nobody reading the system disk. It did not
- * before either, when the big kernel lock alone kept the order: the
- * USB wait gives that one up too.
+ * three locks, the sticks', the SD cards' and the machine's own disks',
+ * so a stick slow to answer holds up nobody reading the system disk.
+ * It did not before either, when the big kernel lock alone kept the
+ * order: the USB wait gives that one up too.
  *
  * The disk in use (cur) changes only under the big kernel lock. The
  * file system and FAT name their disk with every command (blk_read_on)
@@ -44,12 +44,13 @@
 #include "include/ahci.h"
 #include "include/ata.h"
 #include "include/usbmass.h"
+#include "include/sdcard.h"
 #include "include/fat.h"
 #include "include/string.h"
 #include "include/kmutex.h"
 #include "../kernel64/paging64.h"
 
-enum backend { BLK_NONE, BLK_NVME, BLK_AHCI, BLK_ATA, BLK_USB };
+enum backend { BLK_NONE, BLK_NVME, BLK_AHCI, BLK_ATA, BLK_USB, BLK_SD };
 
 struct dev {
     enum backend kind;
@@ -74,13 +75,16 @@ static uint64_t sectors_read, sectors_written;
 
 static struct kmutex own_lock = KMUTEX_INIT("blk");
 static struct kmutex usb_lock = KMUTEX_INIT("blk usb");
+static struct kmutex sd_lock = KMUTEX_INIT("blk sd");
 
 /* The lock a disk's commands go under. Its kind never changes once it
    is on the list. */
 static struct kmutex *lock_of(int d)
 {
-    return d >= 0 && d < ndevs && devs[d].kind == BLK_USB ? &usb_lock
-                                                          : &own_lock;
+    if (d < 0 || d >= ndevs)
+        return &own_lock;
+    return devs[d].kind == BLK_USB ? &usb_lock :
+           devs[d].kind == BLK_SD  ? &sd_lock : &own_lock;
 }
 
 /* Points the chosen driver at the chosen unit. Called before every
@@ -97,7 +101,8 @@ static void point(int d)
         ata_select(devs[d].unit);
     /* USB disks need no pointing: the unit number travels with every
        command, because the device is addressed by its slot on the bus
-       rather than by a register somebody set earlier. */
+       rather than by a register somebody set earlier. Nor do SD cards,
+       each socket having registers of its own. */
 }
 
 static void add(enum backend kind, int unit, uint32_t sectors)
@@ -121,34 +126,41 @@ static void add(enum backend kind, int unit, uint32_t sectors)
  * to type 'install text whole 2'. So a disk that leaves keeps its
  * place and its number, and is marked gone; a disk that arrives is
  * added at the end.
+ *
+ * A stick and a card may arrive at once, each under a lock of its own:
+ * what keeps the list whole is the big kernel lock, which is given up
+ * only by going to sleep - and nothing sleeps from the look at the list
+ * to the new entry.
  */
-int blk_usb_added(int unit)
+static int arrived(enum backend kind, struct kmutex *m, int unit,
+                   uint32_t sectors)
 {
-    kmutex_lock(&usb_lock);
+    kmutex_lock(m);
     int at = -1;
     for (int i = 0; i < ndevs && at < 0; i++) {
-        if (devs[i].kind == BLK_USB && devs[i].unit == unit) {
-            devs[i].gone = 0;             /* the same one came back */
-            devs[i].sectors = usbmass_sectors(unit);
+        if (devs[i].kind == kind && devs[i].unit == unit) {
+            devs[i].sectors = sectors;    /* the same one came back */
+            devs[i].gone = 0;
             at = i;
         }
     }
     if (at < 0) {
-        add(BLK_USB, unit, usbmass_sectors(unit));
-        at = ndevs - 1;
+        int before = ndevs;
+        add(kind, unit, sectors);
+        at = ndevs > before ? before : -1;    /* -1: the list is full */
     }
-    kmutex_unlock(&usb_lock);
+    kmutex_unlock(m);
     return at;
 }
 
-void blk_usb_gone(int unit)
+static void left(enum backend kind, struct kmutex *m, int unit)
 {
     for (int i = 0; i < ndevs; i++) {
-        if (devs[i].kind != BLK_USB || devs[i].unit != unit)
+        if (devs[i].kind != kind || devs[i].unit != unit)
             continue;
-        kmutex_lock(&usb_lock);
+        kmutex_lock(m);
         devs[i].gone = 1;
-        kmutex_unlock(&usb_lock);
+        kmutex_unlock(m);
         /* Anything mounted from it stops being mounted, and nothing is
            written back: there is nowhere to write it to. */
         fat_forget(i);
@@ -158,6 +170,26 @@ void blk_usb_gone(int unit)
         if (cur == i)
             blk_use(0);
     }
+}
+
+int blk_usb_added(int unit)
+{
+    return arrived(BLK_USB, &usb_lock, unit, usbmass_sectors(unit));
+}
+
+void blk_usb_gone(int unit)
+{
+    left(BLK_USB, &usb_lock, unit);
+}
+
+int blk_sd_added(int unit, uint32_t sectors)
+{
+    return arrived(BLK_SD, &sd_lock, unit, sectors);
+}
+
+void blk_sd_gone(int unit)
+{
+    left(BLK_SD, &sd_lock, unit);
 }
 
 int blk_init(void)
@@ -235,6 +267,7 @@ static const char *kind_name(enum backend k)
     case BLK_AHCI: return "AHCI (SATA, DMA)";
     case BLK_ATA:  return "ATA PIO";
     case BLK_USB:  return "USB (mass storage)";
+    case BLK_SD:   return "SD card";
     default:       return "none";
     }
 }
@@ -244,13 +277,19 @@ const char *blk_name_of(int i)
     if (i < 0 || i >= ndevs)
         return "none";
     if (devs[i].gone)
-        return "USB (pulled out of the socket)";
+        return devs[i].kind == BLK_SD ? "SD card (taken out)"
+                                      : "USB (pulled out of the socket)";
     return kind_name(devs[i].kind);
 }
 
 int blk_is_usb(int i)
 {
     return i >= 0 && i < ndevs && devs[i].kind == BLK_USB;
+}
+
+int blk_is_card(int i)
+{
+    return i >= 0 && i < ndevs && devs[i].kind == BLK_SD;
 }
 
 uint32_t blk_sectors_of(int i)
@@ -279,6 +318,7 @@ const char *blk_short_name(void)
     case BLK_AHCI: return "SATA";
     case BLK_ATA:  return "ATA";
     case BLK_USB:  return "USB";
+    case BLK_SD:   return "SD";
     default:       return "no disk";
     }
 }
@@ -296,6 +336,14 @@ uint32_t blk_sectors(void)
 
 int blk_use(int i)
 {
+    /* Whoever looks at a disk puts back what blk_current() said before.
+       On a machine without a disk of its own that is -1, and refusing
+       it left the last disk looked at in use - a stick or a card, which
+       'format' would then have taken for the system's. */
+    if (i == -1) {
+        cur = -1;
+        return 0;
+    }
     if (i < 0 || i >= ndevs)
         return -1;
     kmutex_lock(lock_of(i));
@@ -311,7 +359,8 @@ int blk_use(int i)
    that moves data itself (AHCI, USB) is told an address, and that
    address would be wrong; so such a buffer goes through one of ours,
    a page at a time. One for each lock: whoever holds it is the only
-   one sending commands that way. */
+   one sending commands that way. (An SD card's driver copies through a
+   buffer of its own, so any address will do for it.) */
 static uint8_t bounces[2][4096] __attribute__((aligned(4096)));
 
 static uint8_t *bounce_of(int d)
@@ -319,9 +368,10 @@ static uint8_t *bounce_of(int d)
     return bounces[lock_of(d) == &usb_lock];
 }
 
-static int far(const void *buf, uint32_t count)
+static int far(int d, const void *buf, uint32_t count)
 {
-    return (uint64_t)(uintptr_t)buf + (uint64_t)count * ATA_SECTOR_SIZE >
+    return !blk_is_card(d) &&
+           (uint64_t)(uintptr_t)buf + (uint64_t)count * ATA_SECTOR_SIZE >
            paging64_identity_top();
 }
 
@@ -336,7 +386,7 @@ int blk_read_on(int d, uint32_t lba, uint32_t count, void *buf)
     uint8_t *bounce = bounce_of(d);
     kmutex_lock(m);
     int r = 0;
-    if (!far(buf, count)) {
+    if (!far(d, buf, count)) {
         r = read_near(d, lba, count, buf);
     } else {
         uint8_t *p = buf;
@@ -360,7 +410,7 @@ int blk_write_on(int d, uint32_t lba, uint32_t count, const void *buf)
     uint8_t *bounce = bounce_of(d);
     kmutex_lock(m);
     int r = 0;
-    if (!far(buf, count)) {
+    if (!far(d, buf, count)) {
         r = write_near(d, lba, count, buf);
     } else {
         const uint8_t *p = buf;
@@ -404,6 +454,8 @@ int blk_flush_on(int d)
             r = ahci_flush();
         else if (devs[d].kind == BLK_USB)
             r = usbmass_flush(devs[d].unit);
+        else if (devs[d].kind == BLK_SD)
+            r = sdcard_flush(devs[d].unit);
         else
             r = ata_flush();
     }
@@ -471,6 +523,8 @@ static int read_near(int d, uint32_t lba, uint32_t count, void *buf)
         return ahci_read(lba, count, buf);
     if (devs[d].kind == BLK_USB)
         return usb_pieces(devs[d].unit, lba, count, buf, 0);
+    if (devs[d].kind == BLK_SD)
+        return sdcard_read(devs[d].unit, lba, count, buf);
     uint8_t *p = buf;
     for (uint32_t i = 0; i < count; i++)
         if (ata_sector(lba + i, p + i * ATA_SECTOR_SIZE, 0) < 0)
@@ -492,6 +546,8 @@ static int write_near(int d, uint32_t lba, uint32_t count, const void *buf)
         return ahci_write(lba, count, buf);
     if (devs[d].kind == BLK_USB)
         return usb_pieces(devs[d].unit, lba, count, (uint8_t *)buf, 1);
+    if (devs[d].kind == BLK_SD)
+        return sdcard_write(devs[d].unit, lba, count, buf);
     const uint8_t *p = buf;
     for (uint32_t i = 0; i < count; i++)
         if (ata_sector(lba + i, (void *)(p + i * ATA_SECTOR_SIZE), 1) < 0)

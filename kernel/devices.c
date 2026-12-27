@@ -99,7 +99,7 @@ void device_live(const struct pci_dev *d, int (*state)(char *why, int n))
  * the first device that works and never look at the rest, so without
  * this a card ThreadOS can drive, sitting next to the one it does,
  * would be listed as having no driver at all. Each line is the number
- * its driver looks for (kernel/<driver>.c); vendor 0 matches the class.
+ * its driver looks for (kernel/<driver>.c, kernel/rust/); vendor 0 matches the class.
  */
 static const struct known {
     uint16_t vendor, device;
@@ -121,6 +121,8 @@ static const struct known {
     { 0, 0, 0x0C, 0x03, 0x20, "ehci" },
     { 0, 0, 0x0C, 0x03, 0x00, "uhci" },
     { 0, 0, 0x04, 0x03, 0x00, "hda" },
+    { 0, 0, 0x08, 0x05, 0x01, "sdhci" },
+    { 0, 0, 0x08, 0x05, 0x00, "sdhci" },
 };
 
 static const char *known_driver(const struct pci_dev *d, uint8_t cls,

@@ -14,7 +14,8 @@
  * The list is in order from newer to older: NVMe, then every AHCI
  * port with a disk on it, then the two drives of the old ATA bus. The
  * first one is in use at startup, which makes a machine with one disk
- * behave exactly as it did when this layer knew of only one.
+ * behave exactly as it did when this layer knew of only one. Sticks
+ * come after them, and SD cards only once the machine runs.
  */
 
 #define BLK_MAX 8
@@ -25,7 +26,8 @@ int blk_present(void);
 
 /* How many there are, which one is in use, and how to change that.
    Changing it changes what the filesystem, the partition table and
-   FAT are looking at - so whoever changes it has to mean it. */
+   FAT are looking at - so whoever changes it has to mean it. -1 is
+   "none", which is what a machine without a disk of its own has. */
 int blk_count(void);
 int blk_current(void);
 int blk_use(int i);                  /* 0 = done, -1 = there is no such one */
@@ -33,7 +35,7 @@ int blk_use(int i);                  /* 0 = done, -1 = there is no such one */
 /* Name of the driver behind the disk in use, and behind any of them */
 const char *blk_name(void);
 const char *blk_name_of(int i);
-/* The disk in use's kind in a word: "NVMe", "SATA", "ATA", "USB" */
+/* The disk in use's kind in a word: "NVMe", "SATA", "ATA", "USB", "SD" */
 const char *blk_short_name(void);
 /* Bytes read from and written to the disks since start */
 void blk_bytes(uint64_t *read, uint64_t *written);
@@ -57,6 +59,11 @@ void blk_write_stats(int i, uint32_t *sectors, uint32_t *writes);
    to type a number from it. */
 int blk_usb_added(int unit);
 void blk_usb_gone(int unit);
+/* The same for a card in an SD card reader (kernel/include/sdcard.h):
+   its number on the list from 0, or -1 when the list is full. A socket
+   is one disk, whichever card is in it. */
+int blk_sd_added(int unit, uint32_t sectors);
+void blk_sd_gone(int unit);
 
 /* Read/write 'count' consecutive sectors. The buffer must lie in
    physically contiguous memory - with AHCI the controller reaches for
@@ -78,5 +85,8 @@ int blk_flush_on(int disk);
 /* A disk on USB: its commands go through the USB host controller,
    which other drivers use as well under the big kernel lock */
 int blk_is_usb(int disk);
+/* An SD card: found only once the system runs, so it is no place to
+   install the system to */
+int blk_is_card(int disk);
 
 #endif

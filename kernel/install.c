@@ -229,6 +229,14 @@ static int look(int mode, int disk, struct install_info *out)
         return no(out, INST_NO_DISK);
     in->disk = (uint32_t)blk_current();
     in->disks = (uint32_t)blk_count();
+    /* The card reader is looked into once the system runs
+       (kernel/include/sdcard.h), so a system on a card would come up
+       without the disk it is on */
+    if (blk_is_card(blk_current())) {
+        say(in->disk_name, blk_name(), INST_NAME);
+        in->disk_mib = blk_sectors() / 2048;
+        return no(out, INST_CARD);
+    }
 
     /* What we would write. If the machine was not started by a loader
        that hands these over, there is nothing to install and no
@@ -628,6 +636,10 @@ static void complain(uint32_t why, const struct install_info *in)
     switch (why) {
     case INST_NO_DISK:
         printk("install: there is no disk\n");
+        break;
+    case INST_CARD:
+        printk("install: this is an SD card, and ThreadOS does not start "
+               "from one.\n");
         break;
     case INST_NO_FILES:
         printk("install: this system has nothing to install itself from.\n");

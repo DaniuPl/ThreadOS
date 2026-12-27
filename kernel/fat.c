@@ -889,7 +889,9 @@ int fat_mount_on(int disk, uint32_t lba)
 {
     fat_umount();
     fat_disk = disk;
-    if (!blk_present() || fat_bread(lba, 1, bsbuf) < 0)
+    /* (a stick or a card is there on a machine without a disk of its
+       own as well: only "whatever is in use" needs one in use) */
+    if ((disk < 0 && !blk_present()) || fat_bread(lba, 1, bsbuf) < 0)
         return 0;
 
     /* Four things have to be true before any of the numbers are worth

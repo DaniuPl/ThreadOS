@@ -182,7 +182,7 @@ static const char *stick_name(void)
     if (stick.label[0] && strcmp(stick.label, "NO NAME"))
         snprintf(b, sizeof(b), "%s", stick.label);
     else
-        snprintf(b, sizeof(b), "the USB stick");
+        snprintf(b, sizeof(b), "the stick or card");
     return b;
 }
 
@@ -665,7 +665,8 @@ static void draw(void)
     const char *title;
     if (!have_stick) {
         title = "No stick to copy to";
-        snprintf(sub, sizeof(sub), "Put in a USB stick with FAT on it");
+        snprintf(sub, sizeof(sub),
+                 "Put in a USB stick or an SD card with FAT on it");
     } else if (!last_copy) {
         title = "Not copied yet";
         snprintf(sub, sizeof(sub), "To %s \xC2\xB7 Copy now makes the first "

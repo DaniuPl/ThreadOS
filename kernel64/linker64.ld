@@ -15,16 +15,20 @@ SECTIONS
         KEEP(*(.multiboot))
     }
 
-    .text : ALIGN(4K) { *(.text) }
-    /* Code ends where the constants start (the compiler's .text.*
-       pieces land between): what a stack word must lie below to be a
-       return address (task64.c, a start that stands still) */
+    /* The .text.* pieces are the compilers': GCC's for code it thinks
+       cold, rustc's for every function. So are .data.* and .bss.*,
+       which must be named here - left to the linker they would land
+       past _kernel_end, in memory the kernel hands out. */
+    .text : ALIGN(4K) { *(.text .text.*) }
+    /* Code ends where the constants start: what a stack word must lie
+       below to be a return address (task64.c, a start that stands
+       still) */
     .rodata : ALIGN(4K) { _text_end = .; *(.rodata*) }
-    .data : ALIGN(4K) { *(.data) }
+    .data : ALIGN(4K) { *(.data .data.* .got .got.*) }
     .bss : ALIGN(4K)
     {
         *(COMMON)
-        *(.bss)
+        *(.bss .bss.*)
     }
 
     _kernel_end = .;

@@ -216,6 +216,9 @@ jobs:
           # LWJGL's OpenGL - the Makefile's mesa)
           python3 -m pip install --user meson
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # the kernel's drivers in Rust (kernel/rust/): the runner has
+          # the compiler, and this is its core library for a kernel
+          rustup target add x86_64-unknown-none
 
       # The release's number is the run number plus three: alpha.88 to
       # alpha.90 were discs built by hand after run 87 and are

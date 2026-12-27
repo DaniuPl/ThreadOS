@@ -64,11 +64,13 @@ def initrd_version():
 def licensed_components():
     """How many components LICENSES.txt has to cover: the rows of
     third_party/README.md's table, and the fonts, which live in fonts/
-    with a licence file each (DejaVu, Inter) - counted here, not taken
-    from the file the window reads"""
+    with a licence file each (DejaVu, Inter), and Rust's core library,
+    whose is in kernel/rust/ - counted here, not taken from the file the
+    window reads"""
     root = os.path.dirname(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))))
-    fonts = sum(1 for f in os.listdir(os.path.join(root, "fonts"))
+    fonts = sum(1 for d in ("fonts", os.path.join("kernel", "rust"))
+                for f in os.listdir(os.path.join(root, d))
                 if f.startswith("LICENSE-"))
     with open(os.path.join(root, "third_party", "README.md"),
               encoding="utf-8") as fh:

@@ -101,7 +101,11 @@ comment.
 ThreadOS is a 64-bit system. Everything that does not depend on the
 processor mode lives in `kernel/`; paging, interrupts, context switching
 and the syscall entry live in `kernel64/`. When adding a driver, put it
-in `kernel/` and add it to `SHARED64` in the `Makefile`.
+in `kernel/` and add it to `SHARED64` in the `Makefile` - or write it in
+Rust, in `kernel/rust/`: a new driver may be either, and one that works
+is not rewritten for the language's sake. `unsafe` stays in
+`kernel/rust/kernel.rs`, behind functions a driver cannot misuse, and in
+the few functions C calls with a buffer.
 
 There used to be a 32-bit kernel built from the same `kernel/` files. It
 was removed in November 2026 (see the journal). Do not bring back 32-bit

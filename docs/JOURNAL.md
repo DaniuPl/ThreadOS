@@ -16650,3 +16650,47 @@ works and is checked by `make test`.
       for each other: t_socket beside that server passes, the server
       getting the port as t_socket ends, and socket, net, net64 and
       tls64 run at once pass, net64 having waited its turn.
+- [x] **SD cards, and the kernel's first driver in Rust** (kernel/rust/,
+      kernel/blk.c, kernel/rustabi.c)
+      The Device Manager listed the card reader of every laptop tried so
+      far as having no driver. Readers follow one standard, the SD Host
+      Controller (PCI class 08/05), and it now has a driver: a card is a
+      disk like a stick, found when it is put in, gone when it is taken
+      out, its FAT read and written by the shell's commands and by Mend.
+      Cards of the first version, SDSC and SDHC/SDXC; four wires, 50 MHz
+      where card and reader can, DMA where the reader has it and its
+      data window where not. Realtek's readers (class FF, or on USB)
+      speak a language of their own and still have none.
+      It is written in Rust, and so may new drivers be; one that works
+      is not rewritten for it. No cargo and no crates: one rustc call
+      makes kernel/rust/ and the language's core library, which comes
+      with the compiler (its licence is in LICENSES.txt), into one
+      object with only what is used - 22 KB; linked as it comes, core
+      brought 180 KB of number parsing. 'unsafe' stays in kernel.rs:
+      registers are read inside their window or the kernel says so, a
+      lock's contents are reached only through the lock, a DMA buffer
+      lies between two of the lines a transfer may not cross. The
+      structures both languages know are held together by the compiler
+      (rustabi.c): it found DEV_FAILED copied wrong. linker64.ld names
+      the sections Rust makes, which would have landed past
+      _kernel_end, in memory the kernel hands out.
+      A card is never the system's own disk: it is looked for only
+      after the start, so an empty one is not taken for a blank disk
+      and formatted, and the installer refuses it - the system would
+      not find itself there after a restart.
+      Found by the way, on a machine without a disk of its own: looking
+      at a stick left it the disk in use, because putting back "none"
+      was refused, and 'format' would have taken it. Putting it back
+      then showed that FAT mounted a named disk only if the machine had
+      one of its own, and that programs were told of no volumes there.
+      t_sdcard, two machines (35): files made by mtools read inside and
+      files written inside read by mtools; CRCs of 128 KB asked for at
+      once against the image, past 4 GB on an 8 GB card; a card pulled
+      out while a program reads it, changed for another, changed at
+      once; a write the card itself refuses (CMD28 put into the reader's
+      registers by QEMU's test port) told to the caller; a card from
+      before version 2.00 in a reader without DMA, a reader of version
+      3.00 with 3.0 V, neither card touched on a machine without a disk.
+      The kernel of before fails it at the first card. Not tried, for
+      QEMU cannot show them: the switch on a card's side (it refuses a
+      read-only card), and a real reader.
