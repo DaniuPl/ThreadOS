@@ -8,8 +8,8 @@ The volumes are made by mkfs.fat and mtools and read back by them, the
 system's own disk is read by debugfs, and fsck.fat has the last word on
 what Files left behind.
 
-  In Weave, with a card, a stick and an exFAT stick in the machine:
-  the three are among the places, the last one dim with "exFAT" on it,
+  In Weave, with a card, a stick and an NTFS stick in the machine:
+  the three are among the places, the last one dim with "NTFS" on it,
   and a click on it says why nothing opens
   a photo of twelve megapixels, progressive, lying on its side as a
   camera held upright writes it, is copied into Pictures byte for byte
@@ -60,7 +60,7 @@ SW, SH = 1440, 900
 CARD_MIB = 128                 # QEMU takes only powers of two for a card
 STICK_MIB = 32
 HOME = "/home/admin"
-CHARS = UiFont.CHARSET + "·×"
+CHARS = UiFont.CHARSET + POLISH + "·×"
 # FAT keeps the clock on the wall, which is UTC here, for mtools as well
 MTOOLS = {**os.environ, "MTOOLS_SKIP_CHECK": "1", "LC_ALL": "C.UTF-8",
           "TZ": "UTC"}
@@ -160,11 +160,11 @@ def photo():
 
 
 def make_media(work, pic, film):
-    """The card, the stick, and one with exFAT: their paths, and where
+    """The card, the stick, and one with NTFS: their paths, and where
     the card's volume begins"""
     card = os.path.join(work, "card.img")
     stick = os.path.join(work, "stick.img")
-    foreign = os.path.join(work, "exfat.img")
+    foreign = os.path.join(work, "ntfs.img")
     good, start = make_mbr_fat_disk(card, mib=CARD_MIB, fat32=True,
                                     label="HOLIDAY")
     good = good and fat_mkdirs(card, start, [
@@ -186,9 +186,9 @@ def make_media(work, pic, film):
     for name, data in OLD.items():
         good = good and put(stick, 0, data, "/" + name)
     good = good and put(stick, 0, b"kept\n", "/keep.txt")
-    # exFAT's boot sector, as far as anybody looks who cannot read it
+    # NTFS's boot sector, as far as anybody looks who cannot read it
     with open(foreign, "r+b") as fh:
-        fh.write(b"\xEB\x76\x90EXFAT   ")
+        fh.write(b"\xEB\x52\x90NTFS    ")
         fh.seek(510)
         fh.write(b"\x55\xAA")
     return good, card, start, stick, foreign
@@ -222,8 +222,8 @@ def devices(card, stick, foreign=None):
            "-drive", "if=none,id=key,format=raw,file=" + stick,
            "-device", "usb-storage,bus=usb.0,drive=key,id=stick"]
     if foreign:
-        out += ["-drive", "if=none,id=xfat,format=raw,file=" + foreign,
-                "-device", "usb-storage,bus=usb.0,drive=xfat,id=other"]
+        out += ["-drive", "if=none,id=foreign,format=raw,file=" + foreign,
+                "-device", "usb-storage,bus=usb.0,drive=foreign,id=other"]
     return out
 
 
@@ -383,7 +383,7 @@ class Window:
         by = y + ch_ - 32 - 16 + 16
         asks = self.q.read_ui(self.ox + x + pad, self.oy + y + 36,
                               cw_ - pad, px=15, face="interb",
-                              charset=CHARS + POLISH)
+                              charset=CHARS)
         return {"asks": asks, "no": (x + pad + bw // 2, by),
                 "yes": (x + pad + bw + 10 + bw // 2, by)}
 
@@ -449,10 +449,10 @@ def weave_day(q, stick, pic):
     check("the one that cannot be read says what is on it (%r), the others "
           "nothing (%r, %r)" % (have["USB"][1], have["HOLIDAY"][1],
                                 have["KEYS"][1]),
-          have["USB"][1] == "exFAT" and not have["HOLIDAY"][1] and
+          have["USB"][1] == "NTFS" and not have["HOLIDAY"][1] and
           not have["KEYS"][1])
-    why = "USB is exFAT, which cannot be read yet"
-    foot = until(lambda: w.foot(right=True), lambda s: "exFAT" in s, 6)
+    why = "USB is NTFS, which cannot be read yet"
+    foot = until(lambda: w.foot(right=True), lambda s: "NTFS" in s, 6)
     check("and Files says it in words when it opens (%r)" % foot, foot == why)
 
     # --- a photo off the card ----------------------------------------------
@@ -460,8 +460,8 @@ def weave_day(q, stick, pic):
     check("a click on the card opens it", "[files] here /media/HOLIDAY: "
           "3 items" in out)
     foot = w.foot(right=True)
-    out = w.place("USB", "[files] USB is exFAT")
-    now = until(lambda: w.foot(right=True), lambda s: "exFAT" in s, 6)
+    out = w.place("USB", "[files] USB is NTFS")
+    now = until(lambda: w.foot(right=True), lambda s: "NTFS" in s, 6)
     check("a click on the one that cannot be read says why (%r, %r before), "
           "and stays" % (now, foot), "[files] " + why in out and
           "[files] here" not in out and now == why and not foot)

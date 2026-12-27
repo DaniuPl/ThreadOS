@@ -178,7 +178,7 @@ real. Use a separate `BUILD=` directory for experiments.
 | Add a driver in Rust (PC only) | `kernel/rust/<name>.rs`, named in `lib.rs`; what it needs of the kernel goes through `kernel.rs`, where `unsafe` stays (apart from the functions C calls with a buffer), and structures it shares with C are checked in `kernel/rustabi.c`; its PCI classes go in a `CLASSES` table and in `kernel/devices.c` |
 | Desktop / compositor | `kernel/desktop.c`, `kernel/gfx.c`, `kernel/uitext.c` |
 | GUI widget kit for programs | `user/ugui.h`, `user/udraw.h` |
-| Filesystem (TFS3) | `kernel/fs.c`; FAT in `kernel/fat.c`; sticks and cards as `/media/NAME` in `kernel/media.c` |
+| Filesystem (TFS3) | `kernel/fs.c`; FAT in `kernel/fat.c`, exFAT in `kernel/rust/exfat.rs`, both behind the calls of `kernel/include/medfs.h`; sticks and cards as `/media/NAME` in `kernel/media.c` |
 | Installer, boot entries | `kernel/install.c`, `kernel64/efirt.c`, `user/ginstal.c` |
 | UEFI loader | `boot/efi/efiboot.c` |
 | Updates | `user/update.c`, `scripts/mkupdate.py`, `.github/workflows/release.yml` |

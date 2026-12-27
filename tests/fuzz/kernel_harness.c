@@ -12,12 +12,45 @@
  * Usage: kernel_harness <file with a frame>
  */
 
+#define _GNU_SOURCE                    /* MAP_32BIT */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "net.h"
+#include "pmm.h"
 #include "tcp.h"
+
+/* The kernel's addresses of frames have 32 bits */
+static uint32_t frames_out;
+
+uint32_t pmm_alloc_frame(void)
+{
+    void *p = mmap(0, 8192, PROT_NONE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    if (p == MAP_FAILED || mprotect(p, 4096, PROT_READ | PROT_WRITE))
+        return 0;
+    frames_out++;
+    return (uint32_t)(uintptr_t)p;
+}
+
+void pmm_free_frame(uint64_t addr)
+{
+    if ((addr & 4095) || !frames_out || munmap((void *)(uintptr_t)addr, 8192))
+        abort();
+    frames_out--;
+}
+
+uint32_t pmm_total_frames(void)
+{
+    return 1u << 20;
+}
+
+uint32_t pmm_used_frames(void)
+{
+    return frames_out;
+}
 
 /* net.c and tcp.c are compiled separately (kstub/net.c and
    kstub/tcp.c are links to the kernel's sources, next to the directory

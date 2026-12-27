@@ -5,14 +5,15 @@
  * one (Mend). A photo on a card could be copied off it by somebody who
  * knew the commands, and opened by nothing.
  *
- * Here every FAT volume on a disk that is not the system's becomes a
- * folder, /media/NAME, for as long as it is plugged in. The file
+ * Here every FAT or exFAT volume on a disk that is not the system's
+ * becomes a folder, /media/NAME, for as long as it is plugged in. The file
  * system's front (kernel/fs.c) hands over the calls whose path leads
  * there, or whose slot came from here, and so the viewer, the editor,
  * the terminal and a program's fopen() work on a card without knowing
  * that they do.
  *
- * What stands in for inodes: FAT has none, a file is known by where
+ * Which of the two a volume is, only its driver knows (medfs.h). What
+ * stands in for inodes: neither has any, a file is known by where
  * its directory entry is. A slot is one of the nodes below - a file
  * held open, or a directory somebody stands in - and a node is found
  * again by its entry's place, so two programs with one file open share
@@ -20,8 +21,8 @@
  * stays until its place is needed, because opening the same file again
  * is what usually comes next.
  *
- * Everything is done under FAT's lock (fat_hold), which a call here
- * takes and lets go of. A stick answers in milliseconds and the lock
+ * Everything is done under FAT's lock (fat_hold), exFAT's work as
+ * well, which a call here takes and lets go of. A stick answers in milliseconds and the lock
  * sleeps, so the rest of the system runs on. The order is always this
  * lock, then the file system's, never the other way: the front calls
  * here holding nothing.
@@ -33,12 +34,13 @@
  * and plugged in again it is a new volume: another machine may have
  * written it meanwhile.
  *
- * FAT keeps neither owners nor permissions. What is on a stick belongs
+ * Neither keeps owners or permissions. What is on a stick belongs
  * to whoever has it in their hand, so the account asking owns it all;
  * a file marked read-only is one that is not written to.
  */
 
 #include "include/media.h"
+#include "include/medfs.h"
 #include "include/fat.h"
 #include "include/vol.h"
 #include "include/part.h"
@@ -55,11 +57,12 @@
 
 static struct volume {
     int used;
+    const struct med_fs *fs;     /* its driver; 0: a file system we only
+                                    know by name */
     int disk;
     uint32_t turn;               /* the disk's (blk_turn): this medium */
     uint32_t lba, serial;
     uint32_t id;                 /* for inode numbers: never the same twice */
-    int readable;                /* 0: a file system we only know by name */
     int unflushed;               /* written since the device's cache was */
     uint64_t bytes;
     char name[24];
@@ -75,8 +78,8 @@ static struct node {
                                     taken for the node here now */
     uint64_t touched;
     char *path;                  /* "KINGSTON/DCIM/1.jpg" */
-    struct fat_entry e;
-    struct fat_file f;
+    struct med_entry e;
+    struct med_file f;
 } nodes[NODES];
 
 static uint32_t volume_ids, node_gens;
@@ -127,10 +130,14 @@ static void name_volume(struct volume *v, const char *label)
 
     if (!label[0] || !strcmp(label, ".") || !strcmp(label, ".."))
         label = plain_name(v->disk);
-    while (label[n] && n < 16) {
+    while (label[n] && n < sizeof(name) - 3) {
         name[n] = label[n];
         n++;
     }
+    /* (eleven characters, which in some alphabets are more bytes than
+       that: whole ones only) */
+    while (label[n] && n && (label[n] & 0xC0) == 0x80)
+        n--;
     name[n] = '\0';
     /* Two sticks from one packet have one name */
     for (int k = 2; name_taken(name); k++) {
@@ -150,25 +157,26 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors)
         return;                  /* (twice as many as disks that fit) */
 
     struct volume *v = &vols[i];
-    char label[12] = "";
-    const char *kind;
+    char label[36] = "";
+    const char *kind = vol_foreign(disk, lba);
 
     memset(v, 0, sizeof(*v));
     v->disk = disk;
     v->turn = blk_turn(disk);
     v->lba = lba;
-    if (fat_turn_to_any(disk, lba)) {
-        v->readable = 1;
-        v->serial = fat_serial();
-        v->bytes = (uint64_t)fat_total_kib() * 1024;
-        kind = fat_kind();
-        fat_name(label);
+    const struct med_fs *fs = !kind ? &med_fat :
+                              !strcmp(kind, "exFAT") ? &med_exfat : 0;
+    if (fs && fs->turn_to(disk, lba)) {
+        v->fs = fs;
+        v->serial = fs->serial();
+        v->bytes = fs->bytes();
+        kind = fs->kind();
+        fs->name(label);
     } else {
-        /* One that is there and cannot be read is worth saying: cards
-           of 64 GB and more come with exFAT, and a card that does not
-           appear at all looks like a reader that does not work */
-        kind = removable(disk) ? vol_foreign(disk, lba) : 0;
-        if (!kind)
+        /* One that is there and cannot be read is worth saying: a stick
+           that does not appear at all looks like a socket that does not
+           work */
+        if (!kind || !removable(disk))
             return;
         v->bytes = sectors * 512;
     }
@@ -178,7 +186,7 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors)
     name_volume(v, label);
     v->id = ++volume_ids;
     v->used = 1;
-    if (v->readable)
+    if (v->fs)
         printk("[ OK ] %s: %s, %u MB, is /media/%s\n", blk_name_of(disk),
                v->kind, (uint32_t)(v->bytes >> 20), v->name);
     else
@@ -242,7 +250,14 @@ static int held(const struct node *n)
 static int on(int vol)
 {
     const struct volume *v = &vols[vol];
-    return fat_turn_to(v->disk, v->lba, v->serial) ? 1 : (fail(FS_EIO), 0);
+    /* (not the same number: another volume in its place by now) */
+    return v->fs->turn_to(v->disk, v->lba) && v->fs->serial() == v->serial
+               ? 1 : (fail(FS_EIO), 0);
+}
+
+static const struct med_fs *fs_of(const struct node *n)
+{
+    return vols[n->vol].fs;
 }
 
 static void keeper_start(void);
@@ -266,10 +281,12 @@ static int settle(struct node *n)
 {
     if (n->vol < 0 || n->e.is_dir || !n->f.dirty)
         return 0;
-    if (!on(n->vol) || fat_file_sync(&n->f) < 0)
+    if (!on(n->vol) || fs_of(n)->sync(&n->f) < 0)
         return fail(FS_EIO);
     n->e.clus = n->f.clus;
     n->e.size = n->f.size;
+    n->e.valid = n->f.valid;
+    n->e.whole = n->f.whole != 0;
     wrote(n->vol);
     return 0;
 }
@@ -278,7 +295,7 @@ static void discard(struct node *n)
 {
     if (n->vol >= 0 && n->removed) {
         if (n->f.clus && on(n->vol)) {
-            fat_free(n->f.clus);
+            fs_of(n)->free(&n->f);
             wrote(n->vol);
         }
     } else {
@@ -291,7 +308,7 @@ static void discard(struct node *n)
 
 /* A node for the thing at 'path' - the one it has, or a new one in the
    place of the one unused for longest. 0 = every one is held. */
-static struct node *node_for(int vol, int root, const struct fat_entry *e,
+static struct node *node_for(int vol, int root, const struct med_entry *e,
                              const char *path)
 {
     struct node *to = 0;
@@ -299,7 +316,7 @@ static struct node *node_for(int vol, int root, const struct fat_entry *e,
     for (int i = 0; i < NODES; i++) {
         struct node *n = &nodes[i];
         if (n->used && n->vol == vol && !n->removed && n->root == root &&
-            (root || (n->e.at_lba == e->at_lba && n->e.at_off == e->at_off))) {
+            (root || (n->e.at[0] == e->at[0] && n->e.at_off == e->at_off))) {
             n->touched = ++touches;
             return n;
         }
@@ -332,10 +349,9 @@ static struct node *node_for(int vol, int root, const struct fat_entry *e,
     to->gen = ++node_gens;
     to->path = copy;
     to->touched = ++touches;
-    if (!root) {
-        to->e = *e;
-        fat_file_of(e, &to->f);
-    }
+    to->e = *e;
+    if (!root)
+        fs_of(to)->file_of(e, &to->f);
     return to;
 }
 
@@ -357,25 +373,29 @@ static void drop_volume(int i)
     vols[i].used = 0;
 }
 
-/* Somebody wrote to volumes by path meanwhile (the installer, Mend, the
-   shell's fatput), which knows nothing of the nodes: a file whose entry
-   names other clusters now is another file */
+/* Somebody wrote to FAT volumes by path meanwhile (the installer, Mend,
+   the shell's fatput), which knows nothing of the nodes: a file whose
+   entry names other clusters now is another file */
 static void compare(void)
 {
     struct fat_entry e;
     for (int i = 0; i < NODES; i++) {
         struct node *n = &nodes[i];
-        if (!n->used || n->vol < 0 || n->root || n->removed)
+        if (!n->used || n->vol < 0 || n->root || n->removed ||
+            fs_of(n) != &med_fat)
             continue;
         const char *below = n->path;
         while (*below && *below != '/')
             below++;
         if (on(n->vol) && fat_stat(below, &e) &&
-            e.at_lba == n->e.at_lba && e.at_off == n->e.at_off &&
+            e.at_lba == n->e.at[0] && e.at_off == n->e.at_off &&
             e.clus == n->e.clus && e.is_dir == n->e.is_dir) {
             if (!n->f.dirty) {
-                n->e = e;
-                fat_file_of(&e, &n->f);
+                n->e.size = n->e.valid = e.size;
+                n->e.date = e.date;
+                n->e.time = e.time;
+                n->e.read_only = e.read_only != 0;
+                fs_of(n)->file_of(&n->e, &n->f);
             }
             continue;
         }
@@ -392,9 +412,10 @@ static void look(void)
         for (int i = 0; i < VOLS; i++)
             if (vols[i].used && (blk_turn(vols[i].disk) != vols[i].turn ||
                                  systems(vols[i].disk))) {
+                int lost = vols[i].fs &&
+                           vols[i].fs->let_go(vols[i].disk, vols[i].lba, 0);
                 printk("[ -- ] /media/%s is gone%s\n", vols[i].name,
-                       fat_write_lost()
-                           ? ", before everything was written to it" : "");
+                       lost ? ", before everything was written to it" : "");
                 drop_volume(i);
             }
         for (int d = 0; d < blk_count() && d < BLK_MAX; d++) {
@@ -437,7 +458,7 @@ int media_there(void)
     if (blk_changes() != looked && !fat_busy() && enter())
         leave(0);
     for (int i = 0; i < VOLS; i++)
-        if (vols[i].used && vols[i].readable)
+        if (vols[i].used && vols[i].fs)
             return 1;
     return 0;
 }
@@ -461,7 +482,7 @@ int media_may(int cwd, const char *path)
 }
 
 /* Goes along 'path' from the absolute path in 'out', by its text alone:
-   there are no symbolic links on FAT. 0, or -1 when it does not fit. */
+   there are no symbolic links on either. 0, or -1 when it does not fit. */
 static int follow(char *out, const char *path)
 {
     uint32_t n = (uint32_t)strlen(out);
@@ -523,19 +544,18 @@ int media_where(int cwd, const char *path, char *out)
 struct spot {
     int vol;                     /* -1: /media itself */
     int root;                    /* the volume's own directory */
-    uint32_t dir;                /* the directory it is in, or would be */
     int within;                  /* the way there leads through 'past' */
     const char *path;
     const char *name;            /* the last word of it */
-    struct fat_entry e;
+    struct med_entry dir;        /* the directory it is in, or would be */
+    struct med_entry e;
 };
 
 /* 1 = there; 0 = not there, but the directory it would be in is; -1 =
-   nor that (fs_errno). 'past': a directory's first cluster, noticed on
-   the way. */
-static int find(const char *path, struct spot *s, uint32_t past)
+   nor that (fs_errno). 'past': a directory, noticed on the way. */
+static int find(const char *path, struct spot *s, const struct med_entry *past)
 {
-    char word[FAT_NAME_MAX];
+    char word[MED_NAME_MAX];
     const char *p = path;
     int i, n = 0;
 
@@ -547,7 +567,7 @@ static int find(const char *path, struct spot *s, uint32_t past)
     while (p[n] && p[n] != '/')
         n++;
     for (i = 0; i < VOLS; i++)
-        if (vols[i].used && vols[i].readable &&
+        if (vols[i].used && vols[i].fs &&
             strlen(vols[i].name) == (size_t)n && !memcmp(vols[i].name, p, (size_t)n))
             break;
     if (i == VOLS)
@@ -556,27 +576,31 @@ static int find(const char *path, struct spot *s, uint32_t past)
         return -1;
     s->vol = i;
     s->root = 1;
-    s->e.is_dir = 1;
+    s->e.is_dir = s->e.root = 1;
     for (p += n; *p; ) {
         p++;                     /* the '/' */
         s->name = p;
-        s->dir = s->e.clus;
+        s->dir = s->e;
         s->root = 0;
         for (n = 0; p[n] && p[n] != '/'; n++) {
-            if (n == FAT_NAME_MAX - 1)
+            if (n == MED_NAME_MAX - 1)
                 return fail(FS_ENAMETOOLONG);
             word[n] = p[n];
         }
         word[n] = '\0';
         p += n;
-        if (!fat_look(s->dir, word, &s->e)) {
+        int there = vols[i].fs->look(&s->dir, word, &s->e);
+        if (there < 0)
+            return fail(-there);
+        if (!there) {
             fail(FS_ENOENT);
             return *p ? -1 : 0;
         }
         if (*p) {
             if (!s->e.is_dir)
                 return fail(FS_ENOTDIR);
-            s->within |= past && s->e.clus == past;
+            s->within |= past && s->e.at[0] == past->at[0] &&
+                         s->e.at_off == past->at_off;
         }
     }
     return 1;
@@ -584,21 +608,22 @@ static int find(const char *path, struct spot *s, uint32_t past)
 
 /* The node of what was found, if it has one: a file being written has a
    size its entry does not know yet */
-static struct node *known(int vol, const struct fat_entry *e)
+static struct node *known(int vol, const struct med_entry *e)
 {
     for (int i = 0; i < NODES; i++)
         if (nodes[i].used && nodes[i].vol == vol && !nodes[i].removed &&
-            !nodes[i].root && nodes[i].e.at_lba == e->at_lba &&
+            !nodes[i].root && nodes[i].e.at[0] == e->at[0] &&
             nodes[i].e.at_off == e->at_off)
             return &nodes[i];
     return 0;
 }
 
-/* --- Time, as FAT writes it ------------------------------------------------ */
+/* --- Time, as both write it ------------------------------------------------ */
 
-/* Days since 1970 and back, on the calendar. FAT's times are the clock
-   on the wall where the file was written, and so is what the system's
-   own files are stamped with (kernel/tfs4.c). */
+/* Days since 1970 and back, on the calendar. The times are the clock on
+   the wall where the file was written, and so is what the system's own
+   files are stamped with (kernel/tfs4.c). (exFAT may say which zone that
+   wall was in. A photo taken at noon says noon.) */
 static int64_t days_of(int y, int m, int d)
 {
     y -= m <= 2;
@@ -608,17 +633,18 @@ static int64_t days_of(int y, int m, int d)
            719468;
 }
 
-static uint32_t when(uint16_t date, uint16_t time)
+static uint32_t when(const struct med_entry *e)
 {
+    uint16_t date = e->date, time = e->time;
     int m = date >> 5 & 15, d = date & 31;
     if (m < 1 || m > 12 || d < 1)
         return 0;                /* no time was ever written there */
     return (uint32_t)(days_of(1980 + (date >> 9), m, d) * 86400 +
                       (time >> 11) * 3600 + (time >> 5 & 63) * 60 +
-                      (time & 31) * 2);
+                      (time & 31) * 2 + e->cs / 100);
 }
 
-static void stamp(int64_t t, uint16_t *date, uint16_t *time)
+static void stamp(int64_t t, uint16_t *date, uint16_t *time, uint8_t *cs)
 {
     int64_t days = t / 86400, rest = t % 86400;
     if (t < 315532800) {         /* before 1980 there is nothing */
@@ -639,19 +665,20 @@ static void stamp(int64_t t, uint16_t *date, uint16_t *time)
     }
     *date = (uint16_t)((y - 1980) << 9 | m << 5 | d);
     *time = (uint16_t)(rest / 3600 << 11 | rest / 60 % 60 << 5 | rest % 60 / 2);
+    *cs = rest % 2 ? 100 : 0;
 }
 
 /* --- What a thing is --------------------------------------------------------- */
 
-static uint64_t ino_of(int vol, int root, const struct fat_entry *e)
+static uint64_t ino_of(int vol, int root, const struct med_entry *e)
 {
     if (vol < 0)
         return 1ull << 48;
     return (1ull << 48) + ((uint64_t)vols[vol].id << 37) +
-           (root ? 0 : ((uint64_t)e->at_lba << 4 | e->at_off / 32) + 1);
+           (root ? 0 : ((uint64_t)e->at[0] << 4 | e->at_off / 32) + 1);
 }
 
-static void describe(int vol, int root, const struct fat_entry *e,
+static void describe(int vol, int root, const struct med_entry *e,
                      struct fs_stat *st)
 {
     memset(st, 0, sizeof(*st));
@@ -667,10 +694,10 @@ static void describe(int vol, int root, const struct fat_entry *e,
         st->type = FS_T_FILE;
         st->mode = e->read_only ? 0555 : 0755;
         st->size = e->size;
-        st->blocks512 = ((uint64_t)e->size + 511) / 512;
+        st->blocks512 = (e->size + 511) / 512;
     }
     if (vol >= 0 && !root)
-        st->atime = st->mtime = st->ctime = when(e->date, e->time);
+        st->atime = st->mtime = st->ctime = when(e);
 }
 
 int media_stat_path(const char *path, struct fs_stat *st)
@@ -698,7 +725,7 @@ int media_stat_slot(int slot, struct fs_stat *st)
     struct node *n = node_at(slot);
     if (!n || n->vol < 0)
         return leave(fail(FS_EIO));
-    struct fat_entry e = n->e;
+    struct med_entry e = n->e;
     if (!e.is_dir)
         e.size = n->f.size;
     describe(n->vol, n->root, &e, st);
@@ -753,7 +780,7 @@ int media_open(const char *path, int create)
         return leave(fail(FS_EISDIR));
     if (r == 0 && create) {
         fs_set_errno(0);
-        r = fat_make(s.dir, s.name, 0, &s.e);
+        r = vols[s.vol].fs->make(&s.dir, s.name, 0, &s.e);
         if (r < 0)
             return leave(fail(-r));
         wrote(s.vol);
@@ -773,7 +800,7 @@ int media_mkdir(const char *path)
         return leave(fail(FS_EEXIST));
     if (r == 0) {
         fs_set_errno(0);
-        r = fat_make(s.dir, s.name, 1, &s.e);
+        r = vols[s.vol].fs->make(&s.dir, s.name, 1, &s.e);
         if (r < 0)
             return leave(fail(-r));
         wrote(s.vol);
@@ -805,11 +832,16 @@ int media_chdir(const char *path, int *slot)
    has open go when it is closed. */
 static int take(struct spot *s)
 {
+    const struct med_fs *fs = vols[s->vol].fs;
     struct node *n = known(s->vol, &s->e);
+    struct med_file f;
 
     if (n && !n->e.is_dir && settle(n) < 0)
         return -1;
-    int r = fat_take(s->dir, &s->e);
+    if (!on(s->vol))
+        return -1;
+    fs->file_of(&s->e, &f);
+    int r = fs->take(&s->dir, &s->e);
     if (r < 0)
         return fail(-r);
     wrote(s->vol);
@@ -819,12 +851,12 @@ static int take(struct spot *s)
     }
     if (n) {
         n->removed = 1;
-        n->f.at_lba = 0;
+        n->f.at[0] = 0;
         if (!held(n))
             discard(n);
         return 0;
     }
-    fat_free(s->e.clus);
+    fs->free(&f);
     return 0;
 }
 
@@ -837,7 +869,7 @@ int media_unlink(const char *path)
         return leave(-1);
     if (s.vol < 0 || s.root)
         return leave(fail(FS_EPERM));    /* it goes when it is pulled out */
-    if (s.e.is_dir && !fat_empty(s.e.clus))
+    if (s.e.is_dir && !vols[s.vol].fs->empty(&s.e))
         return leave(fail(FS_ENOTEMPTY));
     return leave(take(&s));
 }
@@ -866,7 +898,7 @@ static void repath(int vol, const char *from, const char *to)
 int media_rename(const char *from, const char *to)
 {
     struct spot a, b;
-    struct fat_entry moved;
+    struct med_entry moved;
 
     if (!enter())
         return -1;
@@ -874,20 +906,22 @@ int media_rename(const char *from, const char *to)
         return leave(-1);
     if (a.vol < 0 || a.root)
         return leave(fail(FS_EPERM));
-    int r = find(to, &b, a.e.is_dir ? a.e.clus : 0);
+    int r = find(to, &b, a.e.is_dir ? &a.e : 0);
     if (r < 0)
         return leave(-1);
     if (b.vol != a.vol)
         return leave(fail(FS_EXDEV));
     if (b.within)
         return leave(fail(FS_EINVAL));   /* into itself */
-    int same = r == 1 && a.e.at_lba == b.e.at_lba && a.e.at_off == b.e.at_off;
+    int same = r == 1 && a.e.at[0] == b.e.at[0] && a.e.at_off == b.e.at_off;
     if (r == 1 && b.root)
         return leave(fail(FS_EEXIST));
+    if (same && !strcmp(b.name, a.e.name))
+        return leave(0);                 /* nothing to write twice */
     if (r == 1 && !same) {
         if (b.e.is_dir != a.e.is_dir)
             return leave(fail(b.e.is_dir ? FS_EISDIR : FS_ENOTDIR));
-        if (b.e.is_dir && !fat_empty(b.e.clus))
+        if (b.e.is_dir && !vols[b.vol].fs->empty(&b.e))
             return leave(fail(FS_ENOTEMPTY));
         if (take(&b) < 0)
             return leave(-1);
@@ -896,13 +930,13 @@ int media_rename(const char *from, const char *to)
         return leave(-1);
     fs_set_errno(0);
     struct node *n = known(a.vol, &a.e);
-    r = fat_move(a.dir, &a.e, b.dir, b.name, &moved);
+    r = vols[a.vol].fs->move(&a.dir, &a.e, &b.dir, b.name, &moved);
     if (r < 0)
         return leave(fail(-r));
     wrote(a.vol);
     if (n) {
         n->e = moved;
-        n->f.at_lba = moved.at_lba;
+        memcpy(n->f.at, moved.at, sizeof(moved.at));
         n->f.at_off = moved.at_off;
     }
     repath(a.vol, from, to);
@@ -913,14 +947,14 @@ int media_readdir_at(int slot, uint64_t *cursor, struct fs_dirent *e)
 {
     /* Filled at the end, when nothing sleeps any more: the caller's is
        often one that every task's listing goes through */
-    struct fat_entry got;
+    struct med_entry got;
     int vol = -1;
 
     if (!enter())
         return -1;
     if (slot == MEDIA_SLOT) {
         int i = (int)*cursor;
-        while (i >= 0 && i < VOLS && !(vols[i].used && vols[i].readable))
+        while (i >= 0 && i < VOLS && !(vols[i].used && vols[i].fs))
             i++;
         if (i < 0 || i >= VOLS)
             return leave(0);
@@ -941,7 +975,10 @@ int media_readdir_at(int slot, uint64_t *cursor, struct fs_dirent *e)
     vol = n->vol;
     if (!on(vol))
         return leave(-1);
-    if (!fat_next(n->root ? 0 : n->e.clus, &pos, &got))
+    int more = fs_of(n)->next(&n->e, &pos, &got);
+    if (more < 0)
+        return leave(fail(-more));
+    if (!more)
         /* The end, or a stick just pulled out: the next call knows */
         return leave(blk_turn(vols[vol].disk) == vols[vol].turn
                          ? 0 : fail(FS_EIO));
@@ -992,7 +1029,8 @@ int media_read_at(int slot, uint64_t off, void *buf, uint32_t len)
         return leave(-1);
     if (off >= n->f.size)
         return leave(0);
-    return leave(fat_file_read(&n->f, (uint32_t)off, buf, len));
+    int r = fs_of(n)->read(&n->f, off, buf, len);
+    return leave(r < 0 ? fail(-r) : r);
 }
 
 int media_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
@@ -1004,9 +1042,7 @@ int media_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
         return leave(-1);
     if (n->e.read_only)
         return leave(fail(FS_EACCES));
-    if (off > 0xFFFFFFFFull)
-        return leave(fail(FS_EFBIG));
-    int r = fat_file_write(&n->f, (uint32_t)off, buf, len);
+    int r = fs_of(n)->write(&n->f, off, buf, len);
     wrote(n->vol);
     return leave(r < 0 ? fail(-r) : r);
 }
@@ -1020,9 +1056,7 @@ int media_truncate_to(int slot, uint64_t size)
         return leave(-1);
     if (n->e.read_only)
         return leave(fail(FS_EACCES));
-    if (size > 0xFFFFFFFFull)
-        return leave(fail(FS_EFBIG));
-    int r = fat_file_size(&n->f, (uint32_t)size);
+    int r = fs_of(n)->size(&n->f, size);
     n->e.clus = n->f.clus;       /* (its entry was changed there and then) */
     wrote(n->vol);
     return leave(r < 0 ? fail(-r) : 0);
@@ -1031,6 +1065,7 @@ int media_truncate_to(int slot, uint64_t size)
 static int set_time(struct node *n, int64_t mtime)
 {
     uint16_t date, time;
+    uint8_t cs;
     if (mtime == FS_TIME_OMIT)
         return 0;
     if (settle(n) < 0)           /* writing its entry later would stamp it */
@@ -1039,11 +1074,12 @@ static int set_time(struct node *n, int64_t mtime)
         n->f.dirty = 1;
         return settle(n);
     }
-    stamp(mtime, &date, &time);
-    if (!on(n->vol) || fat_set_time(&n->f, date, time) < 0)
+    stamp(mtime, &date, &time, &cs);
+    if (!on(n->vol) || fs_of(n)->set_time(&n->f, date, time, cs) < 0)
         return fail(FS_EIO);
     n->e.date = date;
     n->e.time = time;
+    n->e.cs = cs;
     wrote(n->vol);
     return 0;
 }
@@ -1092,6 +1128,8 @@ static int put_down(void)
             r = -1;
     for (int i = 0; i < VOLS; i++)
         if (vols[i].used && vols[i].unflushed) {
+            if (!on(i) || vols[i].fs->settle() < 0)
+                r = -1;
             /* (some sticks refuse the command: they keep no cache) */
             blk_flush_on(vols[i].disk);
             vols[i].unflushed = 0;
@@ -1141,6 +1179,8 @@ void media_let_go(int disk)
         for (int k = 0; k < NODES; k++)
             if (nodes[k].used && nodes[k].vol == i)
                 settle(&nodes[k]);
+        if (vols[i].fs)
+            vols[i].fs->let_go(disk, vols[i].lba, 1);
         drop_volume(i);
     }
     fat_turn_back();
@@ -1173,7 +1213,7 @@ int media_info(int index, struct media_info *out, int count)
         struct volume *v = &vols[i];
         if (!v->used || n++ != index)
             continue;
-        if (v->readable) {
+        if (v->fs) {
             memcpy(now.path, "/media/", 7);
             memcpy(now.path + 7, v->name, strlen(v->name) + 1);
         }
@@ -1184,8 +1224,8 @@ int media_info(int index, struct media_info *out, int count)
             now.where[k] = where[k];
         now.total = v->bytes;
         now.free = ~0ull;
-        if (v->readable && on(i) && (count || fat_free_known()))
-            now.free = (uint64_t)fat_free_kib() * 1024;
+        if (v->fs && on(i) && (count || v->fs->free_known()))
+            now.free = v->fs->free_bytes();
         said[index] = now;
         nsaid = index + 1 > nsaid ? index + 1 : nsaid;
         leave(0);

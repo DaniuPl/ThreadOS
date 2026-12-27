@@ -16766,3 +16766,46 @@ works and is checked by `make test`.
       driver on the host against a model of what a volume should hold,
       with fsck.fat after each round.
       Not done: exFAT, which cards of 64 GB and more come with.
+- [x] **exFAT, read and written, in Rust** (`kernel/rust/exfat.rs`,
+      `kernel/medfs.c`, `kernel/media.c`, `user/gfiles.c`)
+      Cards of 64 GB and more come with exFAT, and so do many sticks.
+      They were named and not read. Now such a volume is a folder under
+      /media like any other: for every program, and a place in Files.
+      kernel/media.c knew FAT by name in every second line. It speaks to
+      a table of calls now (kernel/include/medfs.h), and FAT and exFAT
+      are two of those.
+      The driver keeps the volume's rules for what others left: files in
+      one piece that the table knows nothing of, files whose end was
+      allotted and never written (zeros here, not what lay there
+      before), entries other makers add to a file, which stay with it.
+      Files longer than 4 GiB work, so Files refuses those only where
+      the volume is FAT. A panic in Rust stops the kernel, so every
+      number from the disk is looked at where it is read, and a volume
+      whose boot sector does not match its checksum is not touched.
+      A stick gets pulled out. The order of writes is: contents, the
+      table, the bitmap, and last the entry that names them. The volume
+      says of itself that it is being written to, and stops saying so
+      once all is there. Pulling it out before any chosen write, on the
+      host, found two gaps: the two entries that describe a file could
+      reach the disk in two commands, and a power cut between them lost
+      the file; and the root directory grew by a cluster before the
+      table said where it ended. Both are closed. What can be left is
+      space that belongs to nobody, and a file that was being renamed
+      under both its names.
+      On the host (scripts/fuzz_parsers.py, tests/fuzz/medfs_harness.c,
+      which was fat_harness.c and does both now): thousands of
+      operations against a model, judged by fsck.exfat, by The Sleuth
+      Kit and by the volume's own books (scripts/exfatimg.py); volumes
+      with other makers' entries renamed and removed; volumes pulled
+      out; damaged ones. (That script had not been running at all since
+      net.c and tcp.c took whole pages: the harness hands them out now,
+      each with nothing mapped behind it.)
+      t_exfat, two machines (42): a card with a partition table and a
+      stick without; a day's work by libc/tests/mediatst; the stick
+      pulled out in the middle of a write; a card of 64 GiB with a file
+      of five, read, written and cut beyond 4 GiB; a card that is
+      broken; and in Weave a folder copied onto a card with a Polish
+      name. The kernel of before fails both. t_media and t_filesmedia
+      have NTFS as the volume that cannot be read.
+      Not done: NTFS, and formatting a stick. Mend's backups still go to
+      FAT sticks only.

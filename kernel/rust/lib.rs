@@ -6,7 +6,8 @@
 //! drivers go here rather than old ones being rewritten: a driver that
 //! works gains nothing from a second author, while a new one written
 //! here has its array bounds, its locks and its lifetimes checked
-//! before it ever meets the hardware.
+//! before it ever meets the hardware. The same goes for a file system
+//! whose every byte comes from somebody else's machine (`exfat`).
 //!
 //! `kernel` is where the two languages meet, and the only module
 //! allowed to say `unsafe` apart from the functions C calls: registers,
@@ -17,6 +18,7 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod exfat;
 mod kernel;
 mod sdcard;
 mod sdhci;

@@ -16,7 +16,7 @@ use core::ffi::{c_char, c_int, c_void, CStr};
 use core::fmt::{self, Write};
 use core::mem::{align_of, offset_of, size_of};
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{fence, AtomicBool, Ordering};
 
 mod c {
     use super::*;
@@ -49,6 +49,10 @@ mod c {
         pub fn pmm_alloc_contiguous(n: u32) -> u32;
         pub fn blk_sd_added(unit: c_int, sectors: u32) -> c_int;
         pub fn blk_sd_gone(unit: c_int);
+        pub fn blk_turn(disk: c_int) -> u32;
+        pub fn blk_read_on(disk: c_int, lba: u32, count: u32, buf: *mut c_void) -> c_int;
+        pub fn blk_write_on(disk: c_int, lba: u32, count: u32, buf: *const c_void) -> c_int;
+        pub fn rtc_read(t: *mut RtcTime);
     }
 }
 
@@ -160,6 +164,33 @@ fn io_wait() {
 pub fn start_thread(name: &'static CStr, entry: extern "C" fn(*mut c_void)) {
     // SAFETY: the name lives for ever and the entry takes no argument
     unsafe { c::task_create(name.as_ptr(), entry, core::ptr::null_mut()) };
+}
+
+/// struct rtc_time (kernel/include/rtc.h)
+#[repr(C, packed)]
+#[derive(Default)]
+pub struct RtcTime {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    min: u8,
+    sec: u8,
+}
+
+const _: () = assert!(size_of::<RtcTime>() == 7);
+
+/// The clock on the wall, as FAT and exFAT write it: the date, the time
+/// to two seconds, and the hundredths that are left
+pub fn now() -> (u16, u16, u8) {
+    let mut t = RtcTime::default();
+    // SAFETY: 't' is laid out as C writes it
+    unsafe { c::rtc_read(&mut t) };
+    let year = t.year.clamp(1980, 2107) - 1980;
+    let date = year << 9 | u16::from(t.month.clamp(1, 12)) << 5 | u16::from(t.day.clamp(1, 31));
+    let time = u16::from(t.hour.min(23)) << 11 | u16::from(t.min.min(59)) << 5
+        | u16::from(t.sec.min(59) / 2);
+    (date, time, t.sec % 2 * 100)
 }
 
 // --- the sleeping lock --------------------------------------------------
@@ -421,6 +452,33 @@ impl DmaBuffer {
     }
 }
 
+// --- memory set aside ---------------------------------------------------
+
+/// Memory that is there from the start, for the one that asks for it
+/// first: a driver's large buffers, which would not fit on a stack and
+/// might not be found in one piece once the machine has run for a week
+pub struct Reserve<T> {
+    taken: AtomicBool,
+    memory: UnsafeCell<T>,
+}
+
+// SAFETY: take() gives the memory out once
+unsafe impl<T: Send> Sync for Reserve<T> {}
+
+impl<T> Reserve<T> {
+    pub const fn new(memory: T) -> Self {
+        Reserve { taken: AtomicBool::new(false), memory: UnsafeCell::new(memory) }
+    }
+
+    pub fn take(&'static self) -> Option<&'static mut T> {
+        if self.taken.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        // SAFETY: nobody has it yet, and nobody will after this
+        Some(unsafe { &mut *self.memory.get() })
+    }
+}
+
 // --- the block layer ----------------------------------------------------
 
 /// A card is in the reader: its place on the list of disks, from 0, or
@@ -435,4 +493,27 @@ pub fn disk_added(unit: usize, sectors: u32) -> Option<u32> {
 pub fn disk_gone(unit: usize) {
     // SAFETY: as above
     unsafe { c::blk_sd_gone(unit as c_int) }
+}
+
+/// Which medium is in a disk's place now: a number it never had before
+/// each time one is plugged in or written over, 0 when there is none
+pub fn disk_turn(disk: i32) -> u32 {
+    // SAFETY: reads a number, for any number of a disk
+    unsafe { c::blk_turn(disk) }
+}
+
+/// Whole sectors of a disk, from 'lba' on. The calling task may sleep.
+pub fn disk_read(disk: i32, lba: u32, to: &mut [u8]) -> Result<(), ()> {
+    assert!(to.len() % 512 == 0);
+    // SAFETY: 'to' has room for as many as are asked for, and nothing
+    // reaches for it after the call
+    let r = unsafe { c::blk_read_on(disk, lba, (to.len() / 512) as u32, to.as_mut_ptr().cast()) };
+    if r < 0 { Err(()) } else { Ok(()) }
+}
+
+pub fn disk_write(disk: i32, lba: u32, from: &[u8]) -> Result<(), ()> {
+    assert!(from.len() % 512 == 0);
+    // SAFETY: as above, and the disk only reads it
+    let r = unsafe { c::blk_write_on(disk, lba, (from.len() / 512) as u32, from.as_ptr().cast()) };
+    if r < 0 { Err(()) } else { Ok(()) }
 }

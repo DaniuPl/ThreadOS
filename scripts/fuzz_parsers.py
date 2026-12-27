@@ -9,7 +9,8 @@ comes from whatever is plugged in, and its GATT client (gatt.c), which
 asks a Bluetooth keyboard where its reports are, the kernel's WPA2 handshake (wpa.c)
 and 802.11 frame reader (wlan.c), because their frames come from the air,
 TFS4 (tfs4.c, the ext2 format), because a disk is somebody else's too,
-FAT (fat.c), because a stick is opened by being plugged in,
+FAT and exFAT (fat.c, rust/exfat.rs), because a stick is opened by being
+plugged in,
 Mbed TLS's certificate and key parsers, which curl hands whatever a
 server sends, and the ARM64 kernel's device tree reader (kernelarm64/fdt.c), because the tree is
 the firmware's and the firmware is somebody else's - and GLib, under
@@ -52,6 +53,8 @@ import sys
 import tempfile
 import time
 import zlib
+
+import exfatimg
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FUZZ = os.path.join(ROOT, "tests", "fuzz")
@@ -848,16 +851,24 @@ def build_tfs4(workdir):
     return binary
 
 
-def build_fat(workdir):
-    """The kernel's fat.c with stand-ins for the block layer, the clock
-    and the lock"""
-    tree = os.path.join(workdir, "fat")
+def build_medfs(workdir):
+    """The two file systems of sticks and cards, the kernel's fat.c and
+    rust/exfat.rs behind its medfs.c, with stand-ins for the block layer,
+    the clock and the lock. The Rust half is the kernel's own source with
+    its own kernel.rs under it, built for this machine; a sum that
+    overflows or an index past an array ends it as it would the kernel."""
+    tree = os.path.join(workdir, "medfs")
     inc = os.path.join(tree, "kernel", "include")
+    rust = os.path.join(tree, "rust")
     os.makedirs(inc)
-    for name in ("fat.h", "fs.h", "rtc.h"):
+    os.makedirs(rust)
+    for name in ("fat.h", "exfat.h", "medfs.h", "fs.h", "rtc.h"):
         shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
-    shutil.copy(os.path.join(ROOT, "kernel", "fat.c"),
-                os.path.join(tree, "kernel"))
+    for name in ("fat.c", "medfs.c"):
+        shutil.copy(os.path.join(ROOT, "kernel", name),
+                    os.path.join(tree, "kernel"))
+    for name in ("exfat.rs", "kernel.rs"):
+        shutil.copy(os.path.join(ROOT, "kernel", "rust", name), rust)
     stubs = {
         "blk.h": "#include <stdint.h>\nint blk_present(void);\n"
                  "int blk_current(void);\nvoid blk_rewritten(int d);\n"
@@ -865,7 +876,8 @@ def build_fat(workdir):
                  "int blk_write_on(int d, uint32_t lba, uint32_t n,"
                  " const void *buf);\n",
         "string.h": "#include <string.h>\n",
-        "kmutex.h": "#pragma once\nstruct kmutex { void *owner; };\n"
+        # (as large as the kernel's, which is what Rust has it as)
+        "kmutex.h": "#pragma once\nstruct kmutex { void *owner, *rest[7]; };\n"
                     "#define KMUTEX_INIT(n) { 0 }\n"
                     "void kmutex_lock(struct kmutex *m);\n"
                     "void kmutex_unlock(struct kmutex *m);\n"
@@ -874,10 +886,20 @@ def build_fat(workdir):
     for name, text in stubs.items():
         with open(os.path.join(inc, name), "w") as f:
             f.write(text)
-    binary = os.path.join(workdir, "fatharness")
+    with open(os.path.join(rust, "lib.rs"), "w") as f:
+        f.write("#![no_std]\n#![allow(dead_code, unused_imports)]\n"
+                "mod exfat;\nmod kernel;\n")
+    lib = os.path.join(rust, "libexfat.a")
+    must(["rustc", "--edition", "2021", "--crate-type", "staticlib",
+          "-C", "panic=abort", "-C", "opt-level=1", "-C", "lto=fat", "-g",
+          "-C", "overflow-checks=on", "-C", "debug-assertions=on",
+          os.path.join(rust, "lib.rs"), "-o", lib], "exFAT in Rust")
+    binary = os.path.join(workdir, "medfsharness")
     must(["gcc", *SAN, "-w", "-I", os.path.join(tree, "kernel"), "-o", binary,
-          os.path.join(FUZZ, "fat_harness.c"),
-          os.path.join(tree, "kernel", "fat.c")], "the FAT harness")
+          os.path.join(FUZZ, "medfs_harness.c"),
+          os.path.join(tree, "kernel", "fat.c"),
+          os.path.join(tree, "kernel", "medfs.c"), lib],
+         "the harness of FAT and exFAT")
     return binary
 
 
@@ -919,6 +941,224 @@ def fat_seeds(workdir):
         with open(img, "rb") as f:
             seeds.append(f.read())
     return seeds
+
+
+EXFAT_SEED = {
+    "/README.TXT": b"short\n",
+    "/dir/a longer name.txt": b"a file with a long name\n" * 40,
+    "/dir/Zdj\u0119cia z wakacji/\u0141\u00f3d\u017a 01.jpeg":
+        bytes(range(256)) * 30,
+    "/dir/with an addition": b"x" * 700,
+    "/part \U0001F4F7.bin": b"v" * 700 + bytes(4300),
+}
+
+
+def exfat_seeds(workdir):
+    """Small volumes with folders, names in several alphabets, a file in
+    pieces, one whose end was never written, and somebody's addition"""
+    if not exfatimg.tools():
+        return []
+    seeds = []
+    for kib, cluster in ((128, 512), (512, 4096), (1024, 16384)):
+        img = os.path.join(workdir, "exfat-seed.img")
+        exfatimg.make(img, 0, cluster, "Zdj\u0119cia", sectors=kib * 2)
+        v = exfatimg.Volume(img)
+        v.mkdir("/dir")
+        v.mkdir("/dir/Zdj\u0119cia z wakacji")
+        for name, data in EXFAT_SEED.items():
+            if "part" in name:
+                v.add(name, size=5000, valid=700, chained=True,
+                      pieces={0: b"v" * 700 + b"stale" * 860})
+            elif "addition" in name:
+                v.add(name, data, extra=struct.pack(
+                    "<BB18xIQ", 0xE1, 3, v.allocate(1)[0], 100))
+            else:
+                v.add(name, data, apart=1 if "jpeg" in name else None)
+        v.close()
+        with open(img, "rb") as f:
+            seeds.append(f.read())
+    return seeds
+
+
+def exfat_cuts(binary, workdir):
+    """A volume pulled out at any moment: what was finished is there, with
+    its contents, and so is every other file and folder; no cluster has
+    two owners, unless they are the two names of one file being renamed;
+    and a volume that says nothing was being written is in order"""
+    if not exfatimg.tools():
+        return []
+    rng, wrong, empty = random.Random(7), [], {}
+    for size in ((2, 512), (3, 1024), (6, 4096)):
+        empty[size] = os.path.join(workdir, "exfat-empty%d.img" % size[1])
+        exfatimg.make(empty[size], *size)
+    img = os.path.join(workdir, "exfat-cut.img")
+    # What only costs space, or lies where nobody looks
+    harmless = "belongs to nobody$|an entry behind the end$|" \
+        "part of a set with no beginning$|the chain goes on behind it$"
+    for _ in range(max(30, CASES)):
+        size, seed = rng.choice(sorted(empty)), rng.randrange(1, 1000)
+        at = int(2 ** rng.uniform(1, 12))
+        shutil.copy(empty[size], img)
+        run = subprocess.run([binary, "--cut", str(seed), str(at), img],
+                             capture_output=True, timeout=20)
+        said = run.stdout.decode("utf-8", errors="replace").splitlines()
+        what = "seed %d on %s, out before write %d" % (seed, size, at)
+        if run.returncode or not said or not said[-1].startswith("cut "):
+            # (a volume that is full ends the model)
+            if not re.search("0 bytes free|: -28$", said[-1] if said else ""):
+                wrong.append((what, "\n".join(said[-3:]) + run.stderr.decode(
+                    errors="replace")[-1500:]))
+            continue
+        have, fine = {}, harmless
+        books, sets, _ = exfatimg.account(img, contents=have)
+        if said[-1].endswith("moving"):
+            fine += "|both have cluster"
+        serious = [b for b in books if not re.search(fine, b)]
+        if serious:
+            wrong.append((what, "\n".join(serious)))
+        if books and not exfatimg.state(img)[0]:
+            wrong.append((what, "it says it is in order, and: "
+                          + "\n".join(books)))
+        for line in said[:-1]:
+            how, _, _, crc, path = (line.split(" ", 4) + [""] * 5)[:5]
+            if path not in sets:
+                wrong.append((what, "%s is gone" % path))
+            elif how == "file" and "%08x" % zlib.crc32(
+                    have.get(path, b"")) != crc:
+                wrong.append((what, "%s was finished, and is not what it "
+                              "was" % path))
+    return wrong
+
+
+def exfat_others(binary, seeds, workdir):
+    """What somebody else put on a volume: read as it was put there, still
+    there with other names, its additions as well, and gone with every
+    cluster given back when it is removed"""
+    wrong = []
+    for i, seed in enumerate(seeds):
+        img = os.path.join(workdir, "exfat-other.img")
+        with open(img, "wb") as f:
+            f.write(seed)
+        before = exfatimg.account(img)
+
+        def run(how):
+            r = subprocess.run([binary, "--" + how, img], capture_output=True,
+                               timeout=60)
+            books, sets, free = exfatimg.account(img)
+            if r.returncode or books:
+                wrong.append(("volume %d, %s" % (i, how), "\n".join(
+                    books) + r.stderr.decode(errors="replace")[-1500:]))
+            return r.stdout.decode(errors="replace"), sets, free
+        said, _, _ = run("list")
+        got = {l.split(" ", 4)[4]: tuple(l.split(" ")[2:4])
+               for l in said.splitlines() if l.startswith("file ")}
+        if got != {p: (str(len(b)), "%08x" % zlib.crc32(b))
+                   for p, b in EXFAT_SEED.items()}:
+            wrong.append(("volume %d" % i, "what is on it reads as " + said))
+        _, sets, free = run("rename")
+        old = {re.sub(r"/renamed as something quite long \d+ ", "/", p):
+               v[:2] for p, v in sets.items()}
+        if len(old) != len(before[1]) or free > before[2] or \
+                not all(re.search("/renamed as[^/]*$", p) for p in sets) or \
+                any(old.get(p) != before[1][p][:2] for p in EXFAT_SEED):
+            wrong.append(("volume %d, renamed" % i, repr(sets)))
+        _, sets, free = run("remove")
+        v = exfatimg.Volume(img)
+        own = 1 + -(-len(v.bits) // v.cluster) + -(-5836 // v.cluster)
+        left = v.clusters - free // v.cluster - own
+        v.f.close()
+        # (the root may have grown for the longer names)
+        if sets or not 0 <= left <= 2:
+            wrong.append(("volume %d, removed" % i, "%s, %d clusters are "
+                          "still taken" % (sets, left)))
+    return wrong
+
+
+def mutate_exfat(data, rng):
+    """Damage as FAT's. Checksums go over everything exFAT says of itself
+    and would keep nearly all of it from being read any further, so most
+    of the time they are made right again: whoever means harm would."""
+    b = bytearray(mutate_disk(data, rng))
+    if len(b) != len(data) or not rng.randrange(8):
+        return bytes(b)
+    if 9 <= b[108] <= 12:
+        n = 1 << b[108]
+        s = exfatimg.rotated(b[:106] + b[108:112] + b[113:11 * n], 32)
+        b[11 * n:12 * n] = struct.pack("<I", s) * (n // 4)
+    for i in range(0, len(b) - 32, 32):
+        n = 32 + 32 * b[i + 1]
+        if b[i] == 0x85 and i + n <= len(b) and 2 <= b[i + 1] <= 18:
+            struct.pack_into("<H", b, i + 2, exfatimg.rotated(
+                b[i:i + 2] + b[i + 4:i + n], 16))
+    return bytes(b)
+
+
+def exfat_model(binary, workdir):
+    """What rust/exfat.rs writes, judged from outside: thousands of random
+    operations on volumes of several shapes, up to three at a time and one
+    of them FAT now and then, and some that fill up. fsck.exfat has to
+    find nothing to fix, every cluster has to be accounted for, and The
+    Sleuth Kit has to find exactly the files the harness's own model ends
+    with."""
+    if not exfatimg.tools():
+        return [("exfat", "exfatprogs and sleuthkit are not installed")]
+    kinds = [(40, 512), (64, 4096), (300, 32768), (600, 131072), (48, 1024)]
+    wrong = []
+    for seed in range(1, max(4, CASES // 8) + 1):
+        full = seed % 4 == 0
+        use = [((1, 512), (3, 4096))[seed // 4 % 2]] if full else \
+            [kinds[(seed + i) % 5] for i in range(1 + seed % 3)]
+        images = []
+        for i, (mib, cluster) in enumerate(use):
+            images.append(os.path.join(workdir, "exfat-model%d.img" % i))
+            exfatimg.make(images[-1], mib, cluster, "CARD")
+        if len(use) == 3:
+            fat_image(images[1], 16, 65536, 4)
+        what = "seed %d on %s" % (seed, use)
+        run = subprocess.run([binary, "--model-full" if full else "--model",
+                              str(seed), "5000"] + images,
+                             capture_output=True, timeout=300)
+        said = run.stdout.decode("utf-8", errors="replace")
+        if run.returncode:
+            wrong.append((what, said[-500:] + run.stderr.decode(
+                errors="replace")[-2000:]))
+            continue
+        want, free = [{} for _ in use], {}
+        for line in said.splitlines():
+            how, vol, size, crc, path = (line.split(" ", 4) + [""] * 5)[:5]
+            if how == "free":
+                free[int(vol)] = int(size)
+            elif how in ("dir", "file"):
+                want[int(vol)][path] = \
+                    "dir" if how == "dir" else (int(size), crc)
+        for i, img in enumerate(images):
+            if len(use) == 3 and i == 1:
+                continue                 # (FAT: fat_model's to judge)
+            bad = exfatimg.check(img)
+            books, sets, left = exfatimg.account(img)
+            if bad or books:
+                wrong.append((what, bad[-800:] + "\n".join(books)))
+            if left != free[i]:
+                wrong.append((what, "%d bytes free, and %d by its own count"
+                              % (left, free[i])))
+            if exfatimg.state(img)[0]:
+                wrong.append((what, "it says it is still being written to"))
+            have = {}
+            for path, data in exfatimg.files(img).items():
+                if data is not None:
+                    # (what was never written reads as zeros)
+                    valid = sets[path][1] if path in sets else 0
+                    data = data[:valid] + bytes(len(data) - valid)
+                have[path] = "dir" if data is None else \
+                    (len(data), "%08x" % zlib.crc32(data))
+            if have != want[i]:
+                differ = [p for p in set(have) | set(want[i])
+                          if have.get(p) != want[i].get(p)]
+                wrong.append((what, "%d of %d files differ from what The "
+                              "Sleuth Kit finds: %s" % (
+                                  len(differ), len(want[i]),
+                                  sorted(differ)[:5])))
+    return wrong
 
 
 def fat_model(binary, workdir):
@@ -3740,7 +3980,7 @@ def main():
         mbinaries["wpa"] = build_wpa(workdir)
         mbinaries["wlan"] = build_wlan(workdir)
         mbinaries["tfs4"] = build_tfs4(workdir)
-        mbinaries["fat"] = build_fat(workdir)
+        mbinaries["fat"] = mbinaries["exfat"] = build_medfs(workdir)
         mbinaries["btkind"] = build_btkind(workdir)
         fbinary = build_fdt(workdir)
         corpus = seeds(workdir)
@@ -3751,6 +3991,7 @@ def main():
         corpus["wlan"] = wlan_seeds()
         corpus["tfs4"] = tfs4_seeds(workdir)
         corpus["fat"] = fat_seeds(workdir)
+        corpus["exfat"] = exfat_seeds(workdir)
         corpus["btkind"] = btkind_seeds()
         corpus["fdt"] = [t for _, t, want in FDT_TREES
                          if want.startswith("r=0")]
@@ -3779,6 +4020,13 @@ def main():
               % len(wrong))
         for what, why in wrong:
             failures.append(("fatmodel", what, why))
+        wrong = exfat_model(mbinaries["exfat"], workdir)
+        wrong += exfat_others(mbinaries["exfat"], corpus["exfat"], workdir)
+        wrong += exfat_cuts(mbinaries["exfat"], workdir)
+        print("  exFAT's writing against fsck.exfat and The Sleuth Kit: "
+              "%d wrong" % len(wrong))
+        for what, why in wrong:
+            failures.append(("exfatmodel", what, why))
         wrong = tfs4_crash_points(mbinaries["tfs4"], workdir,
                                   corpus["tfs4"])
         print("  TFS4 switched off mid-way against e2fsck: %d wrong"
@@ -3854,8 +4102,8 @@ def main():
         for parser, base in corpus.items():
             crashes = 0
             for i in range(CASES):
-                data = (mutate_disk if parser == "fat" else mutate)(
-                    rng.choice(base), rng)
+                data = {"fat": mutate_disk, "exfat": mutate_exfat}.get(
+                    parser, mutate)(rng.choice(base), rng)
                 path = os.path.join(workdir, "case.bin")
                 with open(path, "wb") as f:
                     f.write(data)

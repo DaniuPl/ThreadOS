@@ -1,34 +1,52 @@
-/* kernel/fat.c against damaged volumes, and against a model
+/* The file systems of sticks and cards - kernel/fat.c and
+ * kernel/rust/exfat.rs, both behind kernel/medfs.c - against damaged
+ * volumes, and against a model
  *
  * A stick or a memory card is somebody else's writing, and since such a
  * volume is opened by nothing more than being plugged in (/media,
  * kernel/media.c), whatever is on it reaches this code without anybody
  * having asked for it.
  *
- *   fat_harness <image>
+ *   medfs_harness <image>
  *
  * takes the image as the case: it is mounted, everything it says is
  * there is walked - directories, long names, files at their start, in
  * their middle and at their end - and then it is written: files and
  * folders made, filled, cut, moved and removed, on tables and
  * directories that are as damaged as the rest. The sanitizers watch
- * every read and write; a mount that fails is a fine answer.
+ * every read and write of the C part, and Rust's own checks end the
+ * program in the other; a mount that fails is a fine answer.
  *
- *   fat_harness --model <seed> <operations> <image> [<image>]
- *   fat_harness --model-full ...      (volumes it may fill up)
+ *   medfs_harness --model <seed> <operations> <image> [<image> [<image>]]
+ *   medfs_harness --model-full ...      (volumes it may fill up)
  *
  * does the opposite: on sound volumes, thousands of operations in random
  * order, each done to a model in memory as well - files written a piece
  * at a time and past their ends, cut, renamed over one another, removed
- * while still being read, in folders moved into other folders, on two
- * volumes in turn - and everything read back is compared. At the end the
- * model is printed, for scripts/fuzz_parsers.py to compare with what
- * mtools finds in the images, and fsck.fat has to find nothing wrong.
+ * while still being read, in folders moved into other folders, on up to
+ * three volumes in turn, of either kind - and everything read back is
+ * compared. At the end the model is printed, for scripts/fuzz_parsers.py
+ * to compare with what other programs find in the images, and theirs
+ * have to find nothing wrong with them.
+ *
+ *   medfs_harness --cut <seed> <write> <image>
+ *
+ * is the model once more, on a volume that is pulled out: the program
+ * ends just before that write to the disk, whatever it was in the middle
+ * of, and says which files have to be there.
+ *
+ *   medfs_harness --list <image>
+ *   medfs_harness --rename <image>
+ *   medfs_harness --remove <image>
+ *
+ * say what is on a volume made by somebody else, give every file and
+ * folder on it another name, and take them all away.
  *
  * Built by scripts/fuzz_parsers.py with stand-ins for the block layer,
  * the clock and the lock.
  */
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,23 +57,31 @@
 
 #include "include/fat.h"
 #include "include/fs.h"
+#include "include/medfs.h"
 #include "include/rtc.h"
 #include "include/kmutex.h"
 
-#define DISKS 2
+#define DISKS 3
 static struct {
     unsigned char *at;
     size_t len;
+    uint32_t turn;
 } disks[DISKS];
-static uint64_t reads, writes;
+static uint64_t reads, writes, cut_at;
+static void cut_off(void);
 
 int blk_present(void) { return 1; }
 int blk_current(void) { return 0; }
 void blk_rewritten(int d) { (void)d; }
 
+uint32_t blk_turn(int d)
+{
+    return d < 0 || d >= DISKS || !disks[d].at ? 0 : disks[d].turn;
+}
+
 int blk_read_on(int d, uint32_t lba, uint32_t n, void *buf)
 {
-    if (d < 0 || d >= DISKS || !disks[d].at ||
+    if (d < 0 || d >= DISKS || !disks[d].at || !n ||
         ((uint64_t)lba + n) * 512 > disks[d].len)
         return -1;
     memcpy(buf, disks[d].at + (size_t)lba * 512, (size_t)n * 512);
@@ -65,9 +91,11 @@ int blk_read_on(int d, uint32_t lba, uint32_t n, void *buf)
 
 int blk_write_on(int d, uint32_t lba, uint32_t n, const void *buf)
 {
-    if (d < 0 || d >= DISKS || !disks[d].at ||
+    if (d < 0 || d >= DISKS || !disks[d].at || !n ||
         ((uint64_t)lba + n) * 512 > disks[d].len)
         return -1;
+    if (cut_at && writes == cut_at)
+        cut_off();
     memcpy(disks[d].at + (size_t)lba * 512, buf, (size_t)n * 512);
     writes++;
     return 0;
@@ -81,7 +109,20 @@ void rtc_read(struct rtc_time *t)
     t->day = 27;
     t->hour = 11;
     t->min = 22;
-    t->sec = 34;
+    t->sec = 35;
+}
+
+/* (Rust's own library is built for this machine to unwind the stack,
+   which nothing here ever does) */
+void rust_eh_personality(void) { abort(); }
+
+/* What Rust says before it stops the kernel */
+void printk(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
 }
 
 void kmutex_lock(struct kmutex *m) { m->owner = m; }
@@ -97,6 +138,7 @@ static int open_disk(int d, const char *path)
     disks[d].len = (size_t)st.st_size & ~(size_t)511;
     disks[d].at = mmap(0, disks[d].len, PROT_READ | PROT_WRITE, MAP_SHARED,
                        fd, 0);
+    disks[d].turn = 1;
     close(fd);
     return disks[d].at == MAP_FAILED ? -1 : 0;
 }
@@ -110,90 +152,107 @@ static uint32_t rnd(uint32_t n)
     return n ? (uint32_t)(state >> 16) % n : 0;
 }
 
+static const struct med_entry top = { .is_dir = 1, .root = 1 };
+
 /* --- A damaged volume ---------------------------------------------------- */
 
 static unsigned char buf[70000];
 static unsigned walked;
 
-static void walk(uint32_t dir, int depth)
+static void walk(const struct med_fs *fs, const struct med_entry *dir,
+                 int depth)
 {
-    struct fat_entry e, again;
+    struct med_entry e, again;
     uint32_t pos = 0;
 
-    while (walked < 400 && fat_next(dir, &pos, &e)) {
+    while (walked < 400 && fs->next(dir, &pos, &e) > 0) {
         walked++;
-        if (strlen(e.name) >= FAT_NAME_MAX || strchr(e.name, '/') ||
-            strlen(e.alias) >= sizeof(e.alias))
+        if (strlen(e.name) >= MED_NAME_MAX || strchr(e.name, '/') ||
+            !strcmp(e.name, ".") || !strcmp(e.name, ".."))
             abort();
-        fat_look(dir, e.name, &again);
+        fs->look(dir, e.name, &again);
         if (e.is_dir) {
-            fat_empty(e.clus);
+            fs->empty(&e);
             if (depth < 6)
-                walk(e.clus, depth + 1);
+                walk(fs, &e, depth + 1);
             continue;
         }
-        struct fat_file f;
-        fat_file_of(&e, &f);
-        fat_file_read(&f, 0, buf, 5000);
-        fat_file_read(&f, 5000, buf, sizeof(buf));
-        fat_file_read(&f, e.size / 2, buf, 700);
+        struct med_file f;
+        fs->file_of(&e, &f);
+        fs->read(&f, 0, buf, 5000);
+        fs->read(&f, 5000, buf, sizeof(buf));
+        fs->read(&f, e.size / 2, buf, 700);
         if (e.size)
-            fat_file_read(&f, e.size - 1, buf, 10);
+            fs->read(&f, e.size - 1, buf, 10);
     }
 }
 
 static void damaged(void)
 {
-    struct fat_entry e, d, sub, moved;
-    struct fat_file f;
-    char name[12];
+    const struct med_fs *fs = &med_fat;
+    struct med_entry e, d, sub, moved;
+    struct med_file f;
+    char name[36];
 
     fat_hold();
     if (fat_mount_on(0, 0)) {
-        walk(0, 0);
+        struct fat_entry t;
         fat_name(name);
         fat_free_kib();
-        fat_stat("/dir/a longer name.txt", &e);
+        fat_stat("/dir/a longer name.txt", &t);
         fat_write_file("/EFI/THREADOS/boot.cfg", "one\n", 4);
         fat_copy_file("/EFI/THREADOS/boot.cfg", "/copy.cfg");
         fat_unlink("/EFI/THREADOS/boot.cfg");
+        fat_umount();
+    } else {
+        fs = &med_exfat;
     }
-    uint32_t serial = fat_serial();
-    fat_umount();
-    if (fat_turn_to(0, 0, serial)) {
+    if (fs->turn_to(0, 0)) {
+        walk(fs, &top, 0);
+        fs->name(name);
+        if (strlen(name) >= sizeof(name) || strchr(name, '/'))
+            abort();
+        if (fs->free_bytes() > fs->bytes())
+            abort();
         memset(buf, 'x', sizeof(buf));
-        if (fat_make(0, "a folder made here", 1, &d) == 0 &&
-            fat_make(d.clus, "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87.txt", 0,
+        if (fs->make(&top, "a folder made here", 1, &d) == 0 &&
+            fs->make(&d, "za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87.txt", 0,
                      &e) == 0) {
-            fat_file_of(&e, &f);
-            fat_file_write(&f, 0, buf, sizeof(buf));
-            fat_file_write(&f, 100000, buf, 100);
-            fat_file_size(&f, 30001);
-            fat_file_sync(&f);
-            fat_file_read(&f, 29000, buf, 3000);
-            if (fat_move(d.clus, &e, 0, "moved.txt", &moved) == 0)
-                fat_take(0, &moved);
-            fat_free(f.clus);
-            if (fat_make(d.clus, "sub", 1, &sub) == 0)
-                fat_move(d.clus, &sub, 0, "sub, moved", &moved);
+            fs->file_of(&e, &f);
+            fs->write(&f, 0, buf, sizeof(buf));
+            fs->write(&f, 100000, buf, 100);
+            fs->size(&f, 30001);
+            fs->sync(&f);
+            fs->read(&f, 29000, buf, 3000);
+            fs->set_time(&f, 0x5000, 0x5000, 1);
+            if (fs->move(&d, &e, &top, "moved.txt", &moved) == 0)
+                fs->take(&top, &moved);
+            fs->free(&f);
+            if (fs->make(&d, "sub", 1, &sub) == 0)
+                fs->move(&d, &sub, &top, "sub, moved", &moved);
         }
         uint32_t pos = 0;
-        for (int i = 0; i < 4 && fat_next(0, &pos, &e); i++) {
+        for (int i = 0; i < 4 && fs->next(&top, &pos, &e) > 0; i++) {
             if (e.is_dir) {
-                fat_move(0, &e, 0, i & 1 ? "a folder renamed" : "F", &moved);
+                /* a file in what was there, wherever it ends */
+                if (fs->make(&e, "a file put into it", 0, &sub) == 0)
+                    fs->take(&e, &sub);
+                fs->move(&top, &e, &top, i & 1 ? "a folder renamed" : "F",
+                         &moved);
                 continue;
             }
-            fat_file_of(&e, &f);
-            fat_file_write(&f, e.size, buf, 9000);
-            fat_file_size(&f, e.size / 2);
-            fat_file_sync(&f);
-            fat_take(0, &e);
-            fat_free(f.clus);
+            fs->file_of(&e, &f);
+            fs->write(&f, e.size, buf, 9000);
+            fs->size(&f, e.size / 2);
+            fs->sync(&f);
+            fs->take(&top, &e);
+            fs->free(&f);
         }
-        fat_free_kib();
+        fs->free_bytes();
+        fs->settle();
         fat_turn_back();
     }
-    fat_put_away(0);
+    fs->let_go(0, 0, 1);
     fat_let_go();
 }
 
@@ -206,28 +265,33 @@ static struct node {
     int used, vol, parent;     /* parent: a node, or -1 = the root */
     int dir;
     int gone;                  /* taken out of its directory, still read */
-    char name[FAT_NAME_MAX];
-    struct fat_entry e;
-    struct fat_file f;
+    int clean;                 /* the disk has all of it */
+    char name[MED_NAME_MAX];
+    struct med_entry e;
+    struct med_file f;
     unsigned char *data;
     uint32_t size;
 } node[NODES];
 static uint32_t serials[DISKS];
+static const struct med_fs *kinds[DISKS];
+static const struct med_fs *fs;           /* of the volume turned to */
 static int vols;
 static unsigned long op;
+static int moving[2];                     /* what is renamed, or removed */
 
 #define SAY(...) do { printf("operation %lu: ", op); printf(__VA_ARGS__); \
                       printf("\n"); exit(1); } while (0)
 
 static void on(int vol)
 {
-    if (!fat_turn_to(vol, 0, serials[vol]))
+    fs = kinds[vol];
+    if (!fs->turn_to(vol, 0) || fs->serial() != serials[vol])
         SAY("volume %d cannot be turned to", vol);
 }
 
-static uint32_t clus_of(int n)
+static const struct med_entry *entry_of(int n)
 {
-    return n < 0 ? 0 : node[n].e.clus;
+    return n < 0 ? &top : &node[n].e;
 }
 
 /* Whatever a folding of letters or a short name may confuse: accents,
@@ -259,24 +323,37 @@ static void new_name(char *out)
              out[0] == '.');
 }
 
+/* One of them all, or often the one of the last time: what a driver
+   remembers of a file is wrong only until it is asked for another */
 static int pick(int want_dir, int also_gone)
 {
+    static int last[2];
     int seen = 0, got = -1;
+    if (rnd(3)) {
+        struct node *t = &node[last[want_dir]];
+        if (t->used && t->dir == want_dir && (also_gone || !t->gone))
+            return last[want_dir];
+    }
     for (int i = 0; i < NODES; i++)
         if (node[i].used && node[i].dir == want_dir &&
             (also_gone || !node[i].gone) && !rnd(++seen))
             got = i;
+    if (got >= 0)
+        last[want_dir] = got;
     return got;
 }
 
 static int in_dir(int vol, int parent, const char *name)
 {
-    struct fat_entry e;
-    if (!fat_look(clus_of(parent), name, &e))
+    struct med_entry e;
+    int r = fs->look(entry_of(parent), name, &e);
+    if (r < 0)
+        SAY("'%s' cannot be looked for: %d", name, r);
+    if (!r)
         return -1;
     for (int i = 0; i < NODES; i++)
         if (node[i].used && !node[i].gone && node[i].vol == vol &&
-            node[i].parent == parent && node[i].e.at_lba == e.at_lba &&
+            node[i].parent == parent && node[i].e.at[0] == e.at[0] &&
             node[i].e.at_off == e.at_off)
             return i;
     SAY("'%s' found, which nobody made", name);
@@ -298,23 +375,23 @@ static void check_file(int n)
     uint32_t at = 0;
     while (at < t->size) {
         uint32_t len = 1 + rnd(rnd(3) ? 4096 : 70000);
-        int k = fat_file_read(&t->f, at, got, len);
+        int k = fs->read(&t->f, at, got, len);
         if (k <= 0 || (uint32_t)k > len ||
             memcmp(got, t->data + at, (size_t)k))
             SAY("'%s' differs after %u of %u (read %d)", t->name, at,
                 t->size, k);
         at += (uint32_t)k;
     }
-    if (fat_file_read(&t->f, at, got, 10))
+    if (fs->read(&t->f, at, got, 10))
         SAY("'%s' does not end", t->name);
 }
 
 static void check_dir(int vol, int parent)
 {
-    struct fat_entry e;
+    struct med_entry e;
     uint32_t pos = 0;
-    int found = 0, have = 0;
-    while (fat_next(clus_of(parent), &pos, &e)) {
+    int found = 0, have = 0, r;
+    while ((r = fs->next(entry_of(parent), &pos, &e)) > 0) {
         int hit = -1;
         for (int i = 0; i < NODES; i++)
             if (node[i].used && !node[i].gone && node[i].vol == vol &&
@@ -322,16 +399,21 @@ static void check_dir(int vol, int parent)
                 hit = i;
         if (hit < 0)
             SAY("'%s' in a listing, which nobody made", e.name);
-        if (node[hit].dir != e.is_dir || (e.is_dir && e.clus != node[hit].e.clus)
-            || node[hit].e.pos != e.pos || node[hit].e.at_lba != e.at_lba)
+        struct node *t = &node[hit];
+        if (t->dir != e.is_dir || (e.is_dir && e.clus != t->e.clus) ||
+            t->e.pos != e.pos || memcmp(t->e.at, e.at, sizeof(e.at)) ||
+            t->e.at_off != e.at_off)
             SAY("'%s' is listed as something else", e.name);
+        if (!t->dir && !t->f.dirty && e.size != t->size)
+            SAY("'%s' is listed with %llu bytes, not %u", e.name,
+                (unsigned long long)e.size, t->size);
         found++;
     }
     for (int i = 0; i < NODES; i++)
         have += node[i].used && !node[i].gone && node[i].vol == vol &&
                 node[i].parent == parent;
-    if (found != have)
-        SAY("%d entries listed of %d", found, have);
+    if (r < 0 || found != have)
+        SAY("%d entries listed of %d (%d)", found, have, r);
 }
 
 static void forget(int n)
@@ -345,21 +427,27 @@ static void forget(int n)
    reader of it, which here is a later operation */
 static void take(int n)
 {
-    if (fat_take(clus_of(node[n].parent), &node[n].e) < 0)
-        SAY("'%s' cannot be taken out", node[n].name);
-    if (node[n].dir) {
-        fat_free(node[n].e.clus);
+    struct node *t = &node[n];
+    if (t->dir)                        /* (one may have grown) */
+        if (fs->look(entry_of(t->parent), t->name, &t->e) != 1)
+            SAY("'%s' is not there", t->name);
+    if (fs->take(entry_of(t->parent), &t->e) < 0)
+        SAY("'%s' cannot be taken out", t->name);
+    if (t->dir || cut_at) {
+        if (t->dir)
+            fs->file_of(&t->e, &t->f);
+        fs->free(&t->f);
         forget(n);
         return;
     }
-    node[n].f.at_lba = 0;
-    node[n].gone = 1;
+    t->f.at[0] = 0;
+    t->gone = 1;
 }
 
 static void one(int full)
 {
     struct node *t;
-    char name[FAT_NAME_MAX];
+    char name[MED_NAME_MAX];
     int n, vol = (int)rnd((uint32_t)vols), what = (int)rnd(100);
 
     if (what < 14) {                               /* make */
@@ -375,20 +463,23 @@ static void one(int full)
         if (in_dir(vol, parent, name) >= 0)
             return;
         t = &node[n];
-        int r = fat_make(clus_of(parent), name, dir, &t->e);
+        int r = fs->make(entry_of(parent), name, dir, &t->e);
         if (r == -FS_ENOSPC && full)
             return;
         if (r < 0)
             SAY("'%s' cannot be made: %d", name, r);
+        if (strcmp(t->e.name, name))
+            SAY("'%s' is made as '%s'", name, t->e.name);
         t->used = 1;
         t->gone = 0;
         t->vol = vol;
         t->parent = parent;
         t->dir = dir;
         t->size = 0;
+        t->clean = 1;
         t->data = dir ? 0 : calloc(1, BIG);
         strcpy(t->name, name);
-        fat_file_of(&t->e, &t->f);
+        fs->file_of(&t->e, &t->f);
     } else if (what < 50) {                        /* write */
         if ((n = pick(0, 1)) < 0)
             return;
@@ -400,20 +491,22 @@ static void one(int full)
             return;
         for (uint32_t i = 0; i < len; i++)
             buf[i] = (unsigned char)rnd(256);
-        int k = fat_file_write(&t->f, at, buf, len);
-        if (k != (int)len && (!full || fat_free_kib()))
-            SAY("'%s': %d of %u written at %u with %u KiB free", t->name, k,
-                len, at, fat_free_kib());
+        t->clean = 0;
+        int k = fs->write(&t->f, at, buf, len);
+        if (k != (int)len && (!full || fs->free_bytes()))
+            SAY("'%s': %d of %u written at %u with %llu bytes free", t->name,
+                k, len, at, (unsigned long long)fs->free_bytes());
         /* (what a full volume took is what the file says it has) */
         if (k > 0) {
             memcpy(t->data + at, buf, (size_t)k);
             if (at + (uint32_t)k > t->size)
                 t->size = at + (uint32_t)k;
         } else if (t->f.size > t->size) {
-            t->size = t->f.size;
+            t->size = (uint32_t)t->f.size;
         }
         if (t->f.size != t->size)
-            SAY("'%s' has %u bytes, not %u", t->name, t->f.size, t->size);
+            SAY("'%s' has %llu bytes, not %u", t->name,
+                (unsigned long long)t->f.size, t->size);
     } else if (what < 62) {                        /* read */
         if ((n = pick(0, 1)) < 0)
             return;
@@ -425,11 +518,12 @@ static void one(int full)
         t = &node[n];
         on(t->vol);
         uint32_t to = !rnd(3) ? 0 : rnd(rnd(4) ? t->size + 1 : 90000);
-        int r = fat_file_size(&t->f, to);
+        t->clean = 0;
+        int r = fs->size(&t->f, to);
         if (r < 0 && !full)
             SAY("'%s' cannot be made %u bytes: %d", t->name, to, r);
         if (r < 0)
-            to = t->f.size;
+            to = (uint32_t)t->f.size;
         if (to < t->size)
             memset(t->data + to, 0, t->size - to);
         t->size = to;
@@ -452,20 +546,25 @@ static void one(int full)
                 if (*p >= 'a' && *p <= 'z')
                     *p -= 32;
         }
+        if (to == t->parent && !strcmp(name, t->name))
+            return;                    /* (kernel/media.c asks for none) */
         over = in_dir(t->vol, to, name);
+        moving[0] = n;
+        moving[1] = over;
         if (over >= 0 && over != n) {
             if (node[over].dir || t->dir)
                 return;
             take(over);
         }
-        struct fat_entry now;
-        int r = fat_move(clus_of(t->parent), &t->e, clus_of(to), name, &now);
+        struct med_entry now;
+        int r = fs->move(entry_of(t->parent), &t->e, entry_of(to), name,
+                         &now);
         if (r == -FS_ENOSPC && full)
             return;
         if (r < 0)
             SAY("'%s' cannot be renamed '%s': %d", t->name, name, r);
         t->e = now;
-        t->f.at_lba = now.at_lba;
+        memcpy(t->f.at, now.at, sizeof(now.at));
         t->f.at_off = now.at_off;
         t->parent = to;
         strcpy(t->name, name);
@@ -474,34 +573,62 @@ static void one(int full)
             return;
         on(node[n].vol);
         if (node[n].dir && has_children(n)) {
-            if (fat_empty(node[n].e.clus))
+            if (fs->empty(&node[n].e))
                 SAY("'%s' is not empty", node[n].name);
             return;
         }
-        if (node[n].dir && !fat_empty(node[n].e.clus))
+        if (node[n].dir && !fs->empty(&node[n].e))
             SAY("'%s' is empty", node[n].name);
+        moving[0] = n;
         take(n);
-    } else if (what < 92) {                        /* the last reader leaves */
+    } else if (what < 91) {                        /* the last reader leaves */
         if ((n = pick(0, 1)) < 0 || !node[n].gone)
             return;
         on(node[n].vol);
         check_file(n);
-        fat_free(node[n].f.clus);
+        fs->free(&node[n].f);
         forget(n);
-    } else if (what < 96) {
+    } else if (what < 95) {
         int parent = rnd(3) ? pick(1, 0) : -1;
         if (parent >= 0)
             vol = node[parent].vol;
         on(vol);
         check_dir(vol, parent);
+    } else if (what < 96) {                        /* a time of its own */
+        if ((n = pick(0, 0)) < 0)
+            return;
+        t = &node[n];
+        on(t->vol);
+        uint16_t date = (uint16_t)((1 + rnd(100)) << 9 | (1 + rnd(12)) << 5 |
+                                   (1 + rnd(28)));
+        uint16_t time = (uint16_t)(rnd(24) << 11 | rnd(60) << 5 | rnd(30));
+        uint8_t cs = rnd(2) ? 100 : 0;
+        struct med_entry e;
+        if (fs->sync(&t->f) < 0 || fs->set_time(&t->f, date, time, cs) < 0 ||
+            fs->look(entry_of(t->parent), t->name, &e) != 1)
+            SAY("'%s' does not take a time", t->name);
+        if (e.date != date || e.time != time ||
+            (fs == &med_exfat && e.cs != cs) || e.size != t->size)
+            SAY("'%s' is of another time than it was given", t->name);
     } else if (what < 99) {
         if ((n = pick(0, 1)) < 0)
             return;
         on(node[n].vol);
-        if (fat_file_sync(&node[n].f) < 0)
+        if (fs->sync(&node[n].f) < 0)
             SAY("'%s' does not reach the disk", node[n].name);
+        node[n].clean = 1;
     } else {                           /* everything forgotten in between */
-        fat_put_away(vol);
+        /* (kernel/media.c finishes the files before it lets go) */
+        for (n = 0; (cut_at || rnd(2)) && n < NODES; n++)
+            if (node[n].used && !node[n].dir && node[n].vol == vol) {
+                on(vol);
+                if (fs->sync(&node[n].f) < 0)
+                    SAY("'%s' does not reach the disk", node[n].name);
+                node[n].clean = 1;
+            }
+        if (kinds[vol]->let_go(vol, 0, 1))
+            SAY("something did not reach volume %d", vol);
+        disks[vol].turn++;
     }
 }
 
@@ -523,18 +650,44 @@ static void say_path(int n)
     printf("/%s", node[n].name);
 }
 
+/* The volume is out. Something being renamed is there under one of its
+   names or both, something being removed or not, with all that is in it;
+   everything else has to be there, and with its contents what had
+   reached the disk. */
+static void cut_off(void)
+{
+    for (int i = 0; i < NODES; i++) {
+        int up = i;
+        if (!node[i].used || node[i].gone)
+            continue;
+        while (up >= 0 && up != moving[0] && up != moving[1])
+            up = node[up].parent;
+        if (up >= 0)
+            continue;
+        printf("%s %d %u %08x ", node[i].dir ? "dir" :
+               node[i].clean ? "file" : "part", node[i].vol, node[i].size,
+               crc(node[i].data, node[i].size));
+        say_path(i);
+        printf("\n");
+    }
+    printf("cut %lu %s\n", op, moving[0] >= 0 ? "moving" : "");
+    fflush(stdout);
+    _exit(0);
+}
+
 static void model(unsigned long ops, int full)
 {
     fat_hold();
     for (int i = 0; i < vols; i++) {
-        if (!fat_mount_on(i, 0)) {
+        kinds[i] = med_fat.turn_to(i, 0) ? &med_fat : &med_exfat;
+        if (!kinds[i]->turn_to(i, 0)) {
             printf("volume %d does not mount\n", i);
             exit(1);
         }
-        serials[i] = fat_serial();
-        fat_umount();
+        serials[i] = kinds[i]->serial();
     }
     for (op = 1; op <= ops; op++) {
+        moving[0] = moving[1] = -1;
         one(full);
         fat_turn_back();
         if (!rnd(50)) {
@@ -548,28 +701,29 @@ static void model(unsigned long ops, int full)
         on(node[i].vol);
         check_file(i);
         if (node[i].gone) {
-            fat_free(node[i].f.clus);
+            fs->free(&node[i].f);
             forget(i);
-        } else if (fat_file_sync(&node[i].f) < 0) {
+        } else if (fs->sync(&node[i].f) < 0) {
             SAY("'%s' does not reach the disk", node[i].name);
         }
     }
     for (int i = 0; i < vols; i++) {
         on(i);
-        uint32_t held = fat_free_kib();
+        uint64_t held = fs->free_bytes();
         fat_turn_back();
-        fat_put_away(i);
+        if (fs->let_go(i, 0, 1) && !full)
+            SAY("something did not reach volume %d", i);
+        disks[i].turn++;
         on(i);
-        if (fat_free_kib() != held)
-            SAY("%u KiB free by the running count, %u counted anew", held,
-                fat_free_kib());
-        printf("free %d %u\n", i, held);
+        if (fs->free_bytes() != held)
+            SAY("%llu bytes free by the running count, %llu counted anew",
+                (unsigned long long)held,
+                (unsigned long long)fs->free_bytes());
+        printf("free %d %llu\n", i, (unsigned long long)held);
         fat_turn_back();
-        fat_put_away(i);
+        fs->let_go(i, 0, 1);
     }
     fat_let_go();
-    if (fat_write_lost() && !full)
-        SAY("a write was lost");
     for (int i = 0; i < NODES; i++) {
         if (!node[i].used)
             continue;
@@ -582,8 +736,63 @@ static void model(unsigned long ops, int full)
             (unsigned long long)writes);
 }
 
+/* --- Somebody else's volume, and sound ----------------------------------- */
+
+static int each(const struct med_fs *fs, const struct med_entry *dir,
+                const char *above, char how)
+{
+    struct med_entry e, now;
+    struct med_file f;
+    char path[2000];
+    uint32_t pos = 0;
+    int r, k, n = 0;
+    while ((r = fs->next(dir, &pos, &e)) > 0) {
+        snprintf(path, sizeof(path), "%s/%s", above, e.name);
+        if (e.is_dir && each(fs, &e, path, how) < 0)
+            return -1;
+        fs->file_of(&e, &f);
+        if (how == 'l') {
+            static unsigned char all[1 << 20];
+            k = e.is_dir ? 0 : fs->read(&f, 0, all, sizeof(all));
+            if (k < 0)
+                return -1;
+            printf("%s 0 %d %08x %s\n", e.is_dir ? "dir" : "file", k,
+                   crc(all, (uint32_t)k), path);
+        } else if (how == 'd') {
+            if ((e.is_dir && !fs->empty(&e)) || fs->take(dir, &e) < 0)
+                return -1;
+            fs->free(&f);
+        } else if (strncmp(e.name, "renamed ", 8)) {
+            /* (a longer name, which does not fit where the old one was) */
+            snprintf(path, sizeof(path), "renamed as something quite long %d"
+                     " %.150s", n++, e.name);
+            if (fs->move(dir, &e, dir, path, &now) < 0)
+                return -1;
+        }
+    }
+    return r;
+}
+
+static int sound(char how)
+{
+    const struct med_fs *fs = &med_fat;
+    fat_hold();
+    if (!fs->turn_to(0, 0))
+        fs = &med_exfat;
+    int r = fs->turn_to(0, 0) ? each(fs, &top, "", how) : -1;
+    if (fs->let_go(0, 0, 1))
+        r = -1;
+    fat_let_go();
+    return r < 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "--cut")) {
+        cut_at = strtoull(argv[3], 0, 10);
+        return main(5, (char *[]) { argv[0], "--model", argv[2], "100000",
+                                    argv[4], 0 });
+    }
     if (argc >= 5 && !strncmp(argv[1], "--model", 7)) {
         state = strtoull(argv[2], 0, 10) * 0x9E3779B97F4A7C15ull + 88172645463325252ull;
         for (int i = 4; i < argc && vols < DISKS; i++, vols++)
@@ -592,6 +801,10 @@ int main(int argc, char **argv)
         model(strtoul(argv[3], 0, 10), !strcmp(argv[1], "--model-full"));
         return 0;
     }
+    if (argc == 3 && !strncmp(argv[1], "--", 2))
+        return open_disk(0, argv[2]) < 0 ? 2 :
+               sound(!strcmp(argv[1], "--list") ? 'l' :
+                     !strcmp(argv[1], "--remove") ? 'd' : 'r');
     if (argc < 2 || open_disk(0, argv[1]) < 0)
         return 0;
     damaged();

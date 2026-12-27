@@ -2,7 +2,8 @@
  *
  * t_media puts volumes made by mkfs.fat and mtools into a machine, runs
  * this on them, and then takes them out and has fsck.fat and mtools say
- * what is there. Nothing below knows what FAT is: it is open, read,
+ * what is there; t_exfat does the same with exFAT, and other judges.
+ * Nothing below knows which of the two it is on: it is open, read,
  * write, rename and the rest, which is what /media is for.
  *
  *   mediatst list DIR          every file below DIR: its size, the CRC of
@@ -12,6 +13,8 @@
  *                              on the system's disk, if there is one
  *   mediatst many DIR          more files than the kernel keeps in mind
  *   mediatst copy FROM TO      a file, 4 KiB at a time
+ *   mediatst far FILE          a file of more than 4 GiB, read and written
+ *                              where a number of 32 bits does not reach
  *   mediatst hold FILE         writes to a file until that fails, for the
  *                              stick to be pulled out meanwhile
  */
@@ -150,13 +153,13 @@ static void work(const char *top, const char *home)
 	      mkdir("Zdjęcia z lata", 0755) == 0);
 	CHECK("not twice", mkdir("Zdjęcia z lata", 0755) < 0 &&
 	      errno == EEXIST);
-	CHECK("nor in capitals: it is the same name on FAT",
+	CHECK("nor in capitals: it is the same name here",
 	      mkdir("ZDJĘCIA Z LATA", 0755) < 0 && errno == EEXIST);
 	CHECK("a file in it", put("Zdjęcia z lata/Łódź – plan.txt",
 	                          "Piotrkowska\n") == 0);
 	CHECK("found again whatever the case of its letters",
 	      holds("zdjęcia z lata/łódź – PLAN.TXT", "Piotrkowska\n"));
-	CHECK("a name FAT cannot write is refused",
+	CHECK("a name such a volume cannot hold is refused",
 	      open("a:b", O_WRONLY | O_CREAT, 0644) < 0 && errno == EINVAL);
 	CHECK("so is one that ends with a dot",
 	      open("name.", O_WRONLY | O_CREAT, 0644) < 0 && errno == EINVAL);
@@ -278,7 +281,7 @@ static void work(const char *top, const char *home)
 	close(fd);
 	CHECK("and stays when the first is closed", holds("gone.txt", "new\n"));
 
-	/* what FAT has not */
+	/* what neither FAT nor exFAT has */
 	CHECK("no second name for a file", link("gone.txt", "again.txt") < 0 &&
 	      errno == EPERM);
 	CHECK("no symbolic link", symlink("gone.txt", "to.txt") < 0 &&
@@ -371,6 +374,43 @@ static void copy(const char *from, const char *to)
 	printf("[media] copied %ld bytes, crc %08x, close %d\n", total, ~c, r);
 }
 
+/* The file is t_exfat's: five gigabytes, all of them written, with a word
+   at its start, across 4 GiB and at its end, and zeros between them */
+static void far(const char *path)
+{
+	static char buf[8192];
+	const long gib = 1024L * 1024 * 1024;
+	struct stat st;
+	int fd = open(path, O_RDWR);
+
+	CHECK("a file of five gigabytes opens", fd >= 0 &&
+	      fstat(fd, &st) == 0 && st.st_size == 5 * gib);
+	CHECK("its start", pread(fd, buf, 5, 0) == 5 && !memcmp(buf, "start", 5));
+	CHECK("across 4 GiB", pread(fd, buf, 12, 4 * gib - 6) == 12 &&
+	      !memcmp(buf, "ACROSS4GIB..", 12));
+	CHECK("its end, by lseek from there", lseek(fd, -3, SEEK_END) == 5 * gib - 3
+	      && read(fd, buf, 10) == 3 && !memcmp(buf, "end", 3));
+	CHECK("written across 4 GiB", pwrite(fd, "written", 7, 4 * gib - 3) == 7 &&
+	      pread(fd, buf, 12, 4 * gib - 6) == 12 &&
+	      !memcmp(buf, "ACRwritten..", 12));
+	CHECK("its start is as it was", pread(fd, buf, 7, 0) == 7 &&
+	      !memcmp(buf, "start\0\0", 7));
+	memset(buf, 'a', sizeof(buf));
+	CHECK("and written on behind its end",
+	      pwrite(fd, buf, sizeof(buf), 5 * gib) == (ssize_t)sizeof(buf) &&
+	      fstat(fd, &st) == 0 && st.st_size == 5 * gib + 8192);
+	/* longer by a gigabyte without a gigabyte being written */
+	CHECK("made longer", ftruncate(fd, 6 * gib) == 0 &&
+	      pread(fd, buf, 100, 5 * gib + 8192 - 50) == 100 &&
+	      buf[49] == 'a' && !buf[50] && !buf[99] &&
+	      pread(fd, buf, 100, 6 * gib - 30) == 30 && !buf[0] && !buf[29]);
+	CHECK("and cut, beyond 4 GiB",
+	      ftruncate(fd, 5 * gib + 100) == 0 && fsync(fd) == 0);
+	close(fd);
+	CHECK("its length by its name", stat(path, &st) == 0 &&
+	      st.st_size == 5 * gib + 100);
+}
+
 static long now_ms(void)
 {
 	struct timespec t;
@@ -426,6 +466,8 @@ int main(int argc, char **argv)
 		many(top);
 	else if (!strcmp(what, "copy") && argc > 3)
 		copy(top, argv[3]);
+	else if (!strcmp(what, "far"))
+		far(top);
 	else if (!strcmp(what, "hold"))
 		hold(top);
 	printf("[media] %s done, %d failed\n", what, failures);

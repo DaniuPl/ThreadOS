@@ -25,6 +25,8 @@ decoration:
 - the FAT driver is checked against `mtools` - somebody else's
   implementation writes a file and ours has to read it, and then the
   other way round;
+- what the exFAT driver wrote is judged by `fsck.exfat` and read back by
+  The Sleuth Kit;
 - the GPT writer is checked by a partition-table reader in Python that
   validates both CRCs and the backup copy;
 - AES, GCM and CCM are checked against OpenSSL **in both directions**:

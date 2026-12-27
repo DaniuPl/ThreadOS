@@ -1066,20 +1066,37 @@ static int remove_all(const char *path, int is_dir)
 static char chunk[65536];
 static char copy_to[PATH_LEN];
 
+/* What the stick or card that 'path' is on says of itself, with its free
+   space counted if 'count'. 0 = it is on none, or on one just taken out. */
+static int volume_of(const char *path, struct media_info *v, int count)
+{
+    char on[PATH_LEN];
+    if (disk_of(path, on))
+        for (int i = 0; vol_media(i, v, 0) == 1; i++)
+            if (same(v->path, on))
+                return !count || vol_media(i, v, 1) == 1;
+    return 0;
+}
+
 static uint64_t room_on(const char *path)
 {
     struct media_info v;
     uint64_t use[2];
-    char on[PATH_LEN];
-    if (!disk_of(path, on))
+    if (!disk_of(path, 0))
         return sys_fs_usage(use) == 0 && use[1] ? use[1] - use[0] : ~0ull;
-    for (int i = 0; vol_media(i, &v, 0) == 1; i++)
-        if (same(v.path, on))
-            return vol_media(i, &v, 1) == 1 ? v.free : ~0ull;
-    return ~0ull;
+    return volume_of(path, &v, 1) ? v.free : ~0ull;
 }
 
-/* Whether FAT can hold a name: these are its own signs, or DOS's */
+/* The longest file a place can hold: FAT has four bytes for a length,
+   which is why cards of 64 GB and more come with exFAT */
+static uint64_t longest_on(const char *path)
+{
+    struct media_info v;
+    return volume_of(path, &v, 0) && v.kind[0] == 'F' ? 0xFFFFFFFFull : ~0ull;
+}
+
+/* Whether a stick can hold a name: these are DOS's own signs, and
+   neither FAT nor exFAT takes them */
 static int name_fits(const char *name, const char *path)
 {
     if (!disk_of(path, 0))
@@ -1219,7 +1236,7 @@ static int copy_all(const char *from, const char *to, int is_dir)
         rc = JOB_FAILED;
     }
     /* Said before the first byte rather than after the last that fits */
-    if (rc == 0 && disk_of(to, 0) && job.largest > 0xFFFFFFFFull) {
+    if (rc == 0 && job.largest > longest_on(to)) {
         job.why = "a file of 4 GiB or more does not fit on a FAT disk";
         rc = JOB_FAILED;
     }

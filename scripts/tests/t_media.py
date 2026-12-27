@@ -17,8 +17,9 @@ by mtools, on volumes fsck.fat has to find nothing to fix on.
   more files than the kernel keeps in mind at once. The stick is pulled
   out while a file is being written to it: the program is told, the
   folder goes, the machine runs on, and the stick plugged in again is
-  there again. A card with exFAT, which is not read here, is said to be
-  one. Two cards of one name do not become one folder.
+  there again. A card with NTFS, which is not read here, is said to be
+  one (exFAT is t_exfat's). Two cards of one name do not become one
+  folder.
 
   With no disk at all, as the system runs from its own stick: /media is
   there although nothing else in the root is.
@@ -155,7 +156,7 @@ def with_a_disk(work):
     card = os.path.join(work, "card.img")
     twin = os.path.join(work, "twin.img")
     stick = os.path.join(work, "stick.img")
-    foreign = os.path.join(work, "exfat.img")
+    foreign = os.path.join(work, "ntfs.img")
     for path, size in ((own, DISK_SIZE), (stick, STICK_MIB << 20),
                        (foreign, CARD_MIB << 20)):
         with open(path, "wb") as fh:
@@ -166,9 +167,9 @@ def with_a_disk(work):
                        stdout=subprocess.DEVNULL)
     check("mkfs.fat and mtools make the volumes", made and made2
           and r.returncode == 0 and fat_put(stick, 0, b"hello\n", "/hi.txt"))
-    # exFAT's boot sector, as far as anybody looks who cannot read it
+    # NTFS's boot sector, as far as anybody looks who cannot read it
     with open(foreign, "r+b") as fh:
-        fh.write(b"\xEB\x76\x90EXFAT   ")
+        fh.write(b"\xEB\x52\x90NTFS    ")
         fh.seek(510)
         fh.write(b"\x55\xAA")
 
@@ -279,8 +280,8 @@ def with_a_disk(work):
         begun = change(foreign)
         wait_new(q, begun, "The SD card is disk")
         out = tst(q, "list /media")
-        check("a card with exFAT: said, and no folder",
-              "SD card: exFAT, which cannot be read here"
+        check("a card with NTFS: said, and no folder",
+              "SD card: NTFS, which cannot be read here"
               in q.serial()[begun:]
               and not any("SD" in k or "HOLIDAY" in k for k in listing(out)))
         begun = change(twin)
@@ -383,15 +384,15 @@ def without_a_disk(work):
           not wrong)
 
 
-def work_checks():
-    """How many answers 'mediatst work' has to give, out of its source"""
+def checks_in(what, after):
+    """How many answers 'mediatst WHAT' has to give, out of its source"""
     with open(os.path.join(ROOT, "libc/tests/mediatst.c")) as fh:
         src = fh.read()
-    body = src[src.index("static void work("):src.index("static void many(")]
-    return body.count("\tCHECK(")
+    begin = src.index("static void %s(" % what)
+    return src[begin:src.index(" %s(" % after, begin)].count("\tCHECK(")
 
 
-WORK_CHECKS = work_checks()
+WORK_CHECKS = checks_in("work", "many")
 
 
 def main():
