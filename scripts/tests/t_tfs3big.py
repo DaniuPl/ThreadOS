@@ -61,6 +61,11 @@ BIG_MIB = 12288
 TFS3_TYPE = b"THREADOS-TFS3\0\0\x01"            # kernel/gpt.c before TFS4
 NOTE_TEXT = "kept-on-the-big-partition"
 
+# The kernel copies a TFS3 into memory, 32 MB in one piece, before it
+# moves it to TFS4, and leaves the disk alone when it cannot. The initrd
+# has grown to 87 MB, so QEMU's usual 128 MB no longer hold both.
+RAM_MIB = 256
+
 
 def p3(mib):
     """Where make_gpt_disk puts the third partition, and its length"""
@@ -116,7 +121,8 @@ def make_tfs3(work):
     disk = os.path.join(work, "small.img")
     log = os.path.join(work, "small.log")
     make_gpt_disk(disk, SMALL_MIB, ESP_MIB, third_type=TFS3_TYPE)
-    q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log)
+    q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log,
+             ram_mib=RAM_MIB)
     try:
         q.wait_serial(PROMPT, timeout=120)
         q.command("sudo format3 3", "password:", timeout=20)
@@ -191,7 +197,7 @@ def main():
         # and the count of the format's commands is read at its last
         # line on the serial port, before the move's own writes are many
         held = "throttling.bps-total=3000000,throttling.iops-write=10"
-        q = Qemu(KERNEL, INITRD, serial=log, devices=[
+        q = Qemu(KERNEL, INITRD, serial=log, ram_mib=RAM_MIB, devices=[
             "-device", "ich9-ahci,id=ahci",
             "-drive", "id=big,file=%s,if=none,format=raw,%s" % (disk, held),
             "-device", "ide-hd,drive=big,bus=ahci.0,id=bigdisk"])

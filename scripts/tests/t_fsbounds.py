@@ -51,6 +51,11 @@ DISK_MIB = 40
 MARKER = b"OUTSIDE-THE-FILESYSTEM;" * 200
 PROMPT = "thread64>"
 
+# The kernel copies a TFS3 into memory, 32 MB in one piece, before it
+# moves it to TFS4, and leaves the disk alone when it cannot. The initrd
+# has grown to 87 MB, so QEMU's usual 128 MB no longer hold both.
+RAM_MIB = 256
+
 
 def sudo_format(q, command):
     q.command("sudo " + command, "password:", timeout=20)
@@ -65,7 +70,7 @@ def tfs3_outside():
         with open(disk, "wb") as fh:
             fh.truncate(DISK_MIB * 1024 * 1024)
         q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log,
-                 sata=True)
+                 sata=True, ram_mib=RAM_MIB)
         try:
             q.wait_serial(PROMPT, timeout=90)
             out = sudo_format(q, "format3")
@@ -97,7 +102,7 @@ def tfs3_outside():
             fh.write(struct.pack("<I", outside))
 
         q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log,
-                 sata=True)
+                 sata=True, ram_mib=RAM_MIB)
         try:
             boot = q.wait_serial(PROMPT, timeout=90)
             check("the next start moves TFS3 to TFS4",
@@ -213,7 +218,7 @@ def tfs4_damaged():
             return
 
         q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log,
-                 sata=True)
+                 sata=True, ram_mib=RAM_MIB)
         try:
             boot = q.wait_serial(PROMPT, timeout=90)
             check("the damaged TFS4 is mounted", "TFS4: " in boot and
@@ -295,7 +300,7 @@ def fat_loop():
             fh.write(deleted * (spc * bps // 32))
 
         q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log,
-                 sata=True)
+                 sata=True, ram_mib=RAM_MIB)
         try:
             q.wait_serial("thread64>", timeout=90)
             out = q.command("fat 1", "cluster", timeout=30)

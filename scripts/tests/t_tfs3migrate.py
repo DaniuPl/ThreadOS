@@ -53,9 +53,15 @@ TFS3_TYPE = b"THREADOS-TFS3\0\0\x01"            # kernel/gpt.c before TFS4
 TFS4_TYPE = b"THREADOS-TFS4\0\0\x01"
 BIG_KIB = 2400                                  # mkmap64: 2.4 MB
 
+# The kernel copies a TFS3 into memory, 32 MB in one piece, before it
+# moves it to TFS4, and leaves the disk alone when it cannot. The initrd
+# has grown to 87 MB, so QEMU's usual 128 MB no longer hold both.
+RAM_MIB = 256
+
 
 def boot(disk, log):
-    q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log)
+    q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log,
+             ram_mib=RAM_MIB)
     return q, q.wait_serial(PROMPT, timeout=120)
 
 

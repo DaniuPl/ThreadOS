@@ -16694,3 +16694,14 @@ works and is checked by `make test`.
       The kernel of before fails it at the first card. Not tried, for
       QEMU cannot show them: the switch on a card's side (it refuses a
       read-only card), and a real reader.
+- [x] **Tests that move TFS3 to TFS4 have the memory for it**
+      (scripts/tests/)
+      t_fsbounds, t_handsoff and t_tfs3migrate failed: the kernel said
+      "no memory for a copy of TFS3: it stays". It copies the old file
+      system into memory first, up to 32 MB in one piece, and the initrd
+      has grown to 87 MB, which QEMU's usual 128 MB do not hold beside
+      it. The kernel does the right thing there - the disk is left as it
+      was - so the machines of these groups and of t_tfs3big have 256 MB
+      now, and what they check is unchanged. t_intelusb's model of the
+      kernel around the USB drivers lacked keyboard_raw, which hidin.c
+      has called since windows were given their own input. All five pass.

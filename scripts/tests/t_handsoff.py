@@ -50,6 +50,11 @@ PROMPT = "thread64"
 LEFT = "FS: started to install - the disk is not mounted"
 EMPTY_MIB = 128
 
+# The kernel copies a TFS3 into memory, 32 MB in one piece, before it
+# moves it to TFS4, and leaves the disk alone when it cannot. The initrd
+# has grown to 87 MB, so QEMU's usual 128 MB no longer hold both.
+RAM_MIB = 256
+
 
 def digest(path):
     h = hashlib.sha256()
@@ -146,7 +151,8 @@ def to_install(iso, disk, log, what, try_it=False):
 def normal_start(disk, log, until):
     """A start that is not to install: its shell, once 'until' has been
     said or the shell's prompt is up"""
-    q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log, sata=True)
+    q = Qemu(KERNEL, INITRD, disk, append=TEXT_MODE, serial=log, sata=True,
+             ram_mib=RAM_MIB)
     try:
         said = q.wait_serial(PROMPT, timeout=180)
         deadline = time.time() + 120
