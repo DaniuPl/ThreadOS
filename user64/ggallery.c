@@ -7,8 +7,12 @@
  * the arrow keys, or a click at either side of it, go to the one
  * before or after, and Back (or Backspace) returns to all of them.
  *
- * Every picture is read by the system's own decoders - PNG, JPEG, GIF,
- * WebP and SVG, the ones the viewer and the browser use - into four
+ * Every picture is read by the system's own decoders - PNG, GIF, WebP
+ * and SVG, the ones the viewer and the browser use - and a JPEG by
+ * libjpeg-turbo, because what is here comes off cameras and phones: it
+ * takes pictures of any size and the progressive ones, and hands one
+ * over at an eighth of its size for hardly more than reading it, which
+ * is what a square needs of twelve megapixels. They are read into four
  * bytes a pixel, and shrunk by averaging every pixel that falls into a
  * pixel of the square: a nearest-neighbour thumbnail of a photograph
  * is noise. A picture is decoded once for its square, one per pass of
@@ -23,6 +27,9 @@
  * or the file's - or the month or the folder; picked with a knot, and
  * moved to the Trash Files keeps.
  *
+ * Started with the path of a picture - which is how Files opens a photo
+ * off a memory card - it shows that one, among those in its folder.
+ *
  * Built against musl: decoding a folder of pictures needs memory given
  * back, which the plain programs' allocator never does.
  */
@@ -31,18 +38,19 @@
 #include "udraw.h"
 #include "ulocale.h"
 #include "upng.h"
-#include "ujpeg.h"
 #include "ugif.h"
 #include "uwebp.h"
 #include "usvg.h"
 #include "uexif.h"
 
 #include <math.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <jpeglib.h>
 
 #define W0 520
 #define H0 380
@@ -58,9 +66,10 @@
 #define PICS_MAX 200
 #define FILE_MAX (24 * 1024 * 1024)
 #define PIXELS_MAX (16 * 1024 * 1024)
+#define JPEG_PIXELS_MAX 120000000L      /* one read at a part of its size */
 #define RESCAN_TICKS 25       /* the folder again: 25 passes of 80 ms */
 
-#define PATH_MAX_G 128       /* a picture's path inside the Gallery folder */
+#define PATH_MAX_G 260       /* a picture's path inside the Gallery folder */
 
 struct pic {
     char name[PATH_MAX_G];    /* "x.png", or "Trips/y.jpg" one folder down */
@@ -83,7 +92,10 @@ static int cw = W0, ch = H0;
 static int scroll;            /* how far the grid has moved up */
 static int open_i = -1;       /* the picture shown on its own, or -1 */
 static struct ud_look l;
-static char gallery[256];     /* its full path */
+static char gallery[512];     /* its full path */
+static int elsewhere;         /* it is not the Gallery folder, but the one
+                                 of a picture this was started with */
+static char asked[PATH_MAX_G];    /* that picture's name */
 
 /* The view of one picture, kept until the picture or the window
    changes: shrinking a photo again on every redraw would be slow */
@@ -138,11 +150,136 @@ static unsigned char *read_file(const char *name, uint32_t size,
     return d;
 }
 
-/* A picture as four bytes a pixel: 0 with a malloc'd 'rgba', or -1;
+/* --- JPEG --- */
+
+struct jpeg_work {
+    struct jpeg_decompress_struct c;
+    struct jpeg_error_mgr mgr;
+    jmp_buf back;                /* where a picture that is broken goes */
+    const unsigned char *d;
+    uint32_t n;
+    int across, down;            /* the box, as the picture lies */
+    unsigned char *out;
+    const char *why;
+};
+
+static void jpeg_gave_up(j_common_ptr c)
+{
+    longjmp(((struct jpeg_work *)c->client_data)->back, 1);
+}
+
+static void jpeg_quiet(j_common_ptr c, int level)
+{
+    (void)c;
+    (void)level;
+}
+
+/* The picture as it was meant to be held: 'turn' is Exif's number for
+   how the camera was (user/uexif.h) */
+static unsigned char *upright(unsigned char *in, int turn, int *w, int *h)
+{
+    int sw = *w, sh = *h, ow = turn >= 5 ? sh : sw, oh = turn >= 5 ? sw : sh;
+    uint32_t *out = malloc((size_t)ow * (size_t)oh * 4);
+    const uint32_t *px = (const uint32_t *)(const void *)in;
+    for (int y = 0; out && y < oh; y++)
+        for (int x = 0; x < ow; x++) {
+            int c = turn >= 5 ? y : x, r = turn >= 5 ? x : y;
+            if (turn == 2 || turn == 3 || turn == 7 || turn == 8)
+                c = sw - 1 - c;
+            if (turn == 3 || turn == 4 || turn == 6 || turn == 7)
+                r = sh - 1 - r;
+            out[(long)y * ow + x] = px[(long)r * sw + c];
+        }
+    free(in);
+    *w = ow;
+    *h = oh;
+    return (unsigned char *)out;
+}
+
+static void jpeg_run(struct jpeg_work *j)
+{
+    struct jpeg_decompress_struct *c = &j->c;
+
+    jpeg_create_decompress(c);
+    jpeg_mem_src(c, j->d, j->n);
+    jpeg_read_header(c, TRUE);
+    c->out_color_space = JCS_EXT_RGBA;
+    /* at a half, a quarter or an eighth of its size when that is still
+       no smaller than the box */
+    c->scale_num = 1;
+    for (c->scale_denom = 8;; c->scale_denom /= 2) {
+        jpeg_calc_output_dimensions(c);
+        if (c->scale_denom == 1 || ((int)c->output_width >= j->across &&
+                                    (int)c->output_height >= j->down))
+            break;
+    }
+    if ((long)c->image_width * c->image_height > JPEG_PIXELS_MAX ||
+        (long)c->output_width * c->output_height > PIXELS_MAX) {
+        j->why = "too large";
+        jpeg_gave_up((j_common_ptr)c);
+    }
+    size_t row = (size_t)c->output_width * 4;
+    j->out = malloc(row * c->output_height);
+    if (!j->out)
+        jpeg_gave_up((j_common_ptr)c);
+    jpeg_start_decompress(c);
+    while (c->output_scanline < c->output_height) {
+        JSAMPROW to = j->out + row * c->output_scanline;
+        jpeg_read_scanlines(c, &to, 1);
+    }
+}
+
+/* (a function of its own, and jpeg_run() another, so that nothing in a
+   register has to outlive the jump back) */
+static __attribute__((noinline)) int jpeg_try(struct jpeg_work *j)
+{
+    if (setjmp(j->back))
+        return -1;
+    jpeg_run(j);
+    return 0;
+}
+
+static int decode_jpeg(const unsigned char *d, uint32_t n, int bw, int bh,
+                       unsigned char **rgba, int *w, int *h, const char **why)
+{
+    struct jpeg_work *j = calloc(1, sizeof(*j));
+    int turn = exif_turn(d, n);
+
+    if (!j)
+        return -1;
+    j->d = d;
+    j->n = n;
+    /* (a quarter turn is made afterwards: the box lies down as well) */
+    j->across = turn >= 5 ? bh : bw;
+    j->down = turn >= 5 ? bw : bh;
+    j->c.err = jpeg_std_error(&j->mgr);
+    j->c.client_data = j;
+    j->mgr.error_exit = jpeg_gave_up;
+    j->mgr.emit_message = jpeg_quiet;
+    int r = jpeg_try(j);
+    unsigned char *out = j->out;
+    *w = (int)j->c.output_width;
+    *h = (int)j->c.output_height;
+    if (j->why)
+        *why = j->why;
+    jpeg_destroy_decompress(&j->c);
+    free(j);
+    if (r < 0) {
+        free(out);
+        return -1;
+    }
+    *rgba = turn > 1 ? upright(out, turn, w, h) : out;
+    return *rgba ? 0 : -1;
+}
+
+/* A picture as four bytes a pixel, for a box of bw by bh (a JPEG larger
+   than that may come out smaller than it is): 0 with a malloc'd 'rgba',
+   or -1;
    and when 'ew' is given, the date in its Exif block there (the year
    0 when there is none) - the file is in memory once either way */
-static int decode(const char *name, uint32_t size, unsigned char **rgba,
-                  int *w, int *h, const char **why, struct exif_when *ew)
+static int decode(const char *name, uint32_t size, int bw, int bh,
+                  unsigned char **rgba, int *w, int *h, const char **why,
+                  struct exif_when *ew)
 {
     uint32_t n = 0;
     unsigned char *d = read_file(name, size, &n);
@@ -174,27 +311,7 @@ static int decode(const char *name, uint32_t size, unsigned char **rgba,
             *why = "too large";
         }
     } else if (n > 3 && d[0] == 0xFF && d[1] == 0xD8) {
-        unsigned int mem_len = 3 * PIXELS_MAX / 2;
-        unsigned char *mem = malloc(mem_len);
-        if (mem && jpeg_decode(d, n, mem, mem_len, w, h, why) == 0 &&
-            (long)*w * *h <= PIXELS_MAX) {
-            unsigned char *out = malloc((size_t)*w * (size_t)*h * 4);
-            if (out) {
-                unsigned char *o = out;
-                for (int y = 0; y < *h; y++)
-                    for (int x = 0; x < *w; x++, o += 4) {
-                        int cr, cg, cb;
-                        jpeg_pixel(x, y, &cr, &cg, &cb);
-                        o[0] = (unsigned char)cr;
-                        o[1] = (unsigned char)cg;
-                        o[2] = (unsigned char)cb;
-                        o[3] = 255;
-                    }
-                *rgba = out;
-                r = 0;
-            }
-        }
-        free(mem);
+        r = decode_jpeg(d, n, bw, bh, rgba, w, h, why);
     } else if (n > 10 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F') {
         int gw = d[6] | d[7] << 8, gh = d[8] | d[9] << 8;
         if (gw > 0 && gh > 0 && (long)gw * gh <= PIXELS_MAX) {
@@ -411,15 +528,25 @@ static int scan(void)
     static char dirs[16][NAME_MAX64 + 1];
     int n = 0, nd = 0;
     struct dirent64 e;
+    struct stat64k st;
+    /* (first, so that it is there however many the folder holds; it may
+       be the one with a name too long for the listing below, too) */
+    if (asked[0] && sys_stat(asked, &st) == 0) {
+        memset(&fresh[0], 0, sizeof(fresh[0]));
+        memcpy(fresh[0].name, asked, sizeof(asked));
+        fresh[0].size = (uint32_t)st.size;
+        n = 1;
+    }
     for (int i = 0; n < PICS_MAX && sys_readdir(i, &e) == 0; i++) {
         if (e.is_dir) {
             /* (a folder whose name starts with a dot is kept out of
                sight on purpose) */
-            if (weave && e.name[0] != '.' && nd < 16)
+            if (weave && !elsewhere && e.name[0] != '.' && nd < 16)
                 memcpy(dirs[nd++], e.name, sizeof(dirs[0]));
             continue;
         }
-        n = add_pic(fresh, n, "", &e);
+        if (strcmp(e.name, asked))
+            n = add_pic(fresh, n, "", &e);
     }
     for (int k = 0; k < nd; k++) {
         char sub[sizeof(gallery) + NAME_MAX64 + 2];
@@ -479,7 +606,8 @@ static int shrink_next(void)
             const char *why;
             struct exif_when ew;
             p->stale = 0;
-            if (decode(p->name, p->size, &rgba, &w, &h, &why,
+            if (decode(p->name, p->size, weave ? tile_w : THUMB,
+                       weave ? tile_h : THUMB, &rgba, &w, &h, &why,
                        weave ? &ew : 0) == 0) {
                 uint32_t *t;
                 int tw, th;
@@ -627,7 +755,7 @@ static void draw_view(void)
         int w, h;
         const char *why;
         const struct pic *p = &pics[open_i];
-        if (decode(p->name, p->size, &rgba, &w, &h, &why, 0) == 0) {
+        if (decode(p->name, p->size, cw, vh, &rgba, &w, &h, &why, 0) == 0) {
             view = shrink(rgba, w, h, cw, vh, l.bg, &view_w, &view_h);
             free(rgba);
         } else {
@@ -915,7 +1043,9 @@ static void group_title(int g, char *t, size_t size)
     int pl = ulocale_language_polish();
     if (wv_by == 2) {
         int f = folder_len(p->name);
-        if (!f)
+        if (!f && elsewhere)
+            snprintf(t, size, "%s", strrchr(gallery, '/') + 1);
+        else if (!f)
             snprintf(t, size, "%s", pl ? "Galeria" : "Gallery");
         else
             snprintf(t, size, "%.*s", f, p->name);
@@ -1152,7 +1282,7 @@ static void wv_draw_bar(const struct gk *k)
 
     int right = cw - WV_BAR_PAD, picked = picked_count();
     trash_x = -1;
-    if (picked) {
+    if (picked && !elsewhere) {
         trash_w = ud_width_l("Move to Trash", UD_SANS, WV_COUNT_PX) + 24;
         trash_x = right - trash_w;
         int by = (WV_BAR_H - WV_BTN_H) / 2;
@@ -1221,7 +1351,7 @@ static void wv_draw_view(const struct gk *k)
         const char *why;
         const struct pic *p = &pics[open_i];
         if (vw > 0 && vh > 0 &&
-            decode(p->name, p->size, &rgba, &w, &h, &why, 0) == 0) {
+            decode(p->name, p->size, vw, vh, &rgba, &w, &h, &why, 0) == 0) {
             view = shrink(rgba, w, h, vw, vh, k->bg, &view_w, &view_h);
             free(rgba);
         }
@@ -1498,7 +1628,7 @@ static void wv_key(int c)
         for (int i = 0; i < npics; i++)
             pics[i].picked = 0;
         say_picked();
-    } else if (c == '\b' && picked_count()) {
+    } else if (c == '\b' && picked_count() && !elsewhere) {
         move_to_trash();
     }
 }
@@ -1515,7 +1645,23 @@ static void wv_said_scan(void)
     print(line);
 }
 
-int main(void)
+/* The folder and the name of a picture given as a whole path */
+static void look_at(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    size_t dir = (size_t)(slash - path);
+    if (!slash[1] || strlen(slash + 1) >= sizeof(asked) ||
+        dir >= sizeof(gallery))
+        return;
+    memcpy(gallery, path, dir);
+    gallery[dir] = 0;
+    if (!dir)
+        strcpy(gallery, "/");
+    strcpy(asked, slash + 1);
+    elsewhere = 1;
+}
+
+int main(int argc, char **argv)
 {
     ud_look(&l);
     if (l.style == UD_STYLE_WEAVE) {
@@ -1551,7 +1697,14 @@ int main(void)
     snprintf(gallery, sizeof(gallery), "%sGallery", home);
     if (sys_chdir(gallery) < 0)
         sys_mkdir(gallery);
+    if (argc > 1 && argv[1][0] == '/')
+        look_at(argv[1]);
     scan();
+    for (int i = 0; elsewhere && i < npics; i++)
+        if (!strcmp(pics[i].name, asked)) {
+            open_i = i;
+            say("[gallery] open %s\n", asked);
+        }
     if (weave)
         wv_said_scan();
     if (weave)

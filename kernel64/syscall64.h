@@ -306,6 +306,8 @@ struct machstat64 {
 #define VOL64_WRITE  6   /* a2=path, a3=buf, a4=len -> 0/-1 (a whole file) */
 #define VOL64_MKDIR  7   /* a2=path -> 0/-1 */
 #define VOL64_UNLINK 8   /* a2=path -> 0/-1 */
+#define VOL64_MEDIA  9   /* a2=index, a3=&struct media_info, a4=count what is
+                            free -> 1/0 (kernel/include/media.h) */
 
 /* --- Files with no 63-byte or 4 GiB ceilings (docs/tfs4-plan.md) ---
  * The calls before these keep their shapes for programs already built;

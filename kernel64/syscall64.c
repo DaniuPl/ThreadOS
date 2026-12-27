@@ -62,6 +62,7 @@
 #include "../kernel/include/rtc.h"
 #include "../kernel/include/random.h"
 #include "../kernel/include/vol.h"
+#include "../kernel/include/media.h"
 #include "../kernel/include/fat.h"
 
 #define USER_AUTH_WINDOW_TICKS 30000u
@@ -313,6 +314,17 @@ static int64_t volume_call(uint64_t op, uint64_t a2, uint64_t a3, uint64_t a4)
     if (op == VOL64_UMOUNT) {
         vol_umount();
         return 0;
+    }
+    if (op == VOL64_MEDIA) {
+        /* Filled before it is copied out, and its own to lock: the case
+           below calls this without the volumes held */
+        struct media_info said;
+        if (!paging64_user_writable(a3, sizeof(said)))
+            return -1;
+        if (media_info((int)a2, &said, a4 != 0) != 1)
+            return 0;
+        memcpy((void *)(uintptr_t)a3, &said, sizeof(said));
+        return 1;
     }
     if (op > VOL64_UNLINK || text_from_ring3(a2, path, sizeof(path)) < 0)
         return -1;
@@ -2647,6 +2659,10 @@ static void handle(struct regs *r)
     case SYS64_VOLUME:
         /* the one FAT volume and the disk pointed at for it: not while
            an install step or another program works on them (fat_hold) */
+        if (a1 == VOL64_MEDIA) {
+            r->rax = (uint64_t)(int64_t)volume_call(a1, a2, a3, a4);
+            return;
+        }
         fat_hold();
         r->rax = (uint64_t)(int64_t)volume_call(a1, a2, a3, a4);
         fat_let_go();

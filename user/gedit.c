@@ -44,7 +44,7 @@
 #define PAD 4
 #define TEXT_X 40             /* a line's first column: the margin and a gap */
 #define STATUS_H 24
-#define NAME_MAX 63
+#define NAME_MAX 255
 
 static char text[MAXL][MAXC + 1];
 static int  llen[MAXL];
@@ -508,7 +508,7 @@ static void retitle(void)
     if (fname[0]) {
         t[p++] = ':';
         t[p++] = ' ';
-        for (int i = 0; fname[i] && p < 62; i++)
+        for (int i = 0; fname[i] && p < (int)sizeof(t) - 1; i++)
             t[p++] = fname[i];
     }
     t[p] = '\0';
@@ -710,7 +710,8 @@ static void draw(int win)
                                            : "Find: ";
         for (int i = 0; q[i]; i++)
             line[p++] = q[i];
-        for (int i = 0; i < alen; i++)
+        /* (the end of a long one, where the typing is) */
+        for (int i = alen > 60 ? alen - 60 : 0; i < alen; i++)
             line[p++] = answer[i];
         line[p++] = '_';
     } else {

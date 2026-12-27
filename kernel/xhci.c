@@ -528,8 +528,28 @@ static int take_comp(int slot, int dci, struct comp *out)
    anybody would notice a core kept busy */
 #define YIELD_TICKS 3
 
+/* Context number 'i' in a set: zero is the control context (in the
+   input set only), then the device one, then the endpoints */
+static uint32_t *info(uint8_t *set, int i)
+{
+    return (uint32_t *)(set + (uintptr_t)i * (uintptr_t)ctx_size);
+}
+
+/* Is the socket this slot's device hangs from empty? Read off the
+   controller, which learns it the moment a device is pulled out. (What
+   hangs from a hub is known only to the hub: its socket is not.) */
+static int pulled_out(int slot)
+{
+    uint32_t port = info(dev_ctx[slot - 1], 0)[1] >> 16 & 0xFF;
+    return port && (int)port <= nports &&
+           !(rd(port_reg((int)port - 1)) & PORT_CCS);
+}
+
 /* Waits for one of this slot's transfers, filing everybody else's on
-   the way rather than dropping them. */
+   the way rather than dropping them. A device that is not there any
+   more is not waited for: a stick pulled out while a file was written
+   to it held up everybody who wanted it, or the lock its writer had,
+   for five seconds a command. */
 static int wait_slot(int slot, struct comp *out, uint32_t ms)
 {
     uint32_t start = pit_ticks();
@@ -551,7 +571,13 @@ static int wait_slot(int slot, struct comp *out, uint32_t ms)
            took to install the system onto a stick. Only an answer later than a few ticks - a
            network card with nothing to say for five seconds - is
            waited for asleep, so that it keeps no core busy. */
-        if (++spins <= 200 || !task_scheduler_ready())
+        if (++spins <= 200) {
+            io_wait();
+            continue;
+        }
+        if (pulled_out(slot))
+            break;
+        if (!task_scheduler_ready())
             io_wait();
         else if (pit_ticks() - start < YIELD_TICKS)
             task_sleep(0);
@@ -698,13 +724,6 @@ static const char *code_name(int code)
 static void clear_halt(int slot, int ep_addr);
 
 /* --- device and endpoint contexts ------------------------------------ */
-
-/* Context number 'i' in a set: zero is the control context (in the
-   input set only), then the device one, then the endpoints */
-static uint32_t *info(uint8_t *set, int i)
-{
-    return (uint32_t *)(set + (uintptr_t)i * (uintptr_t)ctx_size);
-}
 
 /* An endpoint's number in a context: zero has 1, further IN ones have
    2n+1 and OUT ones 2n. The direction is part of the number, because

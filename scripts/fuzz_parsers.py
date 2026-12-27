@@ -8,9 +8,10 @@ the kernel's HID report descriptor reader (hid.c), because a descriptor
 comes from whatever is plugged in, and its GATT client (gatt.c), which
 asks a Bluetooth keyboard where its reports are, the kernel's WPA2 handshake (wpa.c)
 and 802.11 frame reader (wlan.c), because their frames come from the air,
-TFS4 (tfs4.c, the ext2 format), because a disk is somebody else's too, Mbed TLS's certificate and key
-parsers, which curl hands whatever a server sends, and the ARM64
-kernel's device tree reader (kernelarm64/fdt.c), because the tree is
+TFS4 (tfs4.c, the ext2 format), because a disk is somebody else's too,
+FAT (fat.c), because a stick is opened by being plugged in,
+Mbed TLS's certificate and key parsers, which curl hands whatever a
+server sends, and the ARM64 kernel's device tree reader (kernelarm64/fdt.c), because the tree is
 the firmware's and the firmware is somebody else's - and GLib, under
 WebKit's processes, with its own fuzzers: key files, GVariant in text
 and binary, URIs, dates, bookmark files (its XML), UTF-8, D-Bus
@@ -845,6 +846,147 @@ def build_tfs4(workdir):
           os.path.join(tree, "kernel", "tfs4.c"),
           os.path.join(tree, "kernel", "bcache.c")], "the TFS4 harness")
     return binary
+
+
+def build_fat(workdir):
+    """The kernel's fat.c with stand-ins for the block layer, the clock
+    and the lock"""
+    tree = os.path.join(workdir, "fat")
+    inc = os.path.join(tree, "kernel", "include")
+    os.makedirs(inc)
+    for name in ("fat.h", "fs.h", "rtc.h"):
+        shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
+    shutil.copy(os.path.join(ROOT, "kernel", "fat.c"),
+                os.path.join(tree, "kernel"))
+    stubs = {
+        "blk.h": "#include <stdint.h>\nint blk_present(void);\n"
+                 "int blk_current(void);\nvoid blk_rewritten(int d);\n"
+                 "int blk_read_on(int d, uint32_t lba, uint32_t n, void *buf);\n"
+                 "int blk_write_on(int d, uint32_t lba, uint32_t n,"
+                 " const void *buf);\n",
+        "string.h": "#include <string.h>\n",
+        "kmutex.h": "#pragma once\nstruct kmutex { void *owner; };\n"
+                    "#define KMUTEX_INIT(n) { 0 }\n"
+                    "void kmutex_lock(struct kmutex *m);\n"
+                    "void kmutex_unlock(struct kmutex *m);\n"
+                    "int kmutex_mine(struct kmutex *m);\n",
+    }
+    for name, text in stubs.items():
+        with open(os.path.join(inc, name), "w") as f:
+            f.write(text)
+    binary = os.path.join(workdir, "fatharness")
+    must(["gcc", *SAN, "-w", "-I", os.path.join(tree, "kernel"), "-o", binary,
+          os.path.join(FUZZ, "fat_harness.c"),
+          os.path.join(tree, "kernel", "fat.c")], "the FAT harness")
+    return binary
+
+
+# (mtools believes the locale about the letters it is given)
+MTOOLS = dict(os.environ, LC_ALL="C.UTF-8", MTOOLS_SKIP_CHECK="1")
+
+
+def fat_image(path, bits, kib, spc, label="CARD"):
+    with open(path, "wb") as f:
+        f.truncate(kib * 1024)
+    subprocess.run(["mkfs.fat", "-F", str(bits), "-s", str(spc), "-n", label,
+                    path], check=True, capture_output=True)
+
+
+def fat_seeds(workdir):
+    """Small volumes of each kind made by mkfs.fat and filled by mtools:
+    folders, long names in several alphabets, a file of many clusters"""
+    if not shutil.which("mkfs.fat") or not shutil.which("mcopy"):
+        return []
+    tree = os.path.join(workdir, "fat-tree")
+    os.makedirs(os.path.join(tree, "dir", "Zdj\u0119cia z wakacji", "deep"))
+    for name, data in (
+            ("README.TXT", b"short\n"),
+            ("dir/a longer name.txt", b"a file with a long name\n" * 40),
+            ("dir/Zdj\u0119cia z wakacji/\u0141\u00f3d\u017a 01.jpeg",
+             bytes(range(256)) * 30),
+            ("dir/Zdj\u0119cia z wakacji/deep/empty", b"")):
+        with open(os.path.join(tree, name), "wb") as f:
+            f.write(data)
+    seeds = []
+    for bits, kib, spc in ((12, 96, 1), (12, 160, 4), (16, 2200, 1),
+                           (32, 128, 1)):
+        img = os.path.join(workdir, "fat-seed.img")
+        fat_image(img, bits, kib, spc)
+        subprocess.run(["mcopy", "-s", "-i", img,
+                        os.path.join(tree, "README.TXT"),
+                        os.path.join(tree, "dir"), "::/"],
+                       check=True, env=MTOOLS)
+        with open(img, "rb") as f:
+            seeds.append(f.read())
+    return seeds
+
+
+def fat_model(binary, workdir):
+    """What fat.c writes, judged from outside: thousands of random
+    operations on volumes of every kind, one or two at a time, and some
+    that fill up. fsck.fat has to find nothing to fix, and mtools has to
+    find exactly the files the harness's own model ends with."""
+    if not shutil.which("mkfs.fat") or not shutil.which("mcopy"):
+        return [("fat", "dosfstools and mtools are not installed")]
+    kinds = [(12, 15000, 8), (12, 30000, 16), (16, 16384, 1),
+             (16, 204800, 16), (32, 40960, 1), (32, 307200, 8)]
+    wrong = []
+    for seed in range(1, max(4, CASES // 8) + 1):
+        full = seed % 4 == 0
+        use = [(12, 1900, 1) if seed % 8 else (16, 16384, 4)] if full else \
+            [kinds[seed % 6]] + ([kinds[(seed + 2) % 6]] if seed % 3 == 0
+                                 else [])
+        images = []
+        for i, kind in enumerate(use):
+            images.append(os.path.join(workdir, "fat-model%d.img" % i))
+            fat_image(images[-1], *kind)
+        what = "seed %d on %s" % (seed, use)
+        run = subprocess.run([binary, "--model-full" if full else "--model",
+                              str(seed), "5000"] + images,
+                             capture_output=True, timeout=300)
+        said = run.stdout.decode("utf-8", errors="replace")
+        if run.returncode:
+            wrong.append((what, said[-500:] + run.stderr.decode(
+                errors="replace")[-2000:]))
+            continue
+        want = [{} for _ in use]
+        for line in said.splitlines():
+            how, vol, size, crc, path = (line.split(" ", 4) + [""] * 5)[:5]
+            if how in ("dir", "file"):
+                # mtools shows a character of two UTF-16 units as "__"
+                want[int(vol)][path.replace("\U0001F4F7", "__")] = \
+                    "dir" if how == "dir" else (int(size), crc)
+        for i, img in enumerate(images):
+            fsck = subprocess.run(["fsck.fat", "-n", img],
+                                  capture_output=True, text=True)
+            if fsck.returncode:
+                wrong.append((what, fsck.stdout[-800:]))
+            out = os.path.join(workdir, "fat-out")
+            shutil.rmtree(out, ignore_errors=True)
+            os.mkdir(out)
+            subprocess.run(["mcopy", "-s", "-n", "-i", img, "::/*", out],
+                           capture_output=True, env=MTOOLS)
+            have = {}
+            for top, dirs, files in os.walk(out):
+                for name in dirs:
+                    have[os.path.join(top, name)[len(out):]] = "dir"
+                for name in files:
+                    with open(os.path.join(top, name), "rb") as f:
+                        data = f.read()
+                    have[os.path.join(top, name)[len(out):]] = \
+                        (len(data), "%08x" % zlib.crc32(data))
+            if have != want[i]:
+                differ = [p for p in set(have) | set(want[i])
+                          if have.get(p) != want[i].get(p)]
+                wrong.append((what, "%d of %d files differ from what mtools "
+                              "finds: %s" % (len(differ), len(want[i]),
+                                             sorted(differ)[:5])))
+        with open(images[0], "rb") as f:
+            whole = f.read()
+        if any("__" in p for p in want[0]) and \
+                "\U0001F4F7".encode("utf-16-le") not in whole:
+            wrong.append((what, "a camera is not written as its two units"))
+    return wrong
 
 
 def tfs4_seeds(workdir):
@@ -2579,7 +2721,7 @@ def seeds(workdir):
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     from ptest import JPEG_IMAGE           # noqa: E402 - it lives there
     out["jpeg"].append(JPEG_IMAGE)
-    out["exif"] += [e for e, _ in exif_samples()]
+    out["exif"] += [e for e, _, _ in exif_samples()]
     # a schedule, its first eight bytes the minute its times count from,
     # and a record of when its tasks ran
     out["sched"] += [
@@ -2600,10 +2742,11 @@ def seeds(workdir):
 
 def exif_samples():
     """Pictures with an Exif date, as (file, what Pillow reads as their
-    date or None): a JPEG, a PNG and a WebP, each in both byte orders,
-    with the date where cameras put it, only where an editor puts it,
-    both (the camera's wins), a camera with no clock set (the next tag
-    then), and none at all"""
+    date or None, and as the way up a JPEG is): a JPEG, a PNG and a WebP,
+    each in both byte orders, with the date where cameras put it, only
+    where an editor puts it, both (the camera's wins), a camera with no
+    clock set (the next tag then), and none at all; and turned each of
+    the eight ways, and one that does not exist"""
     from PIL import Image
     import io
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -2615,6 +2758,8 @@ def exif_samples():
              ({}, {0x9003: "0000:00:00 00:00:00", 0x9004: "2028:07:04 12:00:00"}),
              ({0x010F: "Maker", 0x0110: "Model 7"}, {0x9003: "    :  :     :  :  "}),
              (None, None)]
+    kinds += [({0x010F: "Maker", 0x0112: way}, {0x9003: "2030:06:11 15:04:05"})
+              for way in range(1, 10)]
     out = []
     im = Image.new("RGB", (24, 16), (40, 90, 200))
     for big in (False, True):
@@ -2634,7 +2779,8 @@ def exif_samples():
                           read.get_ifd(0x8769).get(0x9004), read.get(0x0132)):
                     if want is None and exif_date_valid(v):
                         want = v
-                out.append((data, want))
+                way = read.get(0x0112, 1) if fmt == "JPEG" else 1
+                out.append((data, want, way if way in range(1, 9) else 1))
     return out
 
 
@@ -2654,15 +2800,15 @@ def exif_whens(binary):
     """The Gallery's Exif dates against Pillow's reading of the same
     files: the ones that came out different"""
     wrong = []
-    for i, (data, want) in enumerate(exif_samples()):
+    for i, (data, want, way) in enumerate(exif_samples()):
         path = os.path.join(os.path.dirname(binary), "sample.exif")
         with open(path, "wb") as f:
             f.write(data)
         run = subprocess.run([binary, "exifwhen", path], capture_output=True,
                              text=True, timeout=30)
-        got = run.stdout.strip()
-        if got != (want or "none"):
-            wrong.append("sample %d: got %s, want %s" % (i, got, want))
+        got = run.stdout.split("\n")[:2]
+        if got != [want or "none", str(way)]:
+            wrong.append("sample %d: got %s, want %s, %d" % (i, got, want, way))
     return wrong
 
 
@@ -3523,6 +3669,25 @@ def cookie_dates(binary, rng):
         ([("(count)", len(got), len(want))] if len(got) != len(want) else [])
 
 
+def mutate_disk(data, rng):
+    """Damage where it is met: most of a volume is free space, so the
+    bytes changed are in sectors that hold something - and half the time
+    in the first ones, the numbers everything else is counted from"""
+    b = bytearray(data)
+    if not rng.randrange(20):
+        return mutate(data, rng)
+    held = [i for i in range(0, len(b), 512) if any(b[i:i + 512])]
+    for _ in range(rng.randrange(1, 9)):
+        at = rng.choice(held[:4] if not rng.randrange(4) else held)
+        end = min(at + (64 if not at else 512), len(b))
+        value = rng.choice([0, 1, 2, 0x0F, 0x10, 0x7F, 0x80, 0xE5, 0xF8, 0xFF,
+                            rng.randrange(256)])
+        first = rng.randrange(at, end)
+        for i in range(first, min(first + rng.choice((1, 1, 1, 2, 4)), end)):
+            b[i] = value
+    return bytes(b)
+
+
 def mutate(data, rng):
     """Corrupting the data: truncation, byte changes, insertions, extreme
     lengths."""
@@ -3575,6 +3740,7 @@ def main():
         mbinaries["wpa"] = build_wpa(workdir)
         mbinaries["wlan"] = build_wlan(workdir)
         mbinaries["tfs4"] = build_tfs4(workdir)
+        mbinaries["fat"] = build_fat(workdir)
         mbinaries["btkind"] = build_btkind(workdir)
         fbinary = build_fdt(workdir)
         corpus = seeds(workdir)
@@ -3584,6 +3750,7 @@ def main():
         corpus["wpa"] = wpa_seeds()
         corpus["wlan"] = wlan_seeds()
         corpus["tfs4"] = tfs4_seeds(workdir)
+        corpus["fat"] = fat_seeds(workdir)
         corpus["btkind"] = btkind_seeds()
         corpus["fdt"] = [t for _, t, want in FDT_TREES
                          if want.startswith("r=0")]
@@ -3607,6 +3774,11 @@ def main():
         print("  TFS4's writing against e2fsck: %d wrong" % len(wrong))
         for what, why in wrong:
             failures.append(("tfs4e2fsck", what, why))
+        wrong = fat_model(mbinaries["fat"], workdir)
+        print("  FAT's writing against fsck.fat and mtools: %d wrong"
+              % len(wrong))
+        for what, why in wrong:
+            failures.append(("fatmodel", what, why))
         wrong = tfs4_crash_points(mbinaries["tfs4"], workdir,
                                   corpus["tfs4"])
         print("  TFS4 switched off mid-way against e2fsck: %d wrong"
@@ -3622,7 +3794,7 @@ def main():
         for b in bad:
             failures.append(("pngpixels", b, "the pixels differ"))
         bad = exif_whens(binary)
-        print("  Exif dates against Pillow's reading of them: %d wrong"
+        print("  Exif dates and ways up against Pillow's reading: %d wrong"
               % len(bad))
         for b in bad:
             failures.append(("exifwhen", b, "the dates differ"))
@@ -3682,7 +3854,8 @@ def main():
         for parser, base in corpus.items():
             crashes = 0
             for i in range(CASES):
-                data = mutate(rng.choice(base), rng)
+                data = (mutate_disk if parser == "fat" else mutate)(
+                    rng.choice(base), rng)
                 path = os.path.join(workdir, "case.bin")
                 with open(path, "wb") as f:
                     f.write(data)

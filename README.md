@@ -423,7 +423,9 @@ what bringing one in involves.
 - **Storage:** TFS3, our own filesystem (directories, files up to
   64 MiB), and FAT12/16/32 with long names; SATA and NVMe disks, USB
   sticks, and SD cards in readers that follow the SD Host Controller
-  standard.
+  standard. A FAT stick or card that is plugged in is the folder
+  `/media/NAME` for every program and a place in Files; exFAT (what
+  cards of 64 GB and more come with) and NTFS are named, but not read.
 - **Network and security:**
   - ARP, IPv4, ICMP, UDP, TCP, DHCP and DNS
   - TLS 1.3 with X.509 validation

@@ -1,19 +1,17 @@
 /* FAT12/16/32
  *
- * This is the one filesystem here that is not ours, and it is here for
- * exactly one reason: the EFI system partition. Firmware reads FAT and
- * reads nothing else, so a boot loader anywhere else will never be
- * started - and installing this system next to another one means
- * writing into a FAT partition that already exists, already has
- * somebody else's loader in it, and has to keep working afterwards.
+ * The filesystem here that is not ours. It came for the EFI system
+ * partition: firmware reads FAT and reads nothing else, so a boot loader
+ * anywhere else will never be started - and installing this system next
+ * to another one means writing into a FAT partition that already exists,
+ * already has somebody else's loader in it, and has to keep working
+ * afterwards. It stayed for sticks and memory cards, which are FAT
+ * because everything reads it: under /media (kernel/media.c) they are
+ * folders like any other, so files on them are opened, written a piece
+ * at a time, renamed and removed.
  *
- * That is the whole shape of what follows. Reading is complete.
- * Writing does what an installer needs - a directory, a file, its
- * contents - and nothing else: nothing here formats, nothing here
- * moves anybody's files, nothing here rewrites a structure it did not
- * have to touch. Every write goes to all copies of the allocation
- * table, because the system that boots this machine tomorrow may read
- * either one.
+ * Every write goes to all copies of the allocation table, because the
+ * system that reads this volume tomorrow may read either one.
  *
  * The layout, in order: the boot sector, then the reserved sectors,
  * then N copies of the allocation table, then - only on FAT12 and
@@ -27,6 +25,7 @@
  */
 
 #include "include/fat.h"
+#include "include/fs.h"
 #include "include/blk.h"
 #include "include/string.h"
 #include "include/rtc.h"
@@ -43,7 +42,31 @@
 #define ATTR_ARCH   0x20
 #define ATTR_LFN    0x0F
 
-static struct {
+/* --- The volumes worked on --------------------------------------------
+ *
+ * There used to be one, which was right while the one thing read was the
+ * EFI partition. Copying photos from a card to a stick asks for a piece
+ * of one and then a piece of the other, hundreds of times: with one
+ * volume, every step wrote back and forgot everything held of the one
+ * and read the other's boot sector and tables again.
+ *
+ * So a few are held at once, each with its own buffers, and 'v' is the
+ * one the functions below work on. Which that is changes in two ways:
+ * fat_mount_on, as ever, makes a volume THE mounted one until it is let
+ * go of (the installer, SYS64_VOLUME, the shell's 'fat'); fat_turn_to
+ * and fat_turn_back point at another for the length of one piece of work
+ * and leave the mounted one mounted (kernel/media.c). One volume is
+ * never held twice: two sets of the same table would undo each other's
+ * writes.
+ */
+#define FAT_VOLS 3             /* the mounted one, and two copied between */
+#define FAT_HELD 4             /* sectors of the table held for changing */
+#define TAB_SECTORS 32         /* and read ahead of a walk along it */
+#define DIR_HELD 128           /* directory sectors held */
+#define RUN_SECTORS 128
+#define FAT_NONE 0xFFFFFFFFu
+
+struct volume {
     int type;                  /* 12, 16, 32; 0 = nothing mounted */
     uint32_t base;             /* the partition's first sector */
     uint32_t sec_per_clus;
@@ -58,46 +81,112 @@ static struct {
     uint32_t clusters;         /* how many data clusters exist */
     uint32_t total_sectors;
     uint32_t fsinfo;           /* FAT32: absolute LBA, 0 = none */
+    int fsinfo_said;           /* and it says "unknown" already */
     uint32_t hint;             /* where to start looking for a free cluster */
+    uint32_t free_clus;        /* counted, or FAT_NONE while it is not */
+    uint32_t serial;           /* the number its formatter gave it */
     char label[12];
-} v;
+
+    /* Which disk this filesystem lies on.
+     *
+     * A FAT does not have to be on the disk the rest of the system is
+     * using: the usual case for it is a stick in the socket while TFS
+     * runs on the machine's own disk. So every read and write of this
+     * filesystem goes through the two functions below, which name its
+     * disk to the block layer and leave the disk in use where it is -
+     * looking at a stick must not move what the filesystem is reading,
+     * on this core or another.
+     *
+     * -1 means "whatever is in use", which is what every caller wanted
+     * while there was only ever one disk in play.
+     */
+    int disk;
+    int lost;                  /* it went away in the middle of the work */
+    uint64_t turn;             /* when it was last turned to */
+
+    struct {
+        uint32_t rel;          /* which sector of the table, or FAT_NONE */
+        uint64_t used;         /* when it was last touched; 0 = empty */
+        int dirty;
+        uint8_t buf[SECTOR];
+    } held[FAT_HELD];
+    uint32_t tab_rel, tab_n;   /* what 'tabs' holds of the table */
+    uint32_t tab_next;         /* the sector a walk along it asks for next */
+    uint32_t dir_lba[DIR_HELD];    /* what each sector of 'dirs' is; 0 = none */
+    uint32_t run_lba, run_n;       /* what waits in 'runs' to be written */
+    uint32_t seen_lba, seen_n;     /* what 'seen' holds of files' data */
+};
 
 /* Buffers that must not be one buffer. The allocation table, a
-   directory sector and a sector of file data are in use at the same
-   moment: a file being written walks the table while its directory
-   entry is half-built. The table's sectors (below) and the directory
-   sector are caches, and each remembers which sector it holds - that
-   is what keeps walking a directory from re-reading the same sector
-   for every entry in it. */
-static uint8_t dirbuf[SECTOR] __attribute__((aligned(16)));
+   directory sector and a file's data are in use at the same moment: a
+   file being written walks the table while its directory entry is
+   half-built. Directory sectors are kept, because a path is looked up
+   from the root for every question asked about a file, and a stick
+   takes a third of a millisecond to hand out any sector.
+
+   'runs' and 'seen' are aligned to their own size because an xHCI
+   controller may not have one TRB cross a 64 KiB line, and the driver
+   splits a transfer there: a split inside such a buffer would not fall
+   on a whole packet of a SuperSpeed stick, and a short packet in the
+   middle of the data ends the data for the device. */
+static uint8_t runs[FAT_VOLS][RUN_SECTORS * SECTOR]
+    __attribute__((aligned(65536)));
+static uint8_t seen[FAT_VOLS][RUN_SECTORS * SECTOR]
+    __attribute__((aligned(65536)));
+static uint8_t dirs[FAT_VOLS][DIR_HELD][SECTOR] __attribute__((aligned(4096)));
+static uint8_t tabs[FAT_VOLS][TAB_SECTORS * SECTOR]
+    __attribute__((aligned(4096)));
+static struct volume vols[FAT_VOLS] = {
+    { .disk = -1 }, { .disk = -1 }, { .disk = -1 }
+};
+static struct volume *v = vols;
+static struct volume *mounted = vols;  /* fat_mount_on's */
+static uint64_t turns;
+
 static uint8_t datbuf[SECTOR] __attribute__((aligned(16)));
 static uint8_t bsbuf[SECTOR] __attribute__((aligned(16)));
-static uint32_t dirbuf_lba;              /* 0 = nothing valid in dirbuf */
+static uint8_t dirread[8 * SECTOR] __attribute__((aligned(4096)));
+/* the directory sector dir_load brought last */
+static uint8_t *dirbuf = dirs[0][0];
 
-/* Which disk this filesystem lies on.
- *
- * A FAT does not have to be on the disk the rest of the system is
- * using: the usual case for it is a stick in the socket while TFS runs
- * on the machine's own disk. So every read and write of this
- * filesystem goes through the two functions below, which name its disk
- * to the block layer and leave the disk in use where it is - looking at
- * a stick must not move what the filesystem is reading, on this core or
- * another.
- *
- * -1 means "whatever is in use", which is what every caller wanted
- * while there was only ever one disk in play.
- */
-static int fat_disk = -1;
+/* Something a program was told is written did not reach the disk: said
+   once, to whoever asks next (fat_write_lost) */
+static int write_lost;
+
+/* Changes made by path (fat_changes) */
+static uint32_t path_changes;
+
+static int volume_disk(const struct volume *x)
+{
+    return x->disk >= 0 ? x->disk : blk_current();
+}
+
+static int overlap(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
+{
+    return an && bn && a < b + bn && b < a + an;
+}
+
+static int run_flush(void);
 
 static int fat_bread(uint32_t lba, uint32_t n, void *buf)
 {
-    return blk_read_on(fat_disk >= 0 ? fat_disk : blk_current(), lba, n, buf);
+    /* what is waiting to be written there comes first */
+    if (v->lost || (overlap(lba, n, v->run_lba, v->run_n) && run_flush() < 0))
+        return -1;
+    return blk_read_on(volume_disk(v), lba, n, buf);
 }
 
 static int fat_bwrite(uint32_t lba, uint32_t n, const void *buf)
 {
-    return blk_write_on(fat_disk >= 0 ? fat_disk : blk_current(), lba, n,
-                        buf);
+    /* What is held of these sectors is not what they will say */
+    if (overlap(lba, n, v->seen_lba, v->seen_n))
+        v->seen_n = 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (v->dir_lba[(lba + i) % DIR_HELD] == lba + i)
+            v->dir_lba[(lba + i) % DIR_HELD] = 0;
+    if (v->lost)
+        return -1;
+    return blk_write_on(volume_disk(v), lba, n, buf);
 }
 
 /* --- A file's sectors, gathered into runs ----------------------------
@@ -111,24 +200,20 @@ static int fat_bwrite(uint32_t lba, uint32_t n, const void *buf)
  * The clusters a new file is given mostly follow one another on the
  * disk - the free ones are handed out in order - so their sectors are
  * gathered here for as long as they do and go out as one command. The
- * largest cluster a mount accepts (128 sectors) fits whole.
- *
- * Aligned to its own size because an xHCI controller may not have one
- * TRB cross a 64 KiB line, and the driver splits a transfer there: a
- * split inside this buffer would not fall on a whole packet of a
- * SuperSpeed stick, and a short packet in the middle of the data ends
- * the data for the device.
+ * largest cluster a mount accepts (128 sectors) fits whole. A program
+ * writes four kilobytes at a time at most, so what it writes gathers
+ * here too, and stays until the run is full, something else is written,
+ * the file is closed or a moment passes (fat_file_sync).
  */
-#define RUN_SECTORS 128
-static uint8_t runbuf[RUN_SECTORS * SECTOR] __attribute__((aligned(65536)));
-static uint32_t run_lba, run_n;
-
 static int run_flush(void)
 {
-    uint32_t n = run_n;
+    uint32_t n = v->run_n;
 
-    run_n = 0;
-    return n ? fat_bwrite(run_lba, n, runbuf) : 0;
+    v->run_n = 0;
+    if (!n || fat_bwrite(v->run_lba, n, runs[v - vols]) == 0)
+        return 0;
+    write_lost = 1;
+    return -1;
 }
 
 /* Room for 'n' sectors (at most a cluster) bound for lba onwards, at
@@ -136,13 +221,16 @@ static int run_flush(void)
    continue it, or would not fit. */
 static uint8_t *run_room(uint32_t lba, uint32_t n)
 {
-    if (run_n && (run_lba + run_n != lba || run_n + n > RUN_SECTORS) &&
+    if (v->run_n && (v->run_lba + v->run_n != lba ||
+                     v->run_n + n > RUN_SECTORS) &&
         run_flush() < 0)
         return 0;
-    if (!run_n)
-        run_lba = lba;
-    uint8_t *p = runbuf + run_n * SECTOR;
-    run_n += n;
+    if (!v->run_n)
+        v->run_lba = lba;
+    if (overlap(lba, n, v->seen_lba, v->seen_n))
+        v->seen_n = 0;
+    uint8_t *p = runs[v - vols] + v->run_n * SECTOR;
+    v->run_n += n;
     return p;
 }
 
@@ -210,45 +298,68 @@ static void copy_name(char *dst, const char *src, int max)
  * sector each. The sector used longest ago is the one let go.
  */
 
-#define FAT_HELD 4
-#define FAT_NONE 0xFFFFFFFFu
-static struct {
-    uint32_t rel;                /* which sector of the table, or FAT_NONE */
-    uint64_t used;               /* when it was last touched; 0 = empty */
-    int dirty;
-    uint8_t buf[SECTOR];
-} held[FAT_HELD];
 /* Counts every touch, and 0 means "empty": 32 bits would come back to
    0 after a few thousand free-space counts of a large volume, and a
    sector still dirty would then look free */
 static uint64_t held_clock;
 
-static void fat_drop(void)
+/* The volume forgotten: nothing is mounted there any more */
+static void drop(struct volume *x)
 {
-    for (int i = 0; i < FAT_HELD; i++) {
-        held[i].rel = FAT_NONE;
-        held[i].used = 0;
-        held[i].dirty = 0;
-    }
+    memset(x, 0, sizeof(*x));
+    x->disk = -1;
+    x->free_clus = FAT_NONE;
+    x->tab_next = FAT_NONE;
+    for (int i = 0; i < FAT_HELD; i++)
+        x->held[i].rel = FAT_NONE;
 }
 
 /* Every copy of the table gets it, because the system that boots this
    machine tomorrow may read either one */
 static int write_back(int i)
 {
-    for (uint32_t k = 0; k < v.nfats; k++)
-        if (fat_bwrite(v.fat_start + k * v.fat_sectors + held[i].rel, 1,
-                       held[i].buf) < 0)
+    uint32_t rel = v->held[i].rel;
+
+    if (rel >= v->tab_rel && rel < v->tab_rel + v->tab_n)
+        memcpy(tabs[v - vols] + (rel - v->tab_rel) * SECTOR, v->held[i].buf,
+               SECTOR);
+    for (uint32_t k = 0; k < v->nfats; k++)
+        if (fat_bwrite(v->fat_start + k * v->fat_sectors + rel, 1,
+                       v->held[i].buf) < 0) {
+            write_lost = 1;
             return -1;
-    held[i].dirty = 0;
+        }
+    v->held[i].dirty = 0;
     return 0;
 }
 
 static int fat_flush(void)
 {
     for (int i = 0; i < FAT_HELD; i++)
-        if (held[i].dirty && held[i].rel != FAT_NONE && write_back(i) < 0)
+        if (v->held[i].dirty && v->held[i].rel != FAT_NONE &&
+            write_back(i) < 0)
             return -1;
+    return 0;
+}
+
+/* Table sector 'rel' into 'buf'. Walking along the table - counting
+   what is free, looking for a free cluster on a stick nearly full -
+   asks for every sector of it in turn, thousands on a large card, so
+   from the second one in a row they are read many at a time. */
+static int tab_read(uint32_t rel, uint8_t *buf)
+{
+    if (rel < v->tab_rel || rel >= v->tab_rel + v->tab_n) {
+        uint32_t n = rel == v->tab_next ? v->fat_sectors - rel : 1;
+        if (n > TAB_SECTORS)
+            n = TAB_SECTORS;
+        v->tab_n = 0;
+        if (fat_bread(v->fat_start + rel, n, tabs[v - vols]) < 0)
+            return -1;
+        v->tab_rel = rel;
+        v->tab_n = n;
+    }
+    v->tab_next = rel + 1;
+    memcpy(buf, tabs[v - vols] + (rel - v->tab_rel) * SECTOR, SECTOR);
     return 0;
 }
 
@@ -259,24 +370,24 @@ static int fat_load(uint32_t rel)
     int old = 0;
 
     for (int i = 0; i < FAT_HELD; i++) {
-        if (held[i].used && held[i].rel == rel) {
-            held[i].used = ++held_clock;
+        if (v->held[i].used && v->held[i].rel == rel) {
+            v->held[i].used = ++held_clock;
             return i;
         }
-        if (held[i].used < held[old].used)
+        if (v->held[i].used < v->held[old].used)
             old = i;
     }
-    if (rel >= v.fat_sectors)
+    if (rel >= v->fat_sectors)
         return -1;
-    if (held[old].dirty && write_back(old) < 0)
+    if (v->held[old].dirty && write_back(old) < 0)
         return -1;
-    if (fat_bread(v.fat_start + rel, 1, held[old].buf) < 0) {
-        held[old].rel = FAT_NONE;
-        held[old].used = 0;
+    if (tab_read(rel, v->held[old].buf) < 0) {
+        v->held[old].rel = FAT_NONE;
+        v->held[old].used = 0;
         return -1;
     }
-    held[old].rel = rel;
-    held[old].used = ++held_clock;
+    v->held[old].rel = rel;
+    v->held[old].used = ++held_clock;
     return old;
 }
 
@@ -285,7 +396,7 @@ static int tab_get(uint32_t off, uint8_t *out)
     int i = fat_load(off / SECTOR);
     if (i < 0)
         return -1;
-    *out = held[i].buf[off % SECTOR];
+    *out = v->held[i].buf[off % SECTOR];
     return 0;
 }
 
@@ -294,24 +405,24 @@ static int tab_set(uint32_t off, uint8_t val)
     int i = fat_load(off / SECTOR);
     if (i < 0)
         return -1;
-    held[i].buf[off % SECTOR] = val;
-    held[i].dirty = 1;
+    v->held[i].buf[off % SECTOR] = val;
+    v->held[i].dirty = 1;
     return 0;
 }
 
 static uint32_t chain_next(uint32_t clus)
 {
     uint8_t a, b, c, d;
-    if (clus < 2 || clus >= v.clusters + 2)
+    if (clus < 2 || clus >= v->clusters + 2)
         return 0;
-    if (v.type == 12) {
+    if (v->type == 12) {
         uint32_t off = clus + clus / 2;
         if (tab_get(off, &a) < 0 || tab_get(off + 1, &b) < 0)
             return 0;
         uint32_t val = (uint32_t)a | ((uint32_t)b << 8);
         return (clus & 1) ? (val >> 4) : (val & 0xFFF);
     }
-    if (v.type == 16) {
+    if (v->type == 16) {
         if (tab_get(clus * 2, &a) < 0 || tab_get(clus * 2 + 1, &b) < 0)
             return 0;
         return (uint32_t)a | ((uint32_t)b << 8);
@@ -326,9 +437,9 @@ static uint32_t chain_next(uint32_t clus)
 static int chain_put(uint32_t clus, uint32_t val)
 {
     uint8_t a, b, top;
-    if (clus < 2 || clus >= v.clusters + 2)
+    if (clus < 2 || clus >= v->clusters + 2)
         return -1;
-    if (v.type == 12) {
+    if (v->type == 12) {
         uint32_t off = clus + clus / 2;
         if (tab_get(off, &a) < 0 || tab_get(off + 1, &b) < 0)
             return -1;
@@ -341,7 +452,7 @@ static int chain_put(uint32_t clus, uint32_t val)
         }
         return (tab_set(off, a) < 0 || tab_set(off + 1, b) < 0) ? -1 : 0;
     }
-    if (v.type == 16)
+    if (v->type == 16)
         return (tab_set(clus * 2, (uint8_t)val) < 0 ||
                 tab_set(clus * 2 + 1, (uint8_t)(val >> 8)) < 0) ? -1 : 0;
 
@@ -358,48 +469,79 @@ static int chain_put(uint32_t clus, uint32_t val)
 
 static int is_eoc(uint32_t val)
 {
-    if (v.type == 12)
+    if (v->type == 12)
         return val >= 0xFF8;
-    if (v.type == 16)
+    if (v->type == 16)
         return val >= 0xFFF8;
     return val >= 0x0FFFFFF8u;
 }
 
 static uint32_t eoc_value(void)
 {
-    if (v.type == 12)
+    if (v->type == 12)
         return 0xFFF;
-    if (v.type == 16)
+    if (v->type == 16)
         return 0xFFFF;
     return 0x0FFFFFFFu;
 }
 
 static uint32_t clus_lba(uint32_t clus)
 {
-    return v.data_start + (clus - 2) * v.sec_per_clus;
+    return v->data_start + (clus - 2) * v->sec_per_clus;
 }
 
-/* --- A directory sector, held ---------------------------------------- */
+/* --- Directory sectors, held ----------------------------------------- */
 
+/* How many directory sectors to read from 'lba' on: the rest of its
+   cluster, or of the fixed root, eight at most */
+static uint32_t dir_ahead(uint32_t lba)
+{
+    uint32_t n = 1;
+    if (lba >= v->data_start)
+        n = v->sec_per_clus - (lba - v->data_start) % v->sec_per_clus;
+    else if (lba >= v->root_start && lba < v->root_start + v->root_sectors)
+        n = v->root_start + v->root_sectors - lba;
+    return n < sizeof(dirread) / SECTOR ? n
+                                        : (uint32_t)(sizeof(dirread) / SECTOR);
+}
+
+/* Directory sector 'lba' into 'dirbuf' */
 static int dir_load(uint32_t lba)
 {
-    if (lba && lba == dirbuf_lba)
-        return 0;
-    if (fat_bread(lba, 1, dirbuf) < 0) {
-        dirbuf_lba = 0;
+    uint32_t at = lba % DIR_HELD;
+    if (!lba)
         return -1;
+    if (v->dir_lba[at] != lba) {
+        uint32_t n = dir_ahead(lba);
+        if (fat_bread(lba, n, dirread) < 0) {
+            n = 1;                 /* one of them unreadable: only this one */
+            if (fat_bread(lba, n, dirread) < 0)
+                return -1;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t to = (lba + i) % DIR_HELD;
+            memcpy(dirs[v - vols][to], dirread + i * SECTOR, SECTOR);
+            v->dir_lba[to] = lba + i;
+        }
     }
-    dirbuf_lba = lba;
+    dirbuf = dirs[v - vols][at];
     return 0;
 }
 
+/* 'dirbuf' for a sector whose contents are about to be made up whole */
+static void dir_blank(uint32_t lba)
+{
+    v->dir_lba[lba % DIR_HELD] = 0;
+    dirbuf = dirs[v - vols][lba % DIR_HELD];
+    memset(dirbuf, 0, SECTOR);
+}
+
+/* 'dirbuf', which dir_load or dir_blank gave for this sector, written */
 static int dir_store(uint32_t lba)
 {
-    if (fat_bwrite(lba, 1, dirbuf) < 0) {
-        dirbuf_lba = 0;
+    if (fat_bwrite(lba, 1, dirbuf) < 0)
         return -1;
-    }
-    dirbuf_lba = lba;
+    v->dir_lba[lba % DIR_HELD] = lba;
     return 0;
 }
 
@@ -408,33 +550,35 @@ static int dir_store(uint32_t lba)
 /* FAT32 keeps a "how much is free" hint in a sector of its own. We
    change the table without recounting, so the honest thing to write
    there is "unknown" - a stale number is a number the next system to
-   mount this volume will believe. */
+   mount this volume will believe. Once is enough while it is ours. */
 static void fsinfo_unknown(void)
 {
-    if (v.type != 32 || !v.fsinfo)
+    if (v->type != 32 || !v->fsinfo || v->fsinfo_said)
         return;
-    if (fat_bread(v.fsinfo, 1, datbuf) < 0)
+    if (fat_bread(v->fsinfo, 1, datbuf) < 0)
         return;
     if (le32(datbuf) != 0x41615252u || le32(datbuf + 484) != 0x61417272u)
         return;
     put32(datbuf + 488, 0xFFFFFFFFu);      /* free clusters: unknown */
     put32(datbuf + 492, 0xFFFFFFFFu);      /* where to look next: unknown */
-    fat_bwrite(v.fsinfo, 1, datbuf);
+    v->fsinfo_said = fat_bwrite(v->fsinfo, 1, datbuf) == 0;
 }
 
 static uint32_t alloc_cluster(void)
 {
-    uint32_t start = v.hint < 2 ? 2 : v.hint;
-    for (uint32_t n = 0; n < v.clusters; n++) {
+    uint32_t start = v->hint < 2 ? 2 : v->hint;
+    for (uint32_t n = 0; n < v->clusters; n++) {
         uint32_t c = start + n;
-        if (c >= v.clusters + 2)
-            c -= v.clusters;
+        if (c >= v->clusters + 2)
+            c -= v->clusters;
         if (c < 2)
             continue;
         if (chain_next(c) == 0) {
             if (chain_put(c, eoc_value()) < 0)
                 return 0;
-            v.hint = c + 1;
+            v->hint = c + 1;
+            if (v->free_clus != FAT_NONE && v->free_clus)
+                v->free_clus--;
             return c;
         }
     }
@@ -444,23 +588,24 @@ static uint32_t alloc_cluster(void)
 static int zero_cluster(uint32_t clus)
 {
     memset(datbuf, 0, SECTOR);
-    for (uint32_t s = 0; s < v.sec_per_clus; s++)
+    for (uint32_t s = 0; s < v->sec_per_clus; s++)
         if (fat_bwrite(clus_lba(clus) + s, 1, datbuf) < 0)
             return -1;
-    if (dirbuf_lba >= clus_lba(clus) &&
-        dirbuf_lba < clus_lba(clus) + v.sec_per_clus)
-        dirbuf_lba = 0;
     return 0;
 }
 
 static void free_chain(uint32_t clus)
 {
-    while (clus >= 2 && clus < v.clusters + 2) {
+    while (clus >= 2 && clus < v->clusters + 2) {
         uint32_t next = chain_next(clus);
-        if (chain_put(clus, 0) < 0)
+        /* (a damaged chain that runs into free clusters, or back into
+           itself, ends there: they are free already) */
+        if (!next || chain_put(clus, 0) < 0)
             break;
-        if (v.hint > clus)
-            v.hint = clus;
+        if (v->free_clus != FAT_NONE)
+            v->free_clus++;
+        if (v->hint > clus)
+            v->hint = clus;
         if (is_eoc(next) || next < 2)
             break;
         clus = next;
@@ -477,8 +622,8 @@ static void free_chain(uint32_t clus)
  */
 static uint32_t dir_sector(uint32_t clus, uint32_t n, int grow)
 {
-    if (clus == 0 && v.type != 32)
-        return n < v.root_sectors ? v.root_start + n : 0;
+    if (clus == 0 && v->type != 32)
+        return n < v->root_sectors ? v->root_start + n : 0;
     /* A directory holds at most 65536 entries (the FAT specification):
        past that the chain is not a directory's - and one that loops
        back on itself, with no end-of-directory entry in it, would have
@@ -486,11 +631,11 @@ static uint32_t dir_sector(uint32_t clus, uint32_t n, int grow)
     if (n >= DIR_MAX_ENTRIES / PER_SEC)
         return 0;
 
-    uint32_t c = clus ? clus : v.root_clus;
-    uint32_t steps = n / v.sec_per_clus;
+    uint32_t c = clus ? clus : v->root_clus;
+    uint32_t steps = n / v->sec_per_clus;
     while (steps--) {
         uint32_t next = chain_next(c);
-        if (next < 2 || is_eoc(next) || next >= v.clusters + 2) {
+        if (next < 2 || is_eoc(next) || next >= v->clusters + 2) {
             if (!grow)
                 return 0;
             uint32_t fresh = alloc_cluster();
@@ -500,7 +645,7 @@ static uint32_t dir_sector(uint32_t clus, uint32_t n, int grow)
         }
         c = next;
     }
-    return clus_lba(c) + n % v.sec_per_clus;
+    return clus_lba(c) + n % v->sec_per_clus;
 }
 
 /* --- Names ---------------------------------------------------------- */
@@ -509,17 +654,30 @@ static uint32_t dir_sector(uint32_t clus, uint32_t n, int grow)
    at offset twelve say the base or the extension was lower case when
    the name was written - Windows put them there so that 'readme.txt'
    would not come back as 'README.TXT', and honouring them costs two
-   lines. */
+   lines. What is outside ASCII is in whatever code page the machine
+   that wrote it had, which nothing on the volume says: '_' stands for
+   it, and for what would be a step in a path. */
+static char short_char(uint8_t c, int low)
+{
+    if (c < 0x20 || c >= 0x7F || c == '/' || c == '\\')
+        return '_';
+    return low ? downcase((char)c) : (char)c;
+}
+
 static void short_text(const uint8_t *n11, int low_base, int low_ext,
                        char *out)
 {
-    int n = 0;
-    for (int i = 0; i < 8 && n11[i] != ' '; i++)
-        out[n++] = low_base ? downcase((char)n11[i]) : (char)n11[i];
-    if (n11[8] != ' ') {
+    int n = 0, base = 8, ext = 3;
+    while (base && n11[base - 1] == ' ')
+        base--;
+    while (ext && n11[8 + ext - 1] == ' ')
+        ext--;
+    for (int i = 0; i < base; i++)
+        out[n++] = short_char(n11[i], low_base);
+    if (ext) {
         out[n++] = '.';
-        for (int i = 8; i < 11 && n11[i] != ' '; i++)
-            out[n++] = low_ext ? downcase((char)n11[i]) : (char)n11[i];
+        for (int i = 0; i < ext; i++)
+            out[n++] = short_char(n11[8 + i], low_ext);
     }
     out[n] = '\0';
 }
@@ -542,15 +700,164 @@ static uint8_t short_sum(const uint8_t *name11)
    around the fields of the short entry it pretends to be. */
 static const int LFN_OFF[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
 
+/* --- Letters ---
+ *
+ * A long name is UTF-16 on the volume and UTF-8 everywhere in this
+ * system. Two names that differ only in the case of their letters are
+ * one name on FAT, in Polish and Greek as in English: a second file made
+ * under such a name is one Windows cannot open.
+ */
+
+/* The next character of UTF-8 text, which *s is moved past; 0 at the
+   end, FAT_NONE for bytes that are not UTF-8 */
+static uint32_t utf8_next(const char **s)
+{
+    const uint8_t *p = (const uint8_t *)*s;
+    uint32_t c = p[0], least;
+    int more;
+
+    if (!c)
+        return 0;
+    if (c < 0x80) {
+        *s += 1;
+        return c;
+    }
+    if (c >= 0xC2 && c < 0xE0) {
+        more = 1;
+        least = 0x80;
+        c &= 0x1F;
+    } else if (c >= 0xE0 && c < 0xF0) {
+        more = 2;
+        least = 0x800;
+        c &= 0x0F;
+    } else if (c >= 0xF0 && c < 0xF5) {
+        more = 3;
+        least = 0x10000;
+        c &= 0x07;
+    } else {
+        return FAT_NONE;
+    }
+    for (int i = 1; i <= more; i++) {
+        if ((p[i] & 0xC0) != 0x80)
+            return FAT_NONE;
+        c = c << 6 | (p[i] & 0x3F);
+    }
+    if (c < least || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000))
+        return FAT_NONE;
+    *s += more + 1;
+    return c;
+}
+
+static int utf8_put(uint32_t c, char *out)
+{
+    if (c < 0x80) {
+        out[0] = (char)c;
+        return 1;
+    }
+    if (c < 0x800) {
+        out[0] = (char)(0xC0 | c >> 6);
+        out[1] = (char)(0x80 | (c & 0x3F));
+        return 2;
+    }
+    if (c < 0x10000) {
+        out[0] = (char)(0xE0 | c >> 12);
+        out[1] = (char)(0x80 | (c >> 6 & 0x3F));
+        out[2] = (char)(0x80 | (c & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | c >> 18);
+    out[1] = (char)(0x80 | (c >> 12 & 0x3F));
+    out[2] = (char)(0x80 | (c >> 6 & 0x3F));
+    out[3] = (char)(0x80 | (c & 0x3F));
+    return 4;
+}
+
+/* A character as its capital: Latin with its accents, Greek, Cyrillic */
+static uint32_t capital(uint32_t c)
+{
+    if (c < 0x80)
+        return c >= 'a' && c <= 'z' ? c - 0x20 : c;
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7)
+        return c - 0x20;
+    if (c == 0xFF)
+        return 0x178;
+    if ((c >= 0x100 && c <= 0x137 && c != 0x131) || (c >= 0x14A && c <= 0x177))
+        return c & ~1u;
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E))
+        return c - !(c & 1);
+    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2)
+        return c - 0x20;
+    if (c >= 0x430 && c <= 0x44F)
+        return c - 0x20;
+    if (c >= 0x450 && c <= 0x45F)
+        return c - 0x50;
+    return c;
+}
+
 static int names_equal(const char *a, const char *b)
 {
-    while (*a && *b) {
-        if (upcase(*a) != upcase(*b))
+    for (;;) {
+        uint32_t x = utf8_next(&a), y = utf8_next(&b);
+        if (x == FAT_NONE || y == FAT_NONE || capital(x) != capital(y))
             return 0;
-        a++;
-        b++;
+        if (!x)
+            return 1;
     }
-    return *a == *b;
+}
+
+/* A long name's UTF-16 as UTF-8. 0 = it is not one to use: longer than
+   'cap' takes (then the short name stands for the file), or "." or "..",
+   which are not names. A '/' in it, which nothing honest writes, would
+   be a step in a path, and is shown as '_'. */
+static int long_text(const uint16_t *u, char *out, int cap)
+{
+    int n = 0;
+    for (int i = 0; u[i]; i++) {
+        uint32_t c = u[i];
+        if (c >= 0xD800 && c < 0xDC00 && u[i + 1] >= 0xDC00 &&
+            u[i + 1] < 0xE000) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (u[i + 1] - 0xDC00u);
+            i++;
+        } else if (c >= 0xD800 && c < 0xE000) {
+            c = 0xFFFD;            /* half a pair is no character */
+        }
+        if (c < 0x20 || c == 0x7F || c == '/' || c == '\\')
+            c = '_';
+        char enc[4];
+        int k = utf8_put(c, enc);
+        if (n + k >= cap)
+            return 0;
+        for (int j = 0; j < k; j++)
+            out[n++] = enc[j];
+    }
+    out[n] = '\0';
+    return n && strcmp(out, ".") && strcmp(out, "..");
+}
+
+/* And back, for a name about to be written: how many units, at most
+   255, or 0 when FAT has no way to write it - Windows' forbidden
+   characters, and a dot or a space at its end, which Windows drops
+   whenever it looks for the name and so would never find */
+static int name_units(const char *name, uint16_t *u)
+{
+    int n = 0;
+    uint32_t c, last = 0;
+    while ((c = utf8_next(&name)) != 0) {
+        if (c == FAT_NONE || c < 0x20 || c == 0x7F ||
+            n + (c >= 0x10000 ? 2 : 1) > 255)
+            return 0;
+        for (const char *bad = "\"*/:<>?\\|"; *bad; bad++)
+            if (c == (uint32_t)(uint8_t)*bad)
+                return 0;
+        if (c >= 0x10000) {
+            u[n++] = (uint16_t)(0xD800 + ((c - 0x10000) >> 10));
+            u[n++] = (uint16_t)(0xDC00 + ((c - 0x10000) & 0x3FF));
+        } else {
+            u[n++] = (uint16_t)c;
+        }
+        last = c;
+    }
+    return last == '.' || last == ' ' ? 0 : n;
 }
 
 /* --- Reading a directory -------------------------------------------
@@ -560,12 +867,15 @@ static int names_equal(const char *a, const char *b)
  * interrupted - a missing piece, or a checksum that does not match the
  * short entry behind it - is thrown away rather than half-believed.
  */
+#define LFN_PIECES 20          /* thirteen characters each */
+
 struct scan {
     uint32_t dir;
     uint32_t sec;              /* sector index within the directory */
     int idx;                   /* entry index within that sector */
-    char lfn[FAT_NAME_MAX];
+    uint16_t lfn[LFN_PIECES * 13 + 1];
     int lfn_ok;
+    int piece;                 /* the piece read last: they count down to 1 */
     uint8_t sum;
 };
 
@@ -574,8 +884,9 @@ static void scan_start(struct scan *s, uint32_t dir)
     s->dir = dir;
     s->sec = 0;
     s->idx = 0;
-    s->lfn[0] = '\0';
+    s->lfn[0] = 0;
     s->lfn_ok = 0;
+    s->piece = 0;
     s->sum = 0;
 }
 
@@ -602,25 +913,25 @@ static int scan_next(struct scan *s, struct fat_entry *out,
             }
             if ((e[11] & ATTR_LFN) == ATTR_LFN) {
                 int seq = e[0] & 0x3F;
-                if (seq < 1 || seq > 20) {
+                if (seq < 1 || seq > LFN_PIECES) {
                     s->lfn_ok = 0;
                     continue;
                 }
                 if (e[0] & 0x40) {           /* the last piece comes first */
-                    for (int i = 0; i < FAT_NAME_MAX; i++)
-                        s->lfn[i] = '\0';
+                    s->lfn[seq * 13] = 0;
                     s->lfn_ok = 1;
                     s->sum = e[13];
-                } else if (!s->lfn_ok || s->sum != e[13]) {
+                } else if (!s->lfn_ok || s->sum != e[13] ||
+                           seq != s->piece - 1) {
                     s->lfn_ok = 0;
                     continue;
                 }
-                int at = (seq - 1) * 13;
-                for (int i = 0; i < 13 && at + i < FAT_NAME_MAX - 1; i++) {
+                s->piece = seq;
+                for (int i = 0; i < 13; i++) {
                     uint16_t c = le16(e + LFN_OFF[i]);
-                    if (c == 0 || c == 0xFFFF)
+                    s->lfn[(seq - 1) * 13 + i] = c;
+                    if (!c)
                         break;
-                    s->lfn[at + i] = (c >= 0x20 && c < 0x7F) ? (char)c : '.';
                 }
                 continue;
             }
@@ -635,17 +946,23 @@ static int scan_next(struct scan *s, struct fat_entry *out,
 
             char sname[16];
             short_name(e, sname);
-            if (s->lfn_ok && s->sum != short_sum(e))
-                s->lfn_ok = 0;
-            if (s->lfn_ok && s->lfn[0])
-                copy_name(out->name, s->lfn, FAT_NAME_MAX);
+            out->alias[0] = '\0';
+            if (s->lfn_ok && s->piece == 1 && s->sum == short_sum(e) &&
+                long_text(s->lfn, out->name, FAT_NAME_MAX))
+                copy_name(out->alias, sname, sizeof(out->alias));
             else
                 copy_name(out->name, sname, FAT_NAME_MAX);
             out->size = le32(e + 28);
             out->clus = (uint32_t)le16(e + 26);
-            if (v.type == 32)
+            if (v->type == 32)
                 out->clus |= (uint32_t)le16(e + 20) << 16;
             out->is_dir = (e[11] & ATTR_DIR) != 0;
+            out->read_only = (e[11] & ATTR_RO) != 0;
+            out->time = le16(e + 22);
+            out->date = le16(e + 24);
+            out->at_lba = lba;
+            out->at_off = off;
+            out->pos = s->sec * PER_SEC + (uint32_t)s->idx - 1;
             s->lfn_ok = 0;
             if (at_lba)
                 *at_lba = lba;
@@ -662,7 +979,7 @@ int fat_readdir(uint32_t clus, int index, struct fat_entry *out)
 {
     struct scan s;
     struct fat_entry e;
-    if (!v.type || index < 0 || !out)
+    if (!v->type || index < 0 || !out)
         return 0;
     scan_start(&s, clus);
     for (int i = 0; scan_next(&s, &e, 0, 0); i++)
@@ -673,7 +990,22 @@ int fat_readdir(uint32_t clus, int index, struct fat_entry *out)
     return 0;
 }
 
-/* Looks for one name in one directory. */
+int fat_next(uint32_t dir, uint32_t *pos, struct fat_entry *out)
+{
+    struct scan s;
+    if (!v->type)
+        return 0;
+    scan_start(&s, dir);
+    s.sec = *pos / PER_SEC;
+    s.idx = (int)(*pos % PER_SEC);
+    if (!scan_next(&s, out, 0, 0))
+        return 0;
+    *pos = out->pos + 1;
+    return 1;
+}
+
+/* Looks for one name in one directory, by its long name or the short
+   one that stands for it. */
 static int lookup(uint32_t dir, const char *name, struct fat_entry *out,
                   uint32_t *at_lba, uint32_t *at_off)
 {
@@ -681,12 +1013,18 @@ static int lookup(uint32_t dir, const char *name, struct fat_entry *out,
     struct fat_entry e;
     scan_start(&s, dir);
     while (scan_next(&s, &e, at_lba, at_off))
-        if (names_equal(e.name, name)) {
+        if (names_equal(e.name, name) ||
+            (e.alias[0] && names_equal(e.alias, name))) {
             if (out)
                 *out = e;
             return 1;
         }
     return 0;
+}
+
+int fat_look(uint32_t dir, const char *name, struct fat_entry *out)
+{
+    return v->type && lookup(dir, name, out, 0, 0);
 }
 
 /* Cuts the next component out of a path. Returns where the rest
@@ -698,8 +1036,11 @@ static const char *path_step(const char *p, char *comp)
         p++;
     if (!*p)
         return 0;
-    while (*p && *p != '/' && *p != '\\' && n < FAT_NAME_MAX - 1)
-        comp[n++] = *p++;
+    while (*p && *p != '/' && *p != '\\') {
+        if (n < FAT_NAME_MAX - 1)
+            comp[n++] = *p;
+        p++;
+    }
     comp[n] = '\0';
     return p;
 }
@@ -736,15 +1077,14 @@ int fat_stat(const char *path, struct fat_entry *out)
 {
     char last[FAT_NAME_MAX];
     uint32_t dir;
-    if (!v.type || !path)
+    if (!v->type || !path)
         return 0;
     if (!walk_parent(path, &dir, last))
         return 0;
     if (!last[0]) {                          /* the root */
         if (out) {
+            memset(out, 0, sizeof(*out));
             copy_name(out->name, "/", FAT_NAME_MAX);
-            out->size = 0;
-            out->clus = 0;
             out->is_dir = 1;
         }
         return 1;
@@ -762,109 +1102,263 @@ int fat_dir(const char *path, uint32_t *clus)
     return 1;
 }
 
+/* --- An open file ----------------------------------------------------
+ *
+ * What is known of a file while it is worked on: where its entry is,
+ * its first cluster and its size, and the cluster reached last. Without
+ * the last, every four kilobytes of a file read or written would walk
+ * its chain from the beginning, and a film's chain is a hundred
+ * thousand steps.
+ */
+
+void fat_file_of(const struct fat_entry *e, struct fat_file *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->at_lba = e->at_lba;
+    f->at_off = e->at_off;
+    f->clus = e->clus;
+    f->size = e->size;
+}
+
+/* The file's cluster number 'want', from 0; with 'grow' the chain is
+   made that long. 0 = there is none. */
+static uint32_t file_cluster(struct fat_file *f, uint32_t want, int grow)
+{
+    uint32_t n = 0, c = f->clus;
+
+    if (c < 2) {
+        if (!grow || !(c = alloc_cluster()))
+            return 0;
+        f->clus = c;
+        f->dirty = 1;
+        f->c = 0;
+    }
+    if (f->c && f->n <= want) {
+        n = f->n;
+        c = f->c;
+    }
+    while (n < want) {
+        uint32_t next = chain_next(c);
+        if (is_eoc(next) && grow) {
+            next = alloc_cluster();
+            if (!next)
+                return 0;
+            if (chain_put(c, next) < 0) {
+                free_chain(next);
+                return 0;
+            }
+        }
+        /* (a chain that ends too early, or runs out of the volume, or
+           into a free cluster, is a damaged one: neither read nor
+           made longer) */
+        if (next < 2 || next >= v->clusters + 2)
+            return 0;
+        c = next;
+        n++;
+    }
+    f->n = n;
+    f->c = c;
+    return c < v->clusters + 2 ? c : 0;
+}
+
+/* Sector 'lba' of cluster 'c', and as many of the ones after it as the
+   caller asks for and the file has in one piece, into 'seen' */
+static int see(uint32_t lba, uint32_t c, uint32_t want)
+{
+    uint32_t n = clus_lba(c) + v->sec_per_clus - lba;
+
+    if (lba >= v->seen_lba && lba < v->seen_lba + v->seen_n)
+        return 0;
+    if (want > RUN_SECTORS)
+        want = RUN_SECTORS;
+    while (n < want && chain_next(c) == c + 1) {
+        n += v->sec_per_clus;
+        c++;
+    }
+    if (n > want)
+        n = want;
+    v->seen_n = 0;
+    if (fat_bread(lba, n, seen[v - vols]) < 0) {
+        /* A bad sector further on is no reason to refuse this one */
+        if (n == 1 || v->lost || fat_bread(lba, 1, seen[v - vols]) < 0)
+            return -1;
+        n = 1;
+    }
+    v->seen_lba = lba;
+    v->seen_n = n;
+    return 0;
+}
+
+int fat_file_read(struct fat_file *f, uint32_t off, void *buf, uint32_t len)
+{
+    uint32_t cbytes = v->sec_per_clus * SECTOR, got = 0;
+    /* A file read from its start or from where the last read ended is
+       being read through: 64 KiB of it at once costs a stick little
+       more than the four the program asked for */
+    int on = off == f->next;
+
+    if (!v->type)
+        return -1;
+    if (off >= f->size)
+        return 0;
+    if (len > f->size - off)
+        len = f->size - off;
+    while (got < len) {
+        uint32_t at = off + got, inside = at % SECTOR;
+        uint32_t c = file_cluster(f, at / cbytes, 0);
+        if (!c)
+            break;
+        uint32_t lba = clus_lba(c) + at % cbytes / SECTOR;
+        uint32_t want = (inside + (len - got) + SECTOR - 1) / SECTOR;
+        if (see(lba, c, on ? RUN_SECTORS : want) < 0)
+            break;
+        /* Out of 'seen', but not past this cluster: what follows it
+           there need not be what follows it in the file */
+        uint32_t take = (v->seen_lba + v->seen_n - lba) * SECTOR - inside;
+        if (take > cbytes - at % cbytes)
+            take = cbytes - at % cbytes;
+        if (take > len - got)
+            take = len - got;
+        memcpy((uint8_t *)buf + got,
+               seen[v - vols] + (lba - v->seen_lba) * SECTOR + inside, take);
+        got += take;
+    }
+    f->next = off + got;
+    return got || !len ? (int)got : -1;
+}
+
 int fat_read(const char *path, uint32_t off, void *buf, uint32_t len)
 {
     struct fat_entry e;
-    uint8_t *dst = (uint8_t *)buf;
-    uint32_t got = 0;
+    struct fat_file f;
 
-    if (!v.type || !fat_stat(path, &e) || e.is_dir)
+    if (!v->type || !fat_stat(path, &e) || e.is_dir)
         return -1;
-    if (off >= e.size)
-        return 0;
-    if (len > e.size - off)
-        len = e.size - off;
-
-    uint32_t cbytes = v.sec_per_clus * SECTOR;
-    uint32_t clus = e.clus;
-    uint32_t skip = off / cbytes;
-    while (skip--) {
-        clus = chain_next(clus);
-        if (clus < 2 || is_eoc(clus))
-            return -1;
-    }
-    uint32_t inside = off % cbytes;
-
-    while (got < len) {
-        if (clus < 2 || is_eoc(clus) || clus >= v.clusters + 2)
-            break;
-        uint32_t sec = inside / SECTOR;
-        while (sec < v.sec_per_clus && got < len) {
-            if (fat_bread(clus_lba(clus) + sec, 1, datbuf) < 0)
-                return -1;
-            uint32_t from = inside % SECTOR;
-            uint32_t take = SECTOR - from;
-            if (take > len - got)
-                take = len - got;
-            memcpy(dst + got, datbuf + from, take);
-            got += take;
-            inside += take;
-            sec = inside / SECTOR;
-        }
-        inside = 0;
-        clus = chain_next(clus);
-    }
-    return (int)got;
+    fat_file_of(&e, &f);
+    f.next = off;                /* (whoever asks this way reads it through) */
+    return fat_file_read(&f, off, buf, len);
 }
 
 /* --- Mounting ------------------------------------------------------- */
 
 const char *fat_kind(void)
 {
-    if (v.type == 12) return "FAT12";
-    if (v.type == 16) return "FAT16";
-    if (v.type == 32) return "FAT32";
+    if (v->type == 12) return "FAT12";
+    if (v->type == 16) return "FAT16";
+    if (v->type == 32) return "FAT32";
     return "-";
 }
 
 const char *fat_label(void)
 {
-    return v.label;
+    return v->label;
 }
 
 int fat_mounted(void)
 {
-    return v.type != 0;
+    return v->type != 0;
 }
 
 uint32_t fat_cluster_bytes(void)
 {
-    return v.type ? v.sec_per_clus * SECTOR : 0;
+    return v->type ? v->sec_per_clus * SECTOR : 0;
 }
 
 uint32_t fat_total_kib(void)
 {
-    return v.type ? (uint32_t)((uint64_t)v.clusters * v.sec_per_clus / 2) : 0;
+    return v->type ? (uint32_t)((uint64_t)v->clusters * v->sec_per_clus / 2) : 0;
 }
 
 uint32_t fat_free_kib(void)
 {
-    uint32_t free_clus = 0;
-    if (!v.type)
+    if (!v->type)
         return 0;
-    for (uint32_t c = 2; c < v.clusters + 2; c++)
-        if (chain_next(c) == 0)
-            free_clus++;
-    return (uint32_t)((uint64_t)free_clus * v.sec_per_clus / 2);
+    if (v->free_clus == FAT_NONE) {
+        uint32_t n = 0;
+        for (uint32_t c = 2; c < v->clusters + 2; c++)
+            if (chain_next(c) == 0)
+                n++;
+        v->free_clus = n;
+    }
+    return (uint32_t)((uint64_t)v->free_clus * v->sec_per_clus / 2);
 }
+
+int fat_free_known(void)
+{
+    return v->type && v->free_clus != FAT_NONE;
+}
+
+uint32_t fat_serial(void)
+{
+    return v->serial;
+}
+
+/* What the volume is called. Its name is in two places, and Windows
+   changes only the one in the root directory; the boot sector's is what
+   it was formatted with. */
+void fat_name(char out[12])
+{
+    int n = 0;
+
+    out[0] = '\0';
+    if (!v->type)
+        return;
+    for (uint32_t sec = 0; ; sec++) {
+        uint32_t lba = dir_sector(0, sec, 0);
+        if (!lba || dir_load(lba) < 0)
+            break;
+        for (int i = 0; i < PER_SEC; i++) {
+            const uint8_t *e = dirbuf + i * ENTRY;
+            if (!e[0])
+                goto end;
+            if (e[0] == 0xE5 || (e[11] & ATTR_LFN) == ATTR_LFN ||
+                !(e[11] & ATTR_LABEL))
+                continue;
+            for (n = 11; n && e[n - 1] == ' '; n--)
+                ;
+            for (int k = 0; k < n; k++)
+                out[k] = short_char(e[k], 0);
+            out[n] = '\0';
+            if (!strcmp(out, "NO NAME"))
+                out[0] = '\0';      /* some formatters write even that */
+            return;
+        }
+    }
+end:
+    if (strcmp(v->label, "NO NAME"))
+        for (; v->label[n]; n++)
+            out[n] = short_char((uint8_t)v->label[n], 0);
+    out[n] = '\0';
+}
+
+static struct kmutex volume_lock = KMUTEX_INIT("fat volume");
 
 /* The disk this volume was on has gone. Nothing may be written -
    there is nowhere to write it to - so the cached table is dropped
    rather than flushed, and the volume simply stops being mounted. A
    filesystem that answers from memory after its disk has left the
    building is how a directory gets written over somebody else's
-   data. */
+   data.
+ *
+ * While somebody works on the volumes the work is only told that every
+ * sector fails from now on: it sleeps in the middle of a read when this
+ * comes, and the sizes it goes on dividing by have to stay. The rest is
+ * done when it lets go. */
 void fat_forget(int disk)
 {
-    if (!v.type || (fat_disk >= 0 && fat_disk != disk))
-        return;
-    fat_drop();
-    memset(&v, 0, sizeof(v));
-    dirbuf_lba = 0;
-    fat_disk = -1;
+    for (int i = 0; i < FAT_VOLS; i++) {
+        struct volume *x = &vols[i];
+        if (!x->type || (x->disk >= 0 && x->disk != disk))
+            continue;
+        for (int k = 0; k < FAT_HELD; k++)
+            write_lost |= x->held[k].dirty;
+        write_lost |= x->run_n != 0;
+        if (volume_lock.owner)
+            x->lost = 1;
+        else
+            drop(x);
+    }
 }
-
-static struct kmutex volume_lock = KMUTEX_INIT("fat volume");
 
 void fat_hold(void)
 {
@@ -873,22 +1367,117 @@ void fat_hold(void)
 
 void fat_let_go(void)
 {
+    for (int i = 0; i < FAT_VOLS; i++)
+        if (vols[i].lost)
+            drop(&vols[i]);
     kmutex_unlock(&volume_lock);
+}
+
+int fat_busy(void)
+{
+    return volume_lock.owner != 0;
+}
+
+int fat_held(void)
+{
+    return kmutex_mine(&volume_lock);
+}
+
+uint32_t fat_changes(void)
+{
+    return path_changes;
+}
+
+int fat_write_lost(void)
+{
+    int was = write_lost;
+    write_lost = 0;
+    return was;
+}
+
+/* Everything of one volume that waits in memory, onto its disk */
+static void put_away(struct volume *x)
+{
+    struct volume *was = v;
+
+    v = x;
+    if (v->type) {
+        run_flush();
+        fat_flush();
+        fsinfo_unknown();
+    }
+    drop(v);
+    v = was;
 }
 
 void fat_umount(void)
 {
-    fat_flush();
-    fat_disk = -1;
-    memset(&v, 0, sizeof(v));
-    fat_drop();
-    dirbuf_lba = 0;
+    v = mounted;
+    put_away(v);
 }
+
+void fat_put_away(int disk)
+{
+    for (int i = 0; i < FAT_VOLS; i++)
+        if (vols[i].type && volume_disk(&vols[i]) == disk)
+            put_away(&vols[i]);
+}
+
+static int mount(int disk, uint32_t lba);
 
 int fat_mount_on(int disk, uint32_t lba)
 {
+    int d = disk >= 0 ? disk : blk_current();
+
     fat_umount();
-    fat_disk = disk;
+    /* Held for somebody else as well: the volume is read afresh here,
+       and two sets of its table would undo each other's writes */
+    for (int i = 0; i < FAT_VOLS; i++)
+        if (vols[i].type && vols[i].base == lba && volume_disk(&vols[i]) == d)
+            put_away(&vols[i]);
+    return mount(disk, lba);
+}
+
+int fat_turn_to_any(int disk, uint32_t lba)
+{
+    struct volume *to = 0;
+
+    for (int i = 0; i < FAT_VOLS; i++) {
+        struct volume *x = &vols[i];
+        if (x->type && !x->lost && x->base == lba && volume_disk(x) == disk) {
+            x->turn = ++turns;
+            v = x;
+            return 1;
+        }
+        if (x != mounted && !x->lost &&
+            (!to || !x->type || (to->type && x->turn < to->turn)))
+            to = x;
+    }
+    if (!to)
+        return 0;
+    put_away(to);
+    v = to;
+    if (!mount(disk, lba))
+        return 0;
+    v->turn = ++turns;
+    return 1;
+}
+
+int fat_turn_to(int disk, uint32_t lba, uint32_t serial)
+{
+    /* (not the same number: another volume in its place by now) */
+    return fat_turn_to_any(disk, lba) && v->serial == serial;
+}
+
+void fat_turn_back(void)
+{
+    v = mounted;
+}
+
+/* Reads what stands at 'lba' into 'v'. Nothing is mounted there yet. */
+static int mount(int disk, uint32_t lba)
+{
+    v->disk = disk;
     /* (a stick or a card is there on a machine without a disk of its
        own as well: only "whatever is in use" needs one in use) */
     if ((disk < 0 && !blk_present()) || fat_bread(lba, 1, bsbuf) < 0)
@@ -930,18 +1519,18 @@ int fat_mount_on(int disk, uint32_t lba)
     if (!clusters)
         return 0;
 
-    v.base = lba;
-    v.sec_per_clus = spc;
-    v.nfats = nfats;
-    v.fat_start = lba + reserved;
-    v.fat_sectors = fat_secs;
-    v.root_entries = root_entries;
-    v.root_start = v.fat_start + nfats * fat_secs;
-    v.root_sectors = root_secs;
-    v.data_start = lba + first_data;
-    v.clusters = clusters;
-    v.total_sectors = total;
-    v.hint = 2;
+    v->base = lba;
+    v->sec_per_clus = spc;
+    v->nfats = nfats;
+    v->fat_start = lba + reserved;
+    v->fat_sectors = fat_secs;
+    v->root_entries = root_entries;
+    v->root_start = v->fat_start + nfats * fat_secs;
+    v->root_sectors = root_secs;
+    v->data_start = lba + first_data;
+    v->clusters = clusters;
+    v->total_sectors = total;
+    v->hint = 2;
 
     /* The count of clusters says which of the three this is, and the
        thresholds are the specification's, off-by-one included: they
@@ -960,40 +1549,42 @@ int fat_mount_on(int disk, uint32_t lba)
     int says32 = !le16(bsbuf + 22) && le32(bsbuf + 36) && !root_entries;
 
     if (says32)
-        v.type = 32;
+        v->type = 32;
     else if (clusters < 4085)
-        v.type = 12;
+        v->type = 12;
     else if (clusters < 65525)
-        v.type = 16;
+        v->type = 16;
     else
-        v.type = 32;
+        v->type = 32;
 
-    if (v.type == 32) {
+    if (v->type == 32) {
         if (root_entries || le16(bsbuf + 22)) {
-            v.type = 0;
+            v->type = 0;
             return 0;
         }
-        v.root_clus = le32(bsbuf + 44);
-        if (v.root_clus < 2 || v.root_clus >= clusters + 2) {
-            v.type = 0;
+        v->root_clus = le32(bsbuf + 44);
+        if (v->root_clus < 2 || v->root_clus >= clusters + 2) {
+            v->type = 0;
             return 0;
         }
         uint32_t fsi = le16(bsbuf + 48);
-        v.fsinfo = fsi ? lba + fsi : 0;
-        memcpy(v.label, bsbuf + 71, 11);
+        v->fsinfo = fsi ? lba + fsi : 0;
+        v->serial = le32(bsbuf + 67);
+        memcpy(v->label, bsbuf + 71, 11);
     } else {
-        memcpy(v.label, bsbuf + 43, 11);
+        v->serial = le32(bsbuf + 39);
+        memcpy(v->label, bsbuf + 43, 11);
     }
-    v.label[11] = '\0';
-    for (int i = 10; i >= 0 && v.label[i] == ' '; i--)
-        v.label[i] = '\0';
+    v->label[11] = '\0';
+    for (int i = 10; i >= 0 && v->label[i] == ' '; i--)
+        v->label[i] = '\0';
 
     /* One reading of the table settles whether these numbers describe
        a filesystem at all: the first entry holds the media byte, and
        it has to be the one the boot sector gave. */
     uint8_t m;
     if (tab_get(0, &m) < 0 || m != bsbuf[21]) {
-        v.type = 0;
+        v->type = 0;
         return 0;
     }
     return 1;
@@ -1061,17 +1652,25 @@ static int fits_short(const char *name, uint8_t *out11, int *low_base,
 /* A short name for something whose real name does not fit: six
    characters, a tilde and a number, plus the first three of the
    extension. The number is bumped until nothing in the directory
-   answers to it. */
-static void make_short(uint32_t dir, const char *name, uint8_t *out11)
+   answers to it. 0, or -1 when everything does. */
+static int make_short(uint32_t dir, const char *name, uint8_t *out11)
 {
     int dot = -1;
-    for (int i = 0; name[i]; i++)
+    uint32_t mix = 2166136261u;
+
+    for (int i = 0; name[i]; i++) {
         if (name[i] == '.')
             dot = i;
+        mix = (mix ^ (uint8_t)name[i]) * 16777619u;
+    }
 
-    for (int num = 1; num < 100; num++) {
+    /* After the first four, two characters and four digits made of the
+       whole name, as Windows does it: a folder of screenshots has
+       hundreds of names that begin alike, and trying every number in
+       turn, each through the whole folder, would take longer with each */
+    for (int num = 1; num < 1000; num++) {
         char text[16];
-        int n = 0, limit = (num < 10) ? 6 : 5;
+        int n = 0, limit = num < 5 ? 6 : 2;
         memset(out11, ' ', 11);
         for (int i = 0; name[i] && n < limit; i++) {
             if (i == dot)
@@ -1082,10 +1681,13 @@ static void make_short(uint32_t dir, const char *name, uint8_t *out11)
         }
         if (!n)
             out11[n++] = 'X';
+        if (num >= 5) {
+            uint32_t h = mix + (uint32_t)num * 2654435761u;
+            for (int i = 0; i < 4; i++, h >>= 4)
+                out11[n++] = (uint8_t)"0123456789ABCDEF"[(h >> 12) & 15];
+        }
         out11[n++] = '~';
-        if (num >= 10)
-            out11[n++] = (uint8_t)('0' + num / 10);
-        out11[n] = (uint8_t)('0' + num % 10);
+        out11[n] = (uint8_t)('0' + (num < 5 ? num : 1));
         if (dot >= 0) {
             int e = 0;
             for (int i = dot + 1; name[i] && e < 3; i++) {
@@ -1096,8 +1698,9 @@ static void make_short(uint32_t dir, const char *name, uint8_t *out11)
         }
         short_text(out11, 0, 0, text);
         if (!lookup(dir, text, 0, 0, 0))
-            return;
+            return 0;
     }
+    return -1;
 }
 
 /* Finds 'need' free entries next to each other, growing the directory
@@ -1115,7 +1718,7 @@ static int find_slots(uint32_t dir, int need, uint32_t *sec_out, int *idx_out)
                 return -1;               /* the volume is full */
             /* The directory ended. A fixed root cannot be made longer,
                and there is no honest way around that. */
-            if (dir == 0 && v.type != 32)
+            if (dir == 0 && v->type != 32)
                 return -1;
             grow = 1;
             continue;
@@ -1167,28 +1770,28 @@ static void now_stamp(uint16_t *date, uint16_t *time)
 }
 
 /* Creates an entry: the long-name pieces when the name needs them, and
-   then the entry itself. */
+   then the entry itself, which 'out' describes afterwards. 'old' is the
+   entry being moved, whose attributes and times stay with it. 0 or
+   -errno. */
 static int create_entry(uint32_t dir, const char *name, int is_dir,
-                        uint32_t clus, uint32_t size)
+                        uint32_t clus, uint32_t size, const uint8_t *old,
+                        struct fat_entry *out)
 {
     uint8_t name11[11], e[ENTRY];
-    uint16_t date, time;
+    uint16_t units[256], date, time;
     int low_base = 0, low_ext = 0;
-    int lfn = !fits_short(name, name11, &low_base, &low_ext);
-    int chars = 0;
+    int chars = name_units(name, units);
     uint32_t sec;
     int idx;
 
-    while (name[chars])
-        chars++;
+    if (!chars)
+        return -FS_EINVAL;
+    int lfn = !fits_short(name, name11, &low_base, &low_ext);
     int pieces = lfn ? (chars + 12) / 13 : 0;
-    if (pieces > 20)
-        return -1;
-    if (lfn)
-        make_short(dir, name, name11);
-
+    if (lfn && make_short(dir, name, name11) < 0)
+        return -FS_EEXIST;
     if (find_slots(dir, pieces + 1, &sec, &idx) < 0)
-        return -1;
+        return v->lost ? -FS_EIO : -FS_ENOSPC;
 
     uint8_t sum = short_sum(name11);
     for (int p = pieces; p >= 1; p--) {
@@ -1200,7 +1803,7 @@ static int create_entry(uint32_t dir, const char *name, int is_dir,
             int at = (p - 1) * 13 + i;
             uint16_t c;
             if (at < chars)
-                c = (uint8_t)name[at];
+                c = units[at];
             else if (at == chars)
                 c = 0;
             else
@@ -1208,41 +1811,358 @@ static int create_entry(uint32_t dir, const char *name, int is_dir,
             put16(e + LFN_OFF[i], c);
         }
         if (put_entry(dir, sec, idx, e) < 0)
-            return -1;
+            return -FS_EIO;
         if (++idx == PER_SEC) {
             idx = 0;
             sec++;
         }
     }
 
-    memset(e, 0, ENTRY);
+    if (old) {
+        memcpy(e, old, ENTRY);
+    } else {
+        memset(e, 0, ENTRY);
+        e[11] = (uint8_t)(is_dir ? ATTR_DIR : ATTR_ARCH);
+        now_stamp(&date, &time);
+        put16(e + 14, time);
+        put16(e + 16, date);
+        put16(e + 18, date);
+        put16(e + 22, time);
+        put16(e + 24, date);
+    }
     memcpy(e, name11, 11);
-    e[11] = (uint8_t)(is_dir ? ATTR_DIR : ATTR_ARCH);
     e[12] = (uint8_t)((low_base ? 0x08 : 0) | (low_ext ? 0x10 : 0));
-    now_stamp(&date, &time);
-    put16(e + 14, time);
-    put16(e + 16, date);
-    put16(e + 18, date);
-    put16(e + 22, time);
-    put16(e + 24, date);
     put16(e + 26, (uint16_t)clus);
     put16(e + 20, (uint16_t)(clus >> 16));
     put32(e + 28, size);
-    return put_entry(dir, sec, idx, e);
+    if (put_entry(dir, sec, idx, e) < 0)
+        return -FS_EIO;
+    if (out) {
+        uint32_t pos = sec * PER_SEC + (uint32_t)idx, lba = 0;
+        memset(out, 0, sizeof(*out));
+        lba = dir_sector(dir, sec, 0);
+        copy_name(out->name, name, FAT_NAME_MAX);
+        if (lfn)
+            short_name(e, out->alias);
+        out->size = size;
+        out->clus = clus;
+        out->is_dir = (e[11] & ATTR_DIR) != 0;
+        out->read_only = (e[11] & ATTR_RO) != 0;
+        out->time = le16(e + 22);
+        out->date = le16(e + 24);
+        out->at_lba = lba;
+        out->at_off = (uint32_t)idx * ENTRY;
+        out->pos = pos;
+    }
+    return 0;
+}
+
+/* Takes the entry at 'pos' of a directory out, and the pieces of its
+   long name in front of it: a piece left behind with nothing to belong
+   to is exactly what makes another driver show a file that is not
+   there. They may begin in the sector before. */
+static int take_entry(uint32_t dir, uint32_t pos)
+{
+    uint32_t lba = dir_sector(dir, pos / PER_SEC, 0);
+    if (!lba || dir_load(lba) < 0)
+        return -1;
+    uint8_t sum = short_sum(dirbuf + pos % PER_SEC * ENTRY);
+    dirbuf[pos % PER_SEC * ENTRY] = 0xE5;
+    for (int n = 0; n < LFN_PIECES && pos; n++) {
+        pos--;
+        if (pos % PER_SEC == PER_SEC - 1) {
+            if (dir_store(lba) < 0)
+                return -1;
+            lba = dir_sector(dir, pos / PER_SEC, 0);
+            if (!lba || dir_load(lba) < 0)
+                return -1;
+        }
+        uint8_t *p = dirbuf + pos % PER_SEC * ENTRY;
+        if (p[0] == 0xE5 || (p[11] & ATTR_LFN) != ATTR_LFN || p[13] != sum)
+            break;
+        int first = p[0] & 0x40;
+        p[0] = 0xE5;
+        if (first)
+            break;
+    }
+    return dir_store(lba);
 }
 
 /* Changes the first cluster and the size of an entry already on the
-   disk. */
+   disk, which was changed just now. */
 static int touch_entry(uint32_t lba, uint32_t off, uint32_t clus,
                        uint32_t size)
 {
+    uint16_t date, time;
+
     if (dir_load(lba) < 0)
         return -1;
+    now_stamp(&date, &time);
+    dirbuf[off + 11] |= ATTR_ARCH;
+    put16(dirbuf + off + 18, date);
+    put16(dirbuf + off + 22, time);
+    put16(dirbuf + off + 24, date);
     put16(dirbuf + off + 26, (uint16_t)clus);
     put16(dirbuf + off + 20, (uint16_t)(clus >> 16));
     put32(dirbuf + off + 28, size);
     return dir_store(lba);
 }
+
+int fat_set_time(const struct fat_file *f, uint16_t date, uint16_t time)
+{
+    if (!v->type || !f->at_lba || dir_load(f->at_lba) < 0)
+        return -1;
+    put16(dirbuf + f->at_off + 22, time);
+    put16(dirbuf + f->at_off + 24, date);
+    return dir_store(f->at_lba);
+}
+
+/* --- Names in a directory ---------------------------------------------- */
+
+int fat_make(uint32_t dir, const char *name, int is_dir,
+             struct fat_entry *out)
+{
+    uint32_t fresh = 0;
+    uint8_t d[ENTRY];
+    uint16_t date, time;
+
+    if (!v->type || run_flush() < 0)
+        return -FS_EIO;
+    if (is_dir) {
+        fresh = alloc_cluster();
+        if (!fresh)
+            return v->lost ? -FS_EIO : -FS_ENOSPC;
+        if (zero_cluster(fresh) < 0) {
+            free_chain(fresh);
+            return -FS_EIO;
+        }
+
+        /* Every directory but the root opens with itself and its
+           parent. A parent that is the root is written as cluster
+           zero even on FAT32, where the root has a real number -
+           that is what the specification asks for and what every
+           other driver expects to find. */
+        now_stamp(&date, &time);
+        dir_blank(clus_lba(fresh));
+        memset(d, 0, ENTRY);
+        memset(d, ' ', 11);
+        d[0] = '.';
+        d[11] = ATTR_DIR;
+        put16(d + 22, time);
+        put16(d + 24, date);
+        put16(d + 26, (uint16_t)fresh);
+        put16(d + 20, (uint16_t)(fresh >> 16));
+        memcpy(dirbuf, d, ENTRY);
+        d[1] = '.';
+        put16(d + 26, (uint16_t)dir);
+        put16(d + 20, (uint16_t)(dir >> 16));
+        memcpy(dirbuf + ENTRY, d, ENTRY);
+        if (dir_store(clus_lba(fresh)) < 0) {
+            free_chain(fresh);
+            return -FS_EIO;
+        }
+    }
+    int r = create_entry(dir, name, is_dir, fresh, 0, 0, out);
+    if (r < 0 && fresh)
+        free_chain(fresh);
+    if (fat_flush() < 0 && !r)
+        r = -FS_EIO;
+    fsinfo_unknown();
+    return r;
+}
+
+int fat_take(uint32_t dir, const struct fat_entry *e)
+{
+    return v->type && take_entry(dir, e->pos) == 0 ? 0 : -FS_EIO;
+}
+
+int fat_empty(uint32_t dir)
+{
+    struct fat_entry e;
+    uint32_t pos = 0;
+    return !fat_next(dir, &pos, &e);
+}
+
+void fat_free(uint32_t clus)
+{
+    if (!v->type || clus < 2)
+        return;
+    run_flush();                 /* some of it may be bound for there */
+    free_chain(clus);
+    fat_flush();
+    fsinfo_unknown();
+}
+
+int fat_move(uint32_t dir, const struct fat_entry *e, uint32_t to,
+             const char *name, struct fat_entry *out)
+{
+    uint8_t old[ENTRY];
+
+    if (!v->type || dir_load(e->at_lba) < 0)
+        return -FS_EIO;
+    memcpy(old, dirbuf + e->at_off, ENTRY);
+    int r = create_entry(to, name, e->is_dir,
+                         le16(old + 26) |
+                             (v->type == 32 ? (uint32_t)le16(old + 20) << 16
+                                            : 0),
+                         le32(old + 28), old, out);
+    if (r < 0)
+        return r;
+    if (take_entry(dir, e->pos) < 0)
+        return -FS_EIO;
+    if (e->is_dir && dir != to && e->clus >= 2) {
+        /* its '..' */
+        uint32_t lba = clus_lba(e->clus);
+        if (dir_load(lba) < 0)
+            return -FS_EIO;
+        if (dirbuf[ENTRY] == '.' && dirbuf[ENTRY + 1] == '.') {
+            put16(dirbuf + ENTRY + 26, (uint16_t)to);
+            put16(dirbuf + ENTRY + 20, (uint16_t)(to >> 16));
+            if (dir_store(lba) < 0)
+                return -FS_EIO;
+        }
+    }
+    if (fat_flush() < 0)
+        return -FS_EIO;
+    fsinfo_unknown();
+    return 0;
+}
+
+/* --- Writing an open file ---------------------------------------------- */
+
+/* The place in the run for sector 'lba' of a file, with what the file
+   holds there when 'keep' says it matters. 0 = it cannot be read, or
+   what was in the way could not be written. */
+static uint8_t *run_sector(uint32_t lba, int keep)
+{
+    uint8_t *run = runs[v - vols];
+
+    if (v->run_n && lba >= v->run_lba && lba < v->run_lba + v->run_n)
+        return run + (lba - v->run_lba) * SECTOR;
+    if (v->run_n && (lba != v->run_lba + v->run_n || v->run_n == RUN_SECTORS) &&
+        run_flush() < 0)
+        return 0;
+    uint8_t *p = run + v->run_n * SECTOR;
+    if (!keep)
+        memset(p, 0, SECTOR);
+    else if (lba >= v->seen_lba && lba < v->seen_lba + v->seen_n)
+        memcpy(p, seen[v - vols] + (lba - v->seen_lba) * SECTOR, SECTOR);
+    else if (fat_bread(lba, 1, p) < 0)
+        return 0;
+    return run_room(lba, 1);
+}
+
+/* 'len' bytes at 'off', from 'src' or zeros. How many were written. */
+static uint32_t put_bytes(struct fat_file *f, uint32_t off,
+                          const uint8_t *src, uint32_t len)
+{
+    uint32_t cbytes = v->sec_per_clus * SECTOR, done = 0;
+
+    while (done < len) {
+        uint32_t at = off + done, inside = at % SECTOR;
+        uint32_t take = SECTOR - inside;
+        if (take > len - done)
+            take = len - done;
+        uint32_t c = file_cluster(f, at / cbytes, 1);
+        if (!c)
+            break;
+        uint8_t *p = run_sector(clus_lba(c) + at % cbytes / SECTOR,
+                                take < SECTOR && at - inside < f->size);
+        if (!p)
+            break;
+        if (src)
+            memcpy(p + inside, src + done, take);
+        else
+            memset(p + inside, 0, take);
+        done += take;
+        if (at + take > f->size)
+            f->size = at + take;
+        f->dirty = 1;
+    }
+    return done;
+}
+
+int fat_file_write(struct fat_file *f, uint32_t off, const void *buf,
+                   uint32_t len)
+{
+    if (!v->type)
+        return -FS_EIO;
+    if (len > 0xFFFFFFFFu - off)
+        return -FS_EFBIG;        /* four gigabytes is all FAT can say */
+    uint32_t gap = off > f->size ? off - f->size : 0;
+    if (gap && put_bytes(f, f->size, 0, gap) != gap)
+        return v->lost ? -FS_EIO : -FS_ENOSPC;
+    uint32_t n = put_bytes(f, off, buf, len);
+    if (n || !len)
+        return (int)n;
+    return v->lost || write_lost ? -FS_EIO : -FS_ENOSPC;
+}
+
+int fat_file_size(struct fat_file *f, uint32_t size)
+{
+    uint32_t cbytes = v->sec_per_clus * SECTOR;
+
+    if (!v->type || run_flush() < 0)
+        return -FS_EIO;
+    if (size > f->size) {
+        uint32_t gap = size - f->size;
+        if (put_bytes(f, f->size, 0, gap) == gap)
+            return 0;
+        return v->lost ? -FS_EIO : -FS_ENOSPC;
+    }
+    if (size == f->size)
+        return 0;
+    if (!size) {
+        /* The entry lets go of the clusters before they are anybody
+           else's */
+        uint32_t first = f->clus;
+        f->clus = f->size = f->n = f->c = 0;
+        if (f->at_lba && touch_entry(f->at_lba, f->at_off, 0, 0) < 0)
+            return -FS_EIO;
+        f->dirty = 0;
+        if (first >= 2)
+            free_chain(first);
+        return 0;
+    }
+    uint32_t last = file_cluster(f, (size - 1) / cbytes, 0);
+    if (!last)
+        return -FS_EIO;
+    uint32_t rest = chain_next(last);
+    f->size = size;
+    f->dirty = 1;
+    if (rest >= 2 && !is_eoc(rest)) {
+        if (chain_put(last, eoc_value()) < 0)
+            return -FS_EIO;
+        free_chain(rest);
+    }
+    return 0;
+}
+
+int fat_file_sync(struct fat_file *f)
+{
+    if (!v->type)
+        return -FS_EIO;
+    /* The contents, the table, and then the entry: a file whose entry
+       says "these clusters" before the clusters hold anything is a
+       file that reads as rubbish if the stick is pulled in between. */
+    if (run_flush() < 0 || fat_flush() < 0)
+        return -FS_EIO;
+    if (f->dirty && f->at_lba &&
+        touch_entry(f->at_lba, f->at_off, f->clus, f->size) < 0) {
+        write_lost = 1;
+        return -FS_EIO;
+    }
+    f->dirty = 0;
+    fsinfo_unknown();
+    return v->lost ? -FS_EIO : 0;
+}
+
+/* --- By path, for the installer and the shell ---------------------------
+ *
+ * Whoever writes this way and whoever has a file open (above) do not
+ * know of each other: 'path_changes' is how the second learns that what
+ * it knows about its file may no longer be so.
+ */
 
 int fat_mkdir(const char *path)
 {
@@ -1251,7 +2171,7 @@ int fat_mkdir(const char *path)
     uint32_t cur = 0;
     const char *p = path;
 
-    if (!v.type || !path)
+    if (!v->type || !path)
         return -1;
     for (;;) {
         const char *rest = path_step(p, comp);
@@ -1265,43 +2185,11 @@ int fat_mkdir(const char *path)
             continue;
         }
 
-        uint32_t fresh = alloc_cluster();
-        if (!fresh || zero_cluster(fresh) < 0)
+        if (fat_make(cur, comp, 1, &e) < 0)
             return -1;
-
-        /* Every directory but the root opens with itself and its
-           parent. A parent that is the root is written as cluster
-           zero even on FAT32, where the root has a real number -
-           that is what the specification asks for and what every
-           other driver expects to find. */
-        uint8_t d[ENTRY];
-        uint16_t date, time;
-        now_stamp(&date, &time);
-        memset(dirbuf, 0, SECTOR);
-        memset(d, 0, ENTRY);
-        memset(d, ' ', 11);
-        d[0] = '.';
-        d[11] = ATTR_DIR;
-        put16(d + 22, time);
-        put16(d + 24, date);
-        put16(d + 26, (uint16_t)fresh);
-        put16(d + 20, (uint16_t)(fresh >> 16));
-        memcpy(dirbuf, d, ENTRY);
-        d[1] = '.';
-        put16(d + 26, (uint16_t)cur);
-        put16(d + 20, (uint16_t)(cur >> 16));
-        memcpy(dirbuf + ENTRY, d, ENTRY);
-        if (dir_store(clus_lba(fresh)) < 0)
-            return -1;
-
-        if (create_entry(cur, comp, 1, fresh, 0) < 0)
-            return -1;
-        cur = fresh;
+        cur = e.clus;
         p = rest;
     }
-    if (fat_flush() < 0)
-        return -1;
-    fsinfo_unknown();
     return 0;
 }
 
@@ -1312,10 +2200,11 @@ int fat_write_file(const char *path, const void *data, uint32_t len)
     struct fat_entry e;
     const uint8_t *src = (const uint8_t *)data;
 
-    if (!v.type || !path)
+    if (!v->type || !path || run_flush() < 0)
         return -1;
     if (!walk_parent(path, &dir, last) || !last[0])
         return -1;
+    path_changes++;
 
     int existed = lookup(dir, last, &e, &at_lba, &at_off);
     if (existed && e.is_dir)
@@ -1327,7 +2216,6 @@ int fat_write_file(const char *path, const void *data, uint32_t len)
        says "these clusters" before the clusters hold anything is a
        file that reads as rubbish if the power goes out in between. */
     uint32_t first = 0, prev = 0, done = 0;
-    run_n = 0;
     while (done < len) {
         uint32_t c = alloc_cluster();
         if (!c)
@@ -1339,8 +2227,8 @@ int fat_write_file(const char *path, const void *data, uint32_t len)
         /* The cluster's sectors that hold data; the last one's tail is
            zeros rather than whatever the buffer held before */
         uint32_t take = len - done;
-        if (take > v.sec_per_clus * SECTOR)
-            take = v.sec_per_clus * SECTOR;
+        if (take > v->sec_per_clus * SECTOR)
+            take = v->sec_per_clus * SECTOR;
         uint32_t n = (take + SECTOR - 1) / SECTOR;
         uint8_t *p = run_room(clus_lba(c), n);
         if (!p)
@@ -1356,7 +2244,7 @@ int fat_write_file(const char *path, const void *data, uint32_t len)
     if (existed) {
         if (touch_entry(at_lba, at_off, first, len) < 0)
             return -1;
-    } else if (create_entry(dir, last, 0, first, len) < 0) {
+    } else if (create_entry(dir, last, 0, first, len, 0, 0) < 0) {
         return -1;
     }
     if (fat_flush() < 0)
@@ -1371,10 +2259,12 @@ int fat_copy_file(const char *source, const char *target)
     char last[FAT_NAME_MAX];
     uint32_t dir, at_lba = 0, at_off = 0;
 
-    if (!v.type || !source || !target || !strcmp(source, target) ||
+    if (!v->type || !source || !target || !strcmp(source, target) ||
+        run_flush() < 0 ||
         !fat_stat(source, &src) || src.is_dir ||
         !walk_parent(target, &dir, last) || !last[0])
         return -1;
+    path_changes++;
 
     int existed = lookup(dir, last, &old, &at_lba, &at_off);
     if (existed && old.is_dir)
@@ -1394,9 +2284,8 @@ int fat_copy_file(const char *source, const char *target)
     uint32_t first = 0, prev = 0;
     uint32_t source_clus = src.clus;
     uint32_t remaining = src.size;
-    run_n = 0;
     while (remaining) {
-        if (source_clus < 2 || source_clus >= v.clusters + 2 ||
+        if (source_clus < 2 || source_clus >= v->clusters + 2 ||
             is_eoc(source_clus))
             goto failed;
 
@@ -1414,8 +2303,8 @@ int fat_copy_file(const char *source, const char *target)
         /* The source cluster is read with one command straight into
            its place in the run, and goes out with its neighbours */
         uint32_t take = remaining;
-        if (take > v.sec_per_clus * SECTOR)
-            take = v.sec_per_clus * SECTOR;
+        if (take > v->sec_per_clus * SECTOR)
+            take = v->sec_per_clus * SECTOR;
         uint32_t n = (take + SECTOR - 1) / SECTOR;
         uint8_t *p = run_room(clus_lba(fresh), n);
         if (!p || fat_bread(clus_lba(source_clus), n, p) < 0)
@@ -1432,7 +2321,7 @@ int fat_copy_file(const char *source, const char *target)
     if (existed) {
         if (touch_entry(at_lba, at_off, first, src.size) < 0)
             return -1;
-    } else if (create_entry(dir, last, 0, first, src.size) < 0) {
+    } else if (create_entry(dir, last, 0, first, src.size, 0, 0) < 0) {
         return -1;
     }
     if (fat_flush() < 0)
@@ -1441,7 +2330,7 @@ int fat_copy_file(const char *source, const char *target)
     return 0;
 
 failed:
-    run_n = 0;                   /* what was gathered belongs to nobody now */
+    v->run_n = 0;                /* what was gathered belongs to nobody now */
     if (first)
         free_chain(first);
     fat_flush();
@@ -1452,36 +2341,19 @@ failed:
 int fat_unlink(const char *path)
 {
     char last[FAT_NAME_MAX];
-    uint32_t dir, at_lba = 0, at_off = 0;
+    uint32_t dir;
     struct fat_entry e;
 
-    if (!v.type || !path)
+    if (!v->type || !path)
         return -1;
     if (!walk_parent(path, &dir, last) || !last[0])
         return -1;
-    if (!lookup(dir, last, &e, &at_lba, &at_off) || e.is_dir)
+    if (!lookup(dir, last, &e, 0, 0) || e.is_dir || fat_take(dir, &e) < 0)
         return -1;
-    if (e.clus >= 2)
-        free_chain(e.clus);
-
-    /* The long-name entries sit right in front of the short one, and
-       an entry left behind with nothing to belong to is exactly what
-       makes another driver show a file that is not there. */
-    if (dir_load(at_lba) < 0)
-        return -1;
-    uint8_t sum = short_sum(dirbuf + at_off);
-    dirbuf[at_off] = 0xE5;
-    for (int i = (int)(at_off / ENTRY) - 1; i >= 0; i--) {
-        uint8_t *p = dirbuf + i * ENTRY;
-        if ((p[11] & ATTR_LFN) != ATTR_LFN || p[13] != sum)
-            break;
-        p[0] = 0xE5;
-    }
-    if (dir_store(at_lba) < 0)
-        return -1;
+    path_changes++;
+    fat_free(e.clus);
     if (fat_flush() < 0)
         return -1;
-    fsinfo_unknown();
     return 0;
 }
 
@@ -1526,8 +2398,11 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
     uint32_t spc = 0, fatsz = 0, clusters = 0;
 
     fat_umount();
+    fat_put_away(blk_current());
     if (!blk_present() || !sectors)
         return -1;
+    /* Whoever knows the disk by what was on it: that is gone */
+    blk_rewritten(blk_current());
 
     /* The largest cluster that still leaves more than 65524 of them:
        fewer, bigger clusters mean a smaller table and less to zero,
@@ -1606,12 +2481,13 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
     /* The tables, zeroed, then their first three entries: the media
        byte, the end-of-chain mark, and the root directory's single
        cluster. */
-    memset(runbuf, 0, sizeof(runbuf));
+    uint8_t *zeros = runs[v - vols];
+    memset(zeros, 0, sizeof(runs[0]));
     for (uint32_t i = 0; i < nfats * fatsz; i += RUN_SECTORS) {
         uint32_t n = nfats * fatsz - i;
         if (n > RUN_SECTORS)
             n = RUN_SECTORS;
-        if (fat_bwrite(fat_lba + i, n, runbuf) < 0)
+        if (fat_bwrite(fat_lba + i, n, zeros) < 0)
             return -1;
     }
     memset(datbuf, 0, SECTOR);
@@ -1625,9 +2501,9 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
     /* And the root directory itself, empty. A directory that has never
        been written is a directory full of whatever was on the disk
        before, and the first entry of that is read as a file. */
-    if (fat_bwrite(data_lba, spc, runbuf) < 0)
+    if (fat_bwrite(data_lba, spc, zeros) < 0)
         return -1;
-
+    blk_rewritten(blk_current());
     return 0;
 }
 

@@ -160,7 +160,7 @@ SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pm
             mouse desktop welcome acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
             e1000 rtl8168 virtio_net netdev smp random hid hidin gatt btkind sbc a2dp sound iwlwifi acpios power \
-            devices uvc ipc wpa wlan vol wifinets rustabi
+            devices uvc ipc wpa wlan vol media wifinets rustabi
 OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/switch64.o \
           $(BUILD)/64/kmain64.o $(BUILD)/64/idt64.o $(BUILD)/64/isr64.o \
@@ -544,20 +544,6 @@ $(BUILD)/user64/gcode.elf: user64/gcode.c user/uapi.h user/udraw.h \
 	    -Wall -Wextra -c $< -o $(BUILD)/libc64/gcode.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/gcode.o) -o $@
 
-# The Gallery: a folder of pictures decoded and shrunk, which needs
-# memory given back - so it is built against musl
-$(BUILD)/user64/ggallery.elf: user64/ggallery.c user/uapi.h user/udraw.h \
-                              user/upng.h user/ujpeg.h user/ugif.h \
-                              user/uwebp.h user/usvg.h user/uinflate.h \
-                              user/uexif.h \
-                              user64/usys64.h user64/compat64.h \
-                              $(LIBC64) libc/libc64.ld \
-                              | $(BUILD)/user64 $(BUILD)/libc64
-	$(CC) $(LIBC64_CFLAGS) -Iuser -D_GNU_SOURCE -DTHREADOS_LIBC \
-	    -Wall -Wextra -c $< -o $(BUILD)/libc64/ggallery.o
-	$(call LIBC64_LINK,$(BUILD)/libc64/ggallery.o $(MUSL_ROOT)/lib/libm.a) \
-	    -o $@
-
 $(BUILD)/user64/gmedia.elf: user64/gmedia.c user/uapi.h user/udraw.h \
                              user64/usys64.h user64/compat64.h \
                              $(FFMPEG_LIBS) $(LIBC64) libc/libc64.ld \
@@ -638,6 +624,13 @@ $(BUILD)/user64/fssync.elf: libc/tests/fssync.c $(LIBC64) libc/libc64.ld \
                             | $(BUILD)/user64 $(BUILD)/libc64
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/fssync.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/fssync.o) -o $@
+
+# Sticks and cards under /media, through the calls any program makes
+# (t_media)
+$(BUILD)/user64/mediatst.elf: libc/tests/mediatst.c $(LIBC64) libc/libc64.ld \
+                              | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/mediatst.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/mediatst.o) -o $@
 
 # A day of writing for e2fsck to judge afterwards (t_tfs4write)
 $(BUILD)/user64/fswrite.elf: libc/tests/fswrite.c $(LIBC64) libc/libc64.ld \
@@ -1002,7 +995,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/execthr.elf \
                $(BUILD)/user64/pathtest.elf $(BUILD)/user64/fswalk.elf \
                $(BUILD)/user64/fswrite.elf $(BUILD)/user64/permtest.elf \
-               $(BUILD)/user64/fssync.elf \
+               $(BUILD)/user64/fssync.elf $(BUILD)/user64/mediatst.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/abortwhere.elf $(BUILD)/user64/jitmem.elf \
@@ -1385,6 +1378,22 @@ $(LIBJPEG_A): $(LIBJPEG_TAR) $(TOS_CC) $(CMAKE_CROSS)
 	    || { tail -40 $(BUILD)/libjpeg/cmake.log; exit 1; }
 	ninja -C $(BUILD)/libjpeg/build install > $(BUILD)/libjpeg/ninja.log 2>&1 \
 	    || { tail -40 $(BUILD)/libjpeg/ninja.log; exit 1; }
+
+# The Gallery: a folder of pictures decoded and shrunk, which needs
+# memory given back - so it is built against musl. A camera's JPEGs are
+# read by libjpeg-turbo.
+$(BUILD)/user64/ggallery.elf: user64/ggallery.c user/uapi.h user/udraw.h \
+                              user/upng.h user/ugif.h \
+                              user/uwebp.h user/usvg.h user/uinflate.h \
+                              user/uexif.h \
+                              user64/usys64.h user64/compat64.h \
+                              $(LIBJPEG_A) $(LIBC64) libc/libc64.ld \
+                              | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Iuser -I$(LIBS64)/include -D_GNU_SOURCE \
+	    -DTHREADOS_LIBC \
+	    -Wall -Wextra -c $< -o $(BUILD)/libc64/ggallery.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/ggallery.o $(LIBJPEG_A) \
+	    $(MUSL_ROOT)/lib/libm.a) -o $@
 
 # libxml2: XML, for the engine's XHTML, SVG and XML documents. Only the
 # library is built and installed: its default targets include a module
@@ -3536,6 +3545,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    fswalk=$(BUILD)/user64/fswalk.elf \
 	    fswrite=$(BUILD)/user64/fswrite.elf \
 	    fssync=$(BUILD)/user64/fssync.elf \
+	    mediatst=$(BUILD)/user64/mediatst.elf \
 	    permtest=$(BUILD)/user64/permtest.elf \
 	    longpath64=$(BUILD)/user64/longpath64.elf \
 	    bigmap=$(BUILD)/user64/bigmap.elf \

@@ -99,9 +99,9 @@ static void gpt_label(char *dst, const uint8_t *p)
     dst[n] = '\0';
 }
 
-static int scan_gpt(void)
+static int scan_gpt(int disk)
 {
-    if (blk_read(1, 1, sect) < 0)
+    if (blk_read_on(disk, 1, 1, sect) < 0)
         return 0;
     if (memcmp(sect, "EFI PART", 8) != 0)
         return 0;
@@ -116,7 +116,8 @@ static int scan_gpt(void)
     uint32_t secs = (bytes + SECTOR - 1) / SECTOR;
     if (secs > sizeof(entries) / SECTOR)
         secs = sizeof(entries) / SECTOR;
-    if (blk_read((uint32_t)table, secs, entries) < 0)
+    if (table > 0xFFFFFFFFu ||
+        blk_read_on(disk, (uint32_t)table, secs, entries) < 0)
         return 0;
 
     is_gpt = 1;
@@ -141,13 +142,11 @@ static int scan_gpt(void)
     return count;
 }
 
-int part_scan(void)
+static int scan(int disk)
 {
     count = 0;
     is_gpt = 0;
-    if (!blk_present())
-        return -1;
-    if (blk_read(0, 1, sect) < 0)
+    if (blk_read_on(disk, 0, 1, sect) < 0)
         return -1;
     if (sect[510] != 0x55 || sect[511] != 0xAA)
         return 0;                  /* no table - a disk that is all ours */
@@ -155,7 +154,7 @@ int part_scan(void)
     /* The protective entry: GPT saying "do not touch, look further in" */
     for (int i = 0; i < 4; i++)
         if (sect[446 + i * 16 + 4] == 0xEE)
-            return scan_gpt();
+            return scan_gpt(disk);
 
     for (int i = 0; i < 4; i++) {
         const uint8_t *e = sect + 446 + i * 16;
@@ -173,6 +172,26 @@ int part_scan(void)
         count++;
     }
     return count;
+}
+
+int part_scan(void)
+{
+    if (!blk_present()) {
+        count = 0;
+        is_gpt = 0;
+        return -1;
+    }
+    return scan(blk_current());
+}
+
+int part_read(int disk, struct partition *out, int max)
+{
+    int n = scan(disk);
+    if (n > max)
+        n = max;
+    if (n > 0)
+        memcpy(out, parts, (size_t)n * sizeof(parts[0]));
+    return n;
 }
 
 int part_is_gpt(void)

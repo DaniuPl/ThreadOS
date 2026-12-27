@@ -1,4 +1,5 @@
-/* uexif.h - when a photograph was taken, from its Exif block
+/* uexif.h - when a photograph was taken, and which way up it is, from
+ * its Exif block
  *
  * A camera writes the moment it took a picture into the picture: in
  * the Exif block (a small TIFF file inside the JPEG's APP1 segment, a
@@ -8,9 +9,11 @@
  * somewhere else is one afternoon for all of them; the Gallery puts
  * pictures on the day they were taken, so it looks here first.
  *
- * Only the date is read: DateTimeOriginal in the Exif directory, then
+ * The date is DateTimeOriginal in the Exif directory, then
  * DateTimeDigitized, then the first directory's DateTime (a program
- * that edited the picture). The data comes from any file someone put
+ * that edited the picture). A camera held upright writes the picture
+ * lying on its side as its sensor saw it, and the first directory's
+ * Orientation says how to turn it. The data comes from any file someone put
  * in their pictures, so every offset is checked against the bytes
  * there are, and a directory pointing back at itself is not followed
  * round: tests/fuzz/harness.c runs this on damaged data, and holds
@@ -134,6 +137,77 @@ static inline int exif_tiff_when(const unsigned char *t, unsigned long n,
     return -1;
 }
 
+/* The next Exif block of a JPEG, looking from '*from' on (2, past the
+   first marker, for the first): 1 with where its TIFF data is and how
+   much of it there is, or 0 */
+static inline int exif_in_jpeg(const unsigned char *d, unsigned long n,
+                               unsigned long *from, unsigned long *at,
+                               unsigned long *size)
+{
+    /* the segments up to the picture's data */
+    unsigned long p = *from;
+    while (p + 4 <= n) {
+        if (d[p] != 0xFF)
+            return 0;
+        unsigned m = d[p + 1];
+        if (m == 0xFF) {
+            p++;                     /* fill bytes before a marker */
+            continue;
+        }
+        if (m == 0xD9 || m == 0xDA)
+            return 0;                /* the end, or the picture's data */
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
+            p += 2;                  /* markers with no length */
+            continue;
+        }
+        unsigned long len = (unsigned long)(d[p + 2] << 8 | d[p + 3]);
+        if (len < 2)
+            return 0;
+        unsigned long body = p + 4, have = n - body;
+        if (have > len - 2)
+            have = len - 2;
+        p += 2 + len;
+        if (m == 0xE1 && have >= 6 && d[body] == 'E' && d[body + 1] == 'x' &&
+            d[body + 2] == 'i' && d[body + 3] == 'f' && !d[body + 4] &&
+            !d[body + 5]) {
+            *from = p;
+            *at = body + 6;
+            *size = have - 6;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* How a JPEG is to be turned to stand upright, as Exif numbers it: 1 as
+   it is, 3 upside down, 6 a quarter clockwise, 8 the other way, 2 4 5 7
+   the same seen in a mirror. 1 when it does not say. */
+static inline int exif_turn(const unsigned char *d, unsigned long n)
+{
+    unsigned long from = 2, at, size;
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8 ||
+        !exif_in_jpeg(d, n, &from, &at, &size) || size < 8)
+        return 1;
+    const unsigned char *t = d + at;
+    int big = t[0] == 'M' && t[1] == 'M';
+    if ((!big && (t[0] != 'I' || t[1] != 'I')) || exif_u16(t + 2, big) != 42)
+        return 1;
+    unsigned long dir = exif_u32(t + 4, big);
+    if (dir < 8 || dir > size || size - dir < 2)
+        return 1;
+    unsigned count = exif_u16(t + dir, big);
+    for (unsigned i = 0; i < count; i++) {
+        unsigned long e = dir + 2 + (unsigned long)i * 12;
+        if (e + 12 > size)
+            break;
+        if (exif_u16(t + e, big) == 0x0112 && exif_u16(t + e + 2, big) == 3) {
+            unsigned v = exif_u16(t + e + 8, big);
+            return v >= 1 && v <= 8 ? (int)v : 1;
+        }
+    }
+    return 1;
+}
+
 /* The date in a picture file, or as much of one as was read: a JPEG,
    a PNG or a WebP. 0 with *w filled, or -1. */
 static inline int exif_when(const unsigned char *d, unsigned long n,
@@ -142,35 +216,10 @@ static inline int exif_when(const unsigned char *d, unsigned long n,
     static const unsigned char png_sig[8] = { 0x89, 'P', 'N', 'G',
                                               '\r', '\n', 0x1A, '\n' };
     if (n >= 4 && d[0] == 0xFF && d[1] == 0xD8) {
-        /* JPEG: the segments up to the picture's data */
-        unsigned long p = 2;
-        while (p + 4 <= n) {
-            if (d[p] != 0xFF)
-                return -1;
-            unsigned m = d[p + 1];
-            if (m == 0xFF) {
-                p++;                 /* fill bytes before a marker */
-                continue;
-            }
-            if (m == 0xD9 || m == 0xDA)
-                return -1;           /* the end, or the picture's data */
-            if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) {
-                p += 2;              /* markers with no length */
-                continue;
-            }
-            unsigned long len = (unsigned long)(d[p + 2] << 8 | d[p + 3]);
-            if (len < 2)
-                return -1;
-            unsigned long body = p + 4, have = n - body;
-            if (have > len - 2)
-                have = len - 2;
-            if (m == 0xE1 && have >= 6 && d[body] == 'E' &&
-                d[body + 1] == 'x' && d[body + 2] == 'i' &&
-                d[body + 3] == 'f' && !d[body + 4] && !d[body + 5] &&
-                exif_tiff_when(d + body + 6, have - 6, w) == 0)
+        unsigned long from = 2, at, size;
+        while (exif_in_jpeg(d, n, &from, &at, &size))
+            if (exif_tiff_when(d + at, size, w) == 0)
                 return 0;
-            p += 2 + len;
-        }
         return -1;
     }
     if (n >= 8) {

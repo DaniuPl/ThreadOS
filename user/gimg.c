@@ -32,7 +32,7 @@
 #define H0 300
 #define STATUS_H 22           /* the status line along the bottom */
 #define STATUS_PX 11
-#define NAME_MAX_LEN 31
+#define NAME_MAX_LEN 255       /* a name off somebody's card can be this long */
 #define ROW_MAX 1024
 
 /* "TSCR", width, height, 256 colours of three bytes, then the pixels */
@@ -181,7 +181,8 @@ static void draw_status(void)
         const char *q = ulocale_language_polish() ? "Otwórz: " : "Open: ";
         for (int i = 0; q[i]; i++)
             line[p++] = q[i];
-        for (int i = 0; i < alen; i++)
+        /* (the end of a long one, where the typing is) */
+        for (int i = alen > 60 ? alen - 60 : 0; i < alen; i++)
             line[p++] = answer[i];
         line[p++] = '_';
     } else if (img_w) {
@@ -570,7 +571,7 @@ static void show(const char *name)
             img_w = 0;
             return;
         }
-        ecopy(fname, name, NAME_MAX_LEN);
+        ecopy(fname, name, sizeof(fname));
         ecopy(note, "loaded", sizeof(note));
         retitle();
         return;
@@ -583,7 +584,7 @@ static void show(const char *name)
             img_w = 0;
             return;
         }
-        ecopy(fname, name, NAME_MAX_LEN);
+        ecopy(fname, name, sizeof(fname));
         ecopy(note, "loaded", sizeof(note));
         retitle();
         return;
@@ -605,7 +606,7 @@ static void show(const char *name)
             return;
         }
         sys_close(fd);
-        ecopy(fname, name, NAME_MAX_LEN);
+        ecopy(fname, name, sizeof(fname));
         ecopy(note, "loaded", sizeof(note));
         retitle();
         return;
@@ -622,7 +623,7 @@ static void show(const char *name)
             img_w = 0;
             return;
         }
-        ecopy(fname, name, NAME_MAX_LEN);
+        ecopy(fname, name, sizeof(fname));
         ecopy(note, "loaded", sizeof(note));
         retitle();
         return;
@@ -666,7 +667,7 @@ static void show(const char *name)
             break;
     }
     sys_close(fd);
-    ecopy(fname, name, NAME_MAX_LEN);
+    ecopy(fname, name, sizeof(fname));
     ecopy(note, "loaded", sizeof(note));
     retitle();
 }

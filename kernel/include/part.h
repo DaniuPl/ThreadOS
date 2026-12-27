@@ -36,6 +36,11 @@ struct partition {
    what our own disks have looked like so far. */
 int part_scan(void);
 
+/* The table of a disk that need not be the one in use, which stays so:
+   at most 'max' of its partitions into 'out'. How many, or -1 when the
+   disk cannot be read. */
+int part_read(int disk, struct partition *out, int max);
+
 /* 1 = the table is GPT, 0 = the old MBR one. Meaningless before a
    scan finds something. */
 int part_is_gpt(void);

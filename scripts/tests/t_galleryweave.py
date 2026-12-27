@@ -203,9 +203,9 @@ def main():
 
 def record(name, path):
     """One record of ~/.Trash/.index: user/gfiles.c's struct
-    trash_record, a name of NAME_LEN and a path of PATH_LEN bytes"""
-    n, p = _kernel_define("user/gfiles.c", "NAME_LEN"), \
-        _kernel_define("user/gfiles.c", "PATH_LEN")
+    trash_record, a name of TRASH_NAME and a path of TRASH_PATH bytes"""
+    n, p = _kernel_define("user/gfiles.c", "TRASH_NAME"), \
+        _kernel_define("user/gfiles.c", "TRASH_PATH")
     return name.encode().ljust(n, b"\0") + path.encode().ljust(p, b"\0")
 
 
@@ -540,8 +540,8 @@ def run(q, pics):
 
 def the_disk(disk, pics):
     """the Trash, read off the disk image"""
-    n = _kernel_define("user/gfiles.c", "NAME_LEN")
-    p = _kernel_define("user/gfiles.c", "PATH_LEN")
+    n = _kernel_define("user/gfiles.c", "TRASH_NAME")
+    p = _kernel_define("user/gfiles.c", "TRASH_PATH")
     raw = disk.read(HOME + "/.Trash/.index")
     recs = []
     for k in range(0, len(raw) - len(raw) % (n + p), n + p):

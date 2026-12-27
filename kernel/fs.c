@@ -10,7 +10,11 @@
  * What does not depend on the format lives here: whether there is a
  * file system at all, the API's own limits (a path fits FS_PATH_MAX),
  * a listing by index that does not start from the top on every call,
- * and the kernel shell's conveniences in the root.
+ * the kernel shell's conveniences in the root, and the fork in the tree
+ * at /media, below which stand the sticks and memory cards that are
+ * plugged in (kernel/media.c): a call whose path leads there, or whose
+ * slot came from there, is handed over before this file system's lock
+ * is taken, because what stands there has a lock of its own.
  *
  * And the file system's lock. Every call into a format is made under
  * it, so the formats themselves need not think about anyone else: one
@@ -36,6 +40,8 @@
 #include "include/tfs3.h"
 #include "include/tfs4.h"
 #include "include/tfs3to4.h"
+#include "include/media.h"
+#include "include/heap.h"
 #include "include/bootsplash.h"
 #include "include/part.h"
 #include "include/gpt.h"
@@ -149,6 +155,7 @@ static int use(const struct fs_backend *b)
 {
     be = b;
     be_disk = blk_current();
+    blk_rewritten(be_disk);        /* not a medium any more, if it was one */
     changed();
     if (b->sync)
         flusher_start();
@@ -176,6 +183,7 @@ static void leave(void)
    whatever follows it. */
 void fs_let_go(int disk)
 {
+    media_let_go(disk);
     in();
     if (be && be_disk == disk)
         leave();
@@ -389,6 +397,7 @@ static int format_away(uint32_t base, uint32_t sectors)
 int fs_format_now(int partition)
 {
     uint32_t base, sectors;
+    media_let_go(blk_current());
     in();
     if (!format_where(partition, &base, &sectors) ||
         !swap_away(base, sectors))
@@ -403,6 +412,7 @@ int fs_format_now(int partition)
 
 int fs_format_tfs3(int partition)
 {
+    media_let_go(blk_current());
     in();
     /* where TFS3 puts itself is tfs3_format's own business: the whole
        disk is what may be written */
@@ -435,50 +445,141 @@ static void changed(void)
     last.valid = 0;
 }
 
+/* Whether a path leads under /media: 1 = yes, and *path is where there;
+   0 = no, and *cwd and *path say where in this file system (they change
+   when the way led out of /media); -1 = nowhere, fs_errno says why.
+   *made is memory the caller frees once it is done with *path. */
+static int led(int *cwd, const char **path, char **made)
+{
+    *made = 0;
+    if (!*path || !(*path)[0] || !media_may(*cwd, *path))
+        return 0;
+    fs_set_errno(0);
+    if (!path_fits(*path))
+        return -1;
+    char *to = kmalloc(FS_PATH_MAX);
+    if (!to) {
+        fs_set_errno(FS_EIO);
+        return -1;
+    }
+    int r = media_where(*cwd, *path, to);
+    if (media_slot(*cwd))
+        *cwd = FS_ROOT;            /* (a path not from there is absolute) */
+    if (r <= 0) {
+        kfree(to);
+        return r;
+    }
+    *path = *made = to;
+    return r == 1;
+}
+
+/* With no file system of its own a machine still has a root when a
+   stick is plugged in: with /media in it, and nothing else. Is 'path'
+   that root? (Every other directory there is /media's own.) */
+static int bare_root(const char *path)
+{
+    if (be || !path || !path[0])
+        return 0;
+    for (const char *p = path; *p; p++)
+        if (*p != '/' && *p != '.')
+            return 0;
+    return media_there();
+}
+
 int fs_open(int cwd, const char *path, int create)
 {
-    in();
-    if (create)
-        changed();
-    return out(ready() && path_fits(path)
-                   ? failed(be->open(cwd, path, create)) : -1);
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_open(path, create);
+    } else {
+        in();
+        if (create)
+            changed();
+        r = out(ready() && path_fits(path)
+                    ? failed(be->open(cwd, path, create)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_mkdir(int cwd, const char *path)
 {
-    in();
-    changed();
-    return out(ready() && path_fits(path) ? failed(be->mkdir(cwd, path))
-                                          : -1);
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_mkdir(path);
+    } else {
+        in();
+        changed();
+        r = out(ready() && path_fits(path) ? failed(be->mkdir(cwd, path))
+                                           : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_chdir(int cwd, const char *path, int *newcwd)
 {
-    in();
-    return out(ready() && path_fits(path)
-                   ? failed(be->chdir(cwd, path, newcwd)) : -1);
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_chdir(path, newcwd);
+    } else if (bare_root(path)) {
+        *newcwd = FS_ROOT;
+    } else {
+        in();
+        r = out(ready() && path_fits(path)
+                    ? failed(be->chdir(cwd, path, newcwd)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_unlink(int cwd, const char *path)
 {
-    in();
-    changed();
-    return out(ready() && path_fits(path) ? failed(be->unlink(cwd, path))
-                                          : -1);
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_unlink(path);
+    } else {
+        in();
+        changed();
+        r = out(ready() && path_fits(path) ? failed(be->unlink(cwd, path))
+                                           : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_rename(int cwd, const char *from, const char *to)
 {
-    in();
-    changed();
-    return out(ready() && path_fits(from) && path_fits(to)
-                   ? failed(be->rename(cwd, from, to)) : -1);
+    char *made_from, *made_to = 0;
+    int cwd_to = cwd, a = led(&cwd, &from, &made_from);
+    int b = a < 0 ? a : led(&cwd_to, &to, &made_to), r = -1;
+    if (a >= 0 && b >= 0 && a != b) {
+        /* From one file system to another nothing can be moved, only
+           copied: whoever asked does that (mv, Files) */
+        fs_set_errno(FS_EXDEV);
+    } else if (a > 0 && b > 0) {
+        r = media_rename(from, to);
+    } else if (a == 0 && b == 0) {
+        in();
+        changed();
+        r = out(ready() && path_fits(from) && path_fits(to)
+                    ? failed(be->rename(cwd, from, to)) : -1);
+    }
+    kfree(made_from);
+    kfree(made_to);
+    return r;
 }
 
 int fs_getpath(int slot, char *buf, uint32_t cap)
 {
     if (!buf || cap < 2)
         return -1;
+    if (media_slot(slot))
+        return media_getpath(slot, buf, cap);
     in();
     if (!be || slot == FS_ROOT || slot < 0) {
         buf[0] = '/';
@@ -488,46 +589,92 @@ int fs_getpath(int slot, char *buf, uint32_t cap)
     return out(be->getpath(slot, buf, cap));
 }
 
+/* That root, which is on no disk */
+static void root_stat(struct fs_stat *st)
+{
+    memset(st, 0, sizeof(*st));
+    st->slot = FS_ROOT;
+    st->ino = 2;
+    st->type = FS_T_DIR;
+    st->mode = 0755;
+    st->nlink = 1;
+}
+
 int fs_stat_path(int cwd, const char *path, struct fs_stat *st)
 {
-    in();
-    return out(ready() && path_fits(path) && st
-                   ? failed(be->stat_path(cwd, path, st)) : -1);
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 || !st ? -1 : media_stat_path(path, st);
+    } else if (st && bare_root(path)) {
+        root_stat(st);
+    } else {
+        in();
+        r = out(ready() && path_fits(path) && st
+                    ? failed(be->stat_path(cwd, path, st)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_stat_slot(int slot, struct fs_stat *st)
 {
+    if (media_slot(slot))
+        return st ? media_stat_slot(slot, st) : -1;
     in();
     return out(be && st ? be->stat_slot(slot, st) : -1);
 }
 
 int fs_lstat_path(int cwd, const char *path, struct fs_stat *st)
 {
-    in();
-    if (!ready() || !path_fits(path) || !st)
-        return out(-1);
-    return out(failed(be->lstat_path(cwd, path, st)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 || !st ? -1 : media_stat_path(path, st);
+    } else if (st && bare_root(path)) {
+        root_stat(st);
+    } else {
+        in();
+        r = out(ready() && path_fits(path) && st
+                    ? failed(be->lstat_path(cwd, path, st)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 /* --- POSIX's metadata --- */
 
 int fs_open_mode(int cwd, const char *path, int create, uint32_t mode)
 {
-    in();
-    if (create)
-        changed();
-    if (!ready() || !path_fits(path))
-        return out(-1);
-    return out(failed(be->open_mode(cwd, path, create, mode)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_open(path, create);
+    } else {
+        in();
+        if (create)
+            changed();
+        r = out(ready() && path_fits(path)
+                    ? failed(be->open_mode(cwd, path, create, mode)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_mkdir_mode(int cwd, const char *path, uint32_t mode)
 {
-    in();
-    changed();
-    if (!ready() || !path_fits(path))
-        return out(-1);
-    return out(failed(be->mkdir_mode(cwd, path, mode)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_mkdir(path);
+    } else {
+        in();
+        changed();
+        r = out(ready() && path_fits(path)
+                    ? failed(be->mkdir_mode(cwd, path, mode)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 /* The calls on a path find the slot first; a symbolic link is
@@ -543,85 +690,190 @@ static int slot_at(int cwd, const char *path)
     return slot;
 }
 
+/* FAT keeps no owners and no permissions. Asked for on a file that is
+   there they are taken and kept nowhere, as on TFS3: a copy that keeps
+   both ('cp -p', tar) is not to fail for it. */
+static int kept_nowhere(const char *path)
+{
+    struct fs_stat st;
+    return media_stat_path(path, &st);
+}
+
 int fs_chmod(int cwd, const char *path, uint32_t mode)
 {
-    in();
-    int slot = slot_at(cwd, path);
-    return out(slot == -2 ? -1 : failed(be->chmod(slot, mode)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : kept_nowhere(path);
+    } else {
+        in();
+        int slot = slot_at(cwd, path);
+        r = out(slot == -2 ? -1 : failed(be->chmod(slot, mode)));
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_fchmod(int slot, uint32_t mode)
 {
+    if (media_slot(slot))
+        return 0;
     in();
     return out(ready() ? failed(be->chmod(slot, mode)) : -1);
 }
 
 int fs_chown(int cwd, const char *path, int uid, int gid)
 {
-    in();
-    int slot = slot_at(cwd, path);
-    return out(slot == -2 ? -1 : failed(be->chown(slot, uid, gid)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : kept_nowhere(path);
+    } else {
+        in();
+        int slot = slot_at(cwd, path);
+        r = out(slot == -2 ? -1 : failed(be->chown(slot, uid, gid)));
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_utimes(int cwd, const char *path, int64_t atime, int64_t mtime)
 {
-    in();
-    int slot = slot_at(cwd, path);
-    return out(slot == -2 ? -1 : failed(be->utimes(slot, atime, mtime)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_utimes(path, mtime);
+    } else {
+        in();
+        int slot = slot_at(cwd, path);
+        r = out(slot == -2 ? -1 : failed(be->utimes(slot, atime, mtime)));
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_futimes(int slot, int64_t atime, int64_t mtime)
 {
+    if (media_slot(slot))
+        return media_futimes(slot, mtime);
     in();
     return out(ready() ? failed(be->utimes(slot, atime, mtime)) : -1);
 }
 
 int fs_link(int cwd, const char *from, const char *to)
 {
-    in();
-    changed();
-    if (!ready() || !path_fits(from) || !path_fits(to))
-        return out(-1);
-    return out(failed(be->link(cwd, from, to)));
+    char *made_from, *made_to = 0;
+    int cwd_to = cwd, a = led(&cwd, &from, &made_from);
+    int b = a < 0 ? a : led(&cwd_to, &to, &made_to), r = -1;
+    if (a > 0 || b > 0) {
+        /* FAT has no way to give a file two names */
+        fs_set_errno(a != b ? FS_EXDEV : FS_EPERM);
+    } else if (a == 0 && b == 0) {
+        in();
+        changed();
+        r = out(ready() && path_fits(from) && path_fits(to)
+                    ? failed(be->link(cwd, from, to)) : -1);
+    }
+    kfree(made_from);
+    kfree(made_to);
+    return r;
 }
 
 int fs_symlink(int cwd, const char *target, const char *path)
 {
-    in();
-    changed();
-    if (!ready() || !path_fits(target) || !path_fits(path))
-        return out(-1);
-    return out(failed(be->symlink(cwd, target, path)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        if (r > 0)
+            fs_set_errno(FS_EPERM);        /* nor to point at another */
+        r = -1;
+    } else {
+        in();
+        changed();
+        r = out(ready() && path_fits(target) && path_fits(path)
+                    ? failed(be->symlink(cwd, target, path)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_readlink(int cwd, const char *path, char *buf, uint32_t cap)
 {
-    in();
-    if (!ready() || !path_fits(path) || !buf || !cap)
-        return out(-1);
-    return out(failed(be->readlink(cwd, path, buf, cap)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        if (r > 0 && kept_nowhere(path) == 0)
+            fs_set_errno(FS_EINVAL);       /* there, and not a link */
+        r = -1;
+    } else {
+        in();
+        r = out(ready() && path_fits(path) && buf && cap
+                    ? failed(be->readlink(cwd, path, buf, cap)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 int fs_access(int cwd, const char *path, int mode)
 {
-    in();
-    if (!ready() || !path_fits(path))
-        return out(-1);
-    return out(failed(be->access(cwd, path, mode)));
+    char *made;
+    int r = led(&cwd, &path, &made);
+    if (r) {
+        r = r < 0 ? r : media_access(path, mode);
+    } else {
+        in();
+        r = out(ready() && path_fits(path)
+                    ? failed(be->access(cwd, path, mode)) : -1);
+    }
+    kfree(made);
+    return r;
 }
 
 /* --- listings --- */
 
+/* The cursor that says /media was given, after everything the format
+   has in the root: a number no format hands out */
+#define PAST_MEDIA (1ull << 63)
+
+/* The next entry of one of this file system's directories, under its
+   lock. 'media': whether the root is to show a folder of that name - it
+   stands on no disk, and is there as long as a stick is. */
+static int next_entry(int dir, uint64_t *cursor, struct fs_dirent *e,
+                      int media)
+{
+    if (dir == FS_ROOT && *cursor == PAST_MEDIA)
+        return 0;
+    int r = be ? be->readdir_at(dir, cursor, e) : -1;
+    if (dir != FS_ROOT || !media || r > 0 || (be && r < 0))
+        return r;
+    struct fs_stat st;
+    if (be && be->stat_path(FS_ROOT, "/media", &st) == 0)
+        return 0;                          /* (listed already) */
+    fs_set_errno(0);
+    memset(e, 0, sizeof(*e));
+    memcpy(e->name, "media", 6);
+    e->is_dir = 1;
+    e->slot = MEDIA_SLOT;
+    e->ino = 1ull << 48;
+    *cursor = PAST_MEDIA;
+    return 1;
+}
+
 int fs_readdir_at(int dir, uint64_t *cursor, struct fs_dirent *e)
 {
+    if (!cursor || !e)
+        return -1;
+    if (media_slot(dir))
+        return media_readdir_at(dir, cursor, e);
+    int media = dir == FS_ROOT && media_there();
     in();
-    return out(be && cursor && e ? be->readdir_at(dir, cursor, e) : -1);
+    return out(next_entry(dir, cursor, e, media));
 }
 
 static int readdir_index(int dir, int index, char *name, uint64_t *size,
-                         int *is_d)
+                         int *is_d, int media)
 {
-    if (!be || index < 0)
+    if (index < 0)
         return 0;
     static struct fs_dirent e;
     uint64_t cursor = 0;
@@ -631,7 +883,8 @@ static int readdir_index(int dir, int index, char *name, uint64_t *size,
         at = last.index;
     }
     for (;;) {
-        int r = be->readdir_at(dir, &cursor, &e);
+        int r = media_slot(dir) ? media_readdir_at(dir, &cursor, &e)
+                                : next_entry(dir, &cursor, &e, media);
         if (r != 1) {
             last.valid = 0;
             return 0;
@@ -655,14 +908,19 @@ static int readdir_index(int dir, int index, char *name, uint64_t *size,
 
 int fs_readdir(int dir, int index, char *name, uint64_t *size, int *is_d)
 {
+    if (media_slot(dir))
+        return readdir_index(dir, index, name, size, is_d, 0);
+    int media = dir == FS_ROOT && media_there();
     in();
-    return out(readdir_index(dir, index, name, size, is_d));
+    return out(readdir_index(dir, index, name, size, is_d, media));
 }
 
 /* --- by slot --- */
 
 int64_t fs_size(int slot)
 {
+    if (media_slot(slot))
+        return media_size(slot);
     in();
     int64_t r = be ? be->size(slot) : -1;
     out(0);
@@ -671,18 +929,24 @@ int64_t fs_size(int slot)
 
 int fs_owner(int slot)
 {
+    if (media_slot(slot))
+        return task64_uid();       /* whoever has the stick in their hand */
     in();
     return out(be ? be->owner(slot) : -1);
 }
 
 int fs_can_write(int slot)
 {
+    if (media_slot(slot))
+        return media_can_write(slot);
     in();
     return out(be ? be->can_write(slot) : 0);
 }
 
 int fs_set_owner(int slot, int uid)
 {
+    if (media_slot(slot))
+        return 0;
     in();
     return out(be ? be->set_owner(slot, uid) : -1);
 }
@@ -694,12 +958,18 @@ int fs_truncate(int slot)
 
 int fs_truncate_to(int slot, uint64_t size)
 {
+    if (media_slot(slot))
+        return media_truncate_to(slot, size);
     in();
     return out(be ? be->truncate_to(slot, size) : -1);
 }
 
 void fs_slot_closed(int slot)
 {
+    if (media_slot(slot)) {
+        media_slot_closed(slot);
+        return;
+    }
     in();
     if (be)
         be->slot_closed(slot);
@@ -708,12 +978,16 @@ void fs_slot_closed(int slot)
 
 int fs_read_at(int slot, uint64_t off, void *buf, uint32_t len)
 {
+    if (media_slot(slot))
+        return media_read_at(slot, off, buf, len);
     in();
     return out(be ? be->read_at(slot, off, buf, len) : -1);
 }
 
 int fs_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
 {
+    if (media_slot(slot))
+        return media_write_at(slot, off, buf, len);
     in();
     return out(be ? be->write_at(slot, off, buf, len) : -1);
 }
@@ -831,6 +1105,15 @@ static void back(struct away *a)
 static int rw_away(int slot, uint64_t *pos, void *buf, uint32_t len,
                    int write)
 {
+    if (media_slot(slot)) {
+        /* With the big lock, which the USB host controller is driven
+           under; waiting for a stick lets go of it by itself */
+        int n = write ? media_write_at(slot, *pos, buf, len)
+                      : media_read_at(slot, *pos, buf, len);
+        if (n > 0)
+            *pos += (uint64_t)n;
+        return n;
+    }
     int p = pin(slot);
     struct away a;
     if (p >= 0)
@@ -876,6 +1159,9 @@ uint32_t fs_block_size(void)
 
 uint32_t fs_file_block(int slot, uint32_t index, int alloc)
 {
+    if (media_slot(slot))
+        return 0;                  /* no block of this file system's: such a
+                                      file is read, not mapped */
     in();
     uint32_t r = be ? be->file_block(slot, index, alloc) : 0;
     out(0);
@@ -946,12 +1232,14 @@ static int sync_away(int how)
 
 int fs_sync(void)
 {
-    return sync_away(FS_SYNC_ALL);
+    int media = media_sync(), r = sync_away(FS_SYNC_ALL);
+    return media < 0 ? media : r;
 }
 
 /* The last one keeps the big lock: nothing else is to run after it */
 int fs_shutdown(void)
 {
+    media_sync();
     in();
     return out(be && be->sync ? be->sync(FS_SYNC_DOWN) : 0);
 }

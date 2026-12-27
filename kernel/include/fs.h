@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-/* The system's file system, whatever is on the disk (kernel/fs.c).
+/* The system's file system, whatever is on the disk (kernel/fs.c), and
+ * under /media the sticks and memory cards that are plugged in.
  *
  * The rest of the kernel sees files through these calls and nothing
  * else: a file or a directory is an int - a slot - that stays the same
@@ -24,11 +25,13 @@
 #define FS_ENOENT        2
 #define FS_EIO           5
 #define FS_EACCES        13
+#define FS_EBUSY         16
 #define FS_EEXIST        17
 #define FS_EXDEV         18
 #define FS_ENOTDIR       20
 #define FS_EISDIR        21
 #define FS_EINVAL        22
+#define FS_EFBIG         27
 #define FS_ENOSPC        28
 #define FS_EROFS         30
 #define FS_EMLINK        31

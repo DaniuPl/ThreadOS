@@ -175,6 +175,7 @@
 #define SYS64_GETRANDOM 98
 #define SYS64_READDIR2  116
 #define SYS64_STAT      117
+#define SYS64_UTIMES    124
 
 #define NAME_MAX64 63
 
@@ -537,6 +538,13 @@ static inline int64_t sys_stat(const char *path, struct stat64k *out)
 {
     return syscall64_3(SYS64_STAT, (int64_t)(uintptr_t)path,
                        (int64_t)ustrlen(path), (int64_t)(uintptr_t)out);
+}
+
+/* When a file was last read and changed, in seconds since 1970 */
+static inline int64_t sys_utimes(const char *path, const int64_t when[2])
+{
+    return syscall64_3(SYS64_UTIMES, (int64_t)(uintptr_t)path,
+                       (int64_t)ustrlen(path), (int64_t)(uintptr_t)when);
 }
 
 /* One directory entry. The layout has to match what the kernel fills
@@ -1192,6 +1200,24 @@ struct vol_entry {
     int32_t is_dir;
     char name[64];
 };
+
+/* The same sticks and cards as folders any call takes: /media/NAME,
+   there for as long as they are plugged in. What a program that shows
+   places to keep files wants to know of each. */
+struct media_info {
+    char path[48];             /* "/media/KINGSTON"; "" = not readable here */
+    char name[24];
+    char where[24];            /* the driver behind it: "SD card", ... */
+    char kind[8];              /* "FAT32", ..., "exFAT", "NTFS" */
+    uint64_t total, free;      /* bytes; free = ~0 while not counted */
+};
+/* The index-th: 1, or 0 past the last. With 'count' its free space is
+   counted, which on a large card takes a moment the first time. */
+static inline int vol_media(int index, struct media_info *out, int count)
+{
+    return (int)syscall64_4(SYS64_VOLUME, 9, index, (int64_t)(uintptr_t)out,
+                            count);
+}
 
 static inline int vol_list(struct vol_info *out, int max)
 {

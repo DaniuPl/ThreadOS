@@ -300,10 +300,12 @@ static void run_exif(const unsigned char *data, size_t len)
 {
     struct exif_when w;
     exif_when(data, len, &w);
+    exif_turn(data, len);
 }
 
-/* Not a fuzz target: the date found, for scripts/fuzz_parsers.py to
-   hold against what Pillow reads from the same file */
+/* Not a fuzz target: the date found and which way up a JPEG is, for
+   scripts/fuzz_parsers.py to hold against what Pillow reads from the
+   same file */
 static void run_exifwhen(const unsigned char *data, size_t len)
 {
     struct exif_when w;
@@ -312,6 +314,7 @@ static void run_exifwhen(const unsigned char *data, size_t len)
                w.hour, w.min, w.sec);
     else
         printf("none\n");
+    printf("%d\n", exif_turn(data, len));
 }
 
 /* A person's schedule (user/usched.h): the kernel's desktop reads it

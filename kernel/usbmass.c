@@ -32,7 +32,7 @@
 #include "include/printk.h"
 #include "include/string.h"
 
-#define UNITS 2                  /* this many USB disks at once */
+#define UNITS 4                  /* this many USB disks at once */
 #define SECTOR 512
 
 struct unit {
@@ -47,7 +47,7 @@ struct unit {
 };
 
 static struct unit units[UNITS];
-static int count;
+static int count;                /* how many places have ever been taken */
 
 /* The controller reaches for these itself, so they are static and
    aligned rather than living on somebody's stack */
@@ -234,15 +234,34 @@ static int read_capacity(struct unit *u)
     return -1;
 }
 
+/* Which unit the disk in this socket is to be. A stick pulled out
+   leaves its place - with its number on the list of disks - and the
+   next one takes it: the one from the same socket if there is such,
+   one nobody had yet, or any. (There were two places, and each was
+   taken once: the third time a stick was plugged in, nothing
+   happened.) */
+static int place_for(int port)
+{
+    int any = -1;
+    for (int i = 0; i < count; i++)
+        if (units[i].gone && blk_usb_free(i)) {
+            if (units[i].port == port)
+                return i;
+            if (any < 0)
+                any = i;
+        }
+    return count < UNITS ? count : any;
+}
+
 /* One port, one question: is there a disk in it? Returns 1 when it took
    the device. The same function does the work at start-up and when
    somebody pushes a stick in three hours later - a disk plugged in
    later is not a different kind of disk. */
-static int try_port(int port)
+static int try_port(int port, int *unit)
 {
-    int dev = usbhc_attach(port);
+    int dev = usbhc_attach(port), at = place_for(port);
 
-    if (dev < 0 || count >= UNITS)
+    if (dev < 0 || at < 0)
         return 0;
 
     if (usbhc_descriptor(dev, 0x02, 0, desc_buf, 9) < 9)
@@ -264,7 +283,7 @@ static int try_port(int port)
     if (usbhc_bulk_endpoint(dev, in_ep, out_ep, maxpacket) < 0)
         return 0;
 
-    struct unit *u = &units[count];
+    struct unit *u = &units[at];
     u->used = 1;
     u->gone = 0;
     u->port = port;
@@ -276,14 +295,18 @@ static int try_port(int port)
 
     read_name(u);
     if (read_capacity(u) < 0) {
-        u->used = 0;
+        u->gone = 1;             /* a place is not given up, only left */
+        if (at == count)
+            u->used = 0;
         return 0;
     }
 
     usbhc_claim(port, "usbmass");
     printk("[ OK ] USB disk: %s, %u sectors (port %d, %s)\n",
            u->name, u->sectors, port + 1, usbhc_port_hc(port));
-    count++;
+    if (at == count)
+        count++;
+    *unit = at;
     return 1;
 }
 
@@ -292,13 +315,23 @@ static int try_port(int port)
    start-up: through the block layer's list. */
 static int on_plug(int port)
 {
-    int before = count;
+    int unit;
 
-    if (!try_port(port))
+    /* The commands that get to know it go through the same buffers as
+       another stick's reads and writes, which somebody may be in the
+       middle of */
+    blk_usb_hold();
+    int taken = try_port(port, &unit);
+    blk_usb_let_go();
+    if (!taken)
         return 0;
-    blk_usb_added(before);
-    printk("[ OK ] A USB disk in socket %d - it is disk %u\n",
-           port + 1, (uint32_t)(blk_count()));
+    int disk = blk_usb_added(unit);
+    if (disk < 0)
+        printk("[ !! ] The list of disks is full: the one in socket %d is "
+               "not on it\n", port + 1);
+    else
+        printk("[ OK ] A USB disk in socket %d - it is disk %d\n",
+               port + 1, disk + 1);
     return 1;
 }
 
@@ -322,8 +355,9 @@ int usbmass_init(void)
     if (!usbhc_init())
         return 0;
 
+    int unit;
     for (int port = 0; port < usbhc_ports() && count < UNITS; port++)
-        try_port(port);
+        try_port(port, &unit);
 
     /* From now on the sockets are watched. This costs one thread and a
        read of a register twice a second, and it is the difference

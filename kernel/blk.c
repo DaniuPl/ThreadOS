@@ -40,6 +40,7 @@
 
 #include "include/bootsplash.h"
 #include "include/blk.h"
+#include "include/fs.h"
 #include "include/nvme.h"
 #include "include/ahci.h"
 #include "include/ata.h"
@@ -62,6 +63,7 @@ struct dev {
        together say whether a filesystem talks to it sensibly */
     uint32_t written, writes;
     uint32_t flushes;            /* times its write cache was emptied */
+    uint32_t turn;               /* which medium it is: see blk_turn */
 };
 
 static struct dev devs[BLK_MAX];
@@ -72,6 +74,9 @@ static int cur = -1;
    how busy the disk is, which Monitor draws a line of. Added to under
    either lock below, so a step at a time. */
 static uint64_t sectors_read, sectors_written;
+
+/* Disks come and gone, or written over as a whole, since start */
+static uint32_t changes, turns;
 
 static struct kmutex own_lock = KMUTEX_INIT("blk");
 static struct kmutex usb_lock = KMUTEX_INIT("blk usb");
@@ -116,7 +121,9 @@ static void add(enum backend kind, int unit, uint32_t sectors)
     devs[ndevs].written = 0;
     devs[ndevs].writes = 0;
     devs[ndevs].flushes = 0;
+    devs[ndevs].turn = ++turns;
     ndevs++;
+    changes++;
 }
 
 /* --- disks that arrive and leave while the machine runs -------------
@@ -141,6 +148,8 @@ static int arrived(enum backend kind, struct kmutex *m, int unit,
         if (devs[i].kind == kind && devs[i].unit == unit) {
             devs[i].sectors = sectors;    /* the same one came back */
             devs[i].gone = 0;
+            devs[i].turn = ++turns;
+            changes++;
             at = i;
         }
     }
@@ -160,6 +169,7 @@ static void left(enum backend kind, struct kmutex *m, int unit)
             continue;
         kmutex_lock(m);
         devs[i].gone = 1;
+        changes++;
         kmutex_unlock(m);
         /* Anything mounted from it stops being mounted, and nothing is
            written back: there is nowhere to write it to. */
@@ -170,6 +180,27 @@ static void left(enum backend kind, struct kmutex *m, int unit)
         if (cur == i)
             blk_use(0);
     }
+}
+
+void blk_usb_hold(void)
+{
+    kmutex_lock(&usb_lock);
+}
+
+void blk_usb_let_go(void)
+{
+    kmutex_unlock(&usb_lock);
+}
+
+/* A number whose disk is out is free for the next one - but not the
+   system's own: what it has not written yet belongs to that disk, and
+   goes to no other that turns up in its place */
+int blk_usb_free(int unit)
+{
+    for (int i = 0; i < ndevs; i++)
+        if (devs[i].kind == BLK_USB && devs[i].unit == unit)
+            return devs[i].gone && i != fs_disk();
+    return 1;
 }
 
 int blk_usb_added(int unit)
@@ -290,6 +321,24 @@ int blk_is_usb(int i)
 int blk_is_card(int i)
 {
     return i >= 0 && i < ndevs && devs[i].kind == BLK_SD;
+}
+
+uint32_t blk_changes(void)
+{
+    return changes;
+}
+
+uint32_t blk_turn(int i)
+{
+    return i < 0 || i >= ndevs || devs[i].gone ? 0 : devs[i].turn;
+}
+
+void blk_rewritten(int i)
+{
+    if (i < 0 || i >= ndevs)
+        return;
+    devs[i].turn = ++turns;
+    changes++;
 }
 
 uint32_t blk_sectors_of(int i)

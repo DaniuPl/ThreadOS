@@ -767,8 +767,9 @@ JPEG_GRADIENT = base64.b64decode(
 
 def exif_tiff(big=False, ifd0=None, sub=None):
     """An Exif block's TIFF, written here byte by byte as a camera writes
-    one: ASCII tags in the first directory (ifd0) and in the Exif
-    directory (sub, which the first links to by tag 0x8769), in either
+    one: tags in the first directory (ifd0) and in the Exif directory
+    (sub, which the first links to by tag 0x8769), text as ASCII and a
+    number as SHORT, in either
     byte order - Pillow only ever writes the Intel one. A JPEG wants
     b"Exif\\0\\0" in front of it; a PNG's eXIf chunk and a WebP's EXIF
     chunk take it as it is. What a test expects from it is read back by
@@ -781,6 +782,10 @@ def exif_tiff(big=False, ifd0=None, sub=None):
         data_at = at + 2 + n * 12 + 4
         data = b""
         for tag in sorted(tags):
+            if isinstance(tags[tag], int):
+                entries.append((tag, struct.pack(e + "HHIHH", tag, 3, 1,
+                                                 tags[tag], 0)))
+                continue
             value = tags[tag].encode() + b"\0"
             if len(value) <= 4:
                 field = value.ljust(4, b"\0")
@@ -3233,7 +3238,8 @@ class Qemu:
                             px=GCLOCK_PX, face="bold", fg=t["app_text"],
                             screen=screen)
 
-    def gfiles_rows(self, cx, cy, cw=None, ch=None, dark=True, screen=None):
+    def gfiles_rows(self, cx, cy, cw=None, ch=None, dark=True, screen=None,
+                    charset=None):
         """The file manager's list as it stands: (name, size, picked) per
         row. A folder's name is bold, a file's plain, and its size - or
         the word 'folder' - is set against the right edge; the picked
@@ -3252,7 +3258,8 @@ class Qemu:
             name = ""
             for face in ("sans", "bold"):
                 got = self.read_ui(cx + GFILES_NAME_X, base, 200, px=UD_PX,
-                                   face=face, fg=ink, screen=scr)
+                                   face=face, fg=ink, screen=scr,
+                                   charset=charset)
                 if len(got) > len(name):
                     name = got
             if not name:

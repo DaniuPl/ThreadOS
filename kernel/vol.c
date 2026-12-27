@@ -10,11 +10,13 @@
  * a piece at a time, a file written whole, a folder made, a file taken
  * away.
  *
- * One volume at a time, as fat.c has one: mounting another puts the
- * first away, and so does the kernel shell's 'fat'. The system's disk
- * stays the one the file system and the swapper use throughout - FAT
- * points the block layer at its own disk for each read and write and
- * puts it back (fat_mount_on).
+ * One volume at a time: mounting another puts the first away, and so
+ * does the kernel shell's 'fat'. The system's disk stays the one the
+ * file system and the swapper use throughout - FAT names its own disk
+ * with each read and write (fat_mount_on).
+ *
+ * A program that has no need to know what a volume is finds the same
+ * sticks as folders under /media (kernel/media.c).
  */
 
 #include "include/vol.h"
@@ -53,32 +55,35 @@ static int describe(int disk, uint32_t lba, struct vol_info *v)
 
 int vol_list(struct vol_info *out, int max)
 {
+    static struct partition pt[PART_MAX];
     int n = 0, sys = blk_current();  /* -1: no disk of the machine's own */
-    if (max <= 0)
-        return 0;
-    /* the table is read with the block layer pointed at each disk in
-       turn, and pointed back at once - as the shell's 'fat' does; system
-       calls come one at a time under the big lock. A stick's transfers
-       want interrupts, so they stay on. */
+
     for (int d = 0; d < blk_count() && n < max; d++) {
-        if (d == sys || !blk_sectors_of(d) || blk_use(d) < 0)
+        if (d == sys || !blk_turn(d))
             continue;
-        struct partition pt;
-        uint32_t lbas[16];
-        int nl = 0, np = part_scan();
-        for (int i = 0; i < np && nl < 16; i++)
-            if (part_get(i, &pt) && pt.start < 0xFFFFFFFFull)
-                lbas[nl++] = (uint32_t)pt.start;
-        blk_use(sys);
         /* a stick formatted whole, with no table: FAT from its first
-           sector */
-        if (!nl)
-            lbas[nl++] = 0;
-        for (int i = 0; i < nl && n < max; i++)
-            n += describe(d, lbas[i], &out[n]);
+           sector. Asked first, because the code that sector carries can
+           be read as a table of nonsense. */
+        if (describe(d, 0, &out[n])) {
+            n++;
+            continue;
+        }
+        int np = part_read(d, pt, PART_MAX);
+        for (int i = 0; i < np && n < max; i++)
+            if (pt[i].start && pt[i].start < 0xFFFFFFFFull)
+                n += describe(d, (uint32_t)pt[i].start, &out[n]);
     }
-    blk_use(sys);
     return n;
+}
+
+const char *vol_foreign(int disk, uint32_t lba)
+{
+    static uint8_t sect[512];
+    if (blk_read_on(disk, lba, 1, sect) < 0 || sect[510] != 0x55 ||
+        sect[511] != 0xAA)
+        return 0;
+    return !memcmp(sect + 3, "EXFAT   ", 8) ? "exFAT" :
+           !memcmp(sect + 3, "NTFS    ", 8) ? "NTFS" : 0;
 }
 
 int vol_mount(int disk, uint32_t lba)
@@ -98,7 +103,10 @@ static void entry_of(const struct fat_entry *e, struct vol_entry *out)
     memset(out, 0, sizeof(*out));
     out->size = e->size;
     out->is_dir = e->is_dir;
-    copy_name(out->name, e->name, sizeof(out->name));
+    /* A name too long for this call has a short one beside it */
+    copy_name(out->name, strlen(e->name) < sizeof(out->name) ? e->name
+                                                             : e->alias,
+              sizeof(out->name));
 }
 
 int vol_stat(const char *path, struct vol_entry *out)

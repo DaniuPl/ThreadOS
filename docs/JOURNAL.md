@@ -16705,3 +16705,64 @@ works and is checked by `make test`.
       now, and what they check is unchanged. t_intelusb's model of the
       kernel around the USB drivers lacked keyboard_raw, which hidin.c
       has called since windows were given their own input. All five pass.
+- [x] **Sticks and cards in the file tree, and in Files**
+      (kernel/media.c, fat.c, fs.c, vol.c, usbmass.c, xhci.c,
+      user/gfiles.c, user64/ggallery.c, user/uexif.h)
+      The kernel read FAT, and SD cards since the entry before last, but
+      a stick could only be reached from its own shell with 'fat': no
+      program saw it, and Files did not know it was there.
+      Now a FAT volume on a stick or a card is the folder /media/NAME
+      for every program that opens files, from the moment it is plugged
+      in until it is pulled out. kernel/fs.c looks at a path first and
+      hands what is below /media to the FAT driver, so open, read,
+      write, rename, unlink, mkdir, stat, chdir and the listing calls
+      are the ones programs make already. The driver had been written
+      for the installer, one file at a time on one disk: it has open
+      files now, several volumes at once, names in UTF-8, files that
+      shrink and are renamed, and folders that go. NAME is the volume's
+      label; two alike become NAME and NAME-2, one without is SD or USB.
+      The system's own disks are not shown, nor an EFI partition on a
+      disk that stays in the machine. exFAT and NTFS are named, not
+      read. A stick pulled out while it is written to is an error the
+      program gets at once: the USB controller used to wait five seconds
+      for each transfer to a device that was not there. Only two sticks
+      were ever noticed between one start and the next; places are given
+      back now.
+      Files has them among the places under DISKS (in the classic style
+      in the tree, beside the disk), and what it can do had to grow for
+      a camera's card. It kept 256 names of up to 31 bytes from a
+      folder; it keeps 4096, whole, folders first and in order of name.
+      Folders can be copied, and moved from one disk to another. Long
+      work says how far it is along the foot and Esc stops it, taking
+      away what was copied by then: half a folder looks just like a
+      whole one. Files keep their day. What FAT cannot hold - a name
+      with a colon, a file of 4 GiB, two names that differ in their
+      capitals - and what there is no room for is refused before
+      anything is written, in words. A stick has no Trash, so the
+      question says that this cannot be undone. A copy to a stick is
+      "copied here" once it is on the stick, not in memory: then it can
+      be pulled out.
+      Three things found on the way: the chosen row was a number, so
+      after a file appeared in the folder Remove could have asked about
+      another one; a name was cut in the middle of a Polish letter; and
+      a long name ran out of the question's card in Weave.
+      The viewer refuses pictures wider than 1920 and progressive JPEGs,
+      which is every photograph. Those open in Gallery, which reads
+      JPEGs with libjpeg-turbo now (in the tree for the browser): at an
+      eighth, a quarter or half of their size when that is enough, so
+      twelve megapixels cost little more than reading them, and turned
+      the way Exif says the camera was held. uexif.h's reading of that
+      is held against Pillow's on 90 files, in both byte orders.
+      t_media, two machines (30): the volumes made by mkfs.fat and
+      mtools; every file's CRC; a day's work by libc/tests/mediatst; the
+      stick pulled out in the middle of a write and plugged in again;
+      fsck.fat and mtools on what is left. t_filesmedia, two machines:
+      the same day with the mouse, in Weave and in the classic style - a
+      photo off the card (4000 by 3000, progressive, on its side) copied
+      and shown standing up, folders copied and cut, refusals, a long
+      copy stopped, removing for good, the stick pulled out while it is
+      shown and the card in the middle of a copy. The kernel and the
+      Files of before fail both. tests/fuzz/fat_harness.c runs the
+      driver on the host against a model of what a volume should hold,
+      with fsck.fat after each round.
+      Not done: exFAT, which cards of 64 GB and more come with.

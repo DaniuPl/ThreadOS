@@ -18,10 +18,19 @@
  * or copied in one folder and pasted in another; and a double click
  * that opens, instead of a click and then a button.
  *
- * The kernel reads only the directory a program is standing in, so
- * the tree is read by walking: into every folder that is open in it,
- * one readdir each, and back to where the list is. That is a handful
- * of system calls twice a second, for a tree a person opened by hand.
+ * The tree is read by walking: every folder that is open in it is
+ * listed, twice a second, which for a tree a person opened by hand is
+ * a handful of system calls.
+ *
+ * Sticks and memory cards are places of their own beside the disk: the
+ * kernel has each as a folder, /media/NAME, for as long as it is
+ * plugged in (kernel/media.c), and here it is its name and nothing
+ * about where that folder is. Between two disks nothing can simply be
+ * renamed, so what is cut on one and pasted on the other is copied and
+ * then removed; a copy takes its time, says how far it is and stops on
+ * Esc; and there is no Trash on a stick - one that filled up with what
+ * somebody thought was deleted would be a riddle on the next computer -
+ * so there a file is deleted for good, and the question says so.
  */
 
 #include "uapi.h"
@@ -39,8 +48,9 @@
 #define NAME_X 177            /* a name, right of its picture */
 #define ROW_H 20
 #define FOOT_H 24             /* the status line along the bottom */
-#define MAXF 256              /* names kept; the window scrolls through them */
-#define NAME_LEN 32
+#define MAXF 4096             /* names kept; the window scrolls through them */
+#define NAME_LEN 256          /* the longest the file system has, and its end */
+#define NAME_POOL 196608      /* room for the names of one folder */
 #define EDIT_W 56             /* the three buttons, kept at the right edge */
 #define DEL_W 70
 #define NAME_W 70
@@ -53,17 +63,25 @@
 #define TREE_Y0 70            /* the tree's first line */
 #define TREE_ROW_H 18
 #define TREE_STEP 12          /* how far in a folder sits from its parent */
-#define MAXNODES 48
-#define PATH_LEN 64
+#define MAXNODES 128
+#define PATH_LEN 512
 #define DOUBLE_TICKS 50       /* two clicks this close (100 Hz) are one double */
 
 struct entry {
+    const char *name;         /* in the pool, until the folder is read again */
+    uint64_t size;
+    int is_dir;
+};
+
+/* One found while reading a folder, with its name in it */
+struct found {
     char name[NAME_LEN];
-    unsigned size;
+    uint64_t size;
     int is_dir;
 };
 
 static struct entry items[MAXF];
+static char name_pool[NAME_POOL];
 static int count;
 static int top;               /* the first row shown */
 static int chosen = -1;       /* which row, or -1 */
@@ -74,7 +92,12 @@ static int chosen = -1;       /* which row, or -1 */
    what each does. */
 static struct ug ui;
 static struct ug_modal ask;
-static char ask_line[64];
+static char ask_line[128];
+/* What the question was about. The list is read again while the question
+   is up, and a row's number may by then be another file's. */
+static char ask_path[PATH_LEN];
+static char ask_name[NAME_LEN];
+static int ask_dir, ask_for_good;
 /* A new name, and a new folder's name, are asked for in the status
    line, the way the editor asks for a file name: a window to move,
    focus and close, for one word of text, is a window nobody wants. */
@@ -83,7 +106,7 @@ static char ask_line[64];
 static int asking;            /* 0, or which of the two */
 static char answer[NAME_LEN];
 static int alen;
-static char note[80];
+static char note[160];
 static char here[PATH_LEN];   /* the directory we are looking at */
 static char home_dir[PATH_LEN];
 static char trash_dir[PATH_LEN];
@@ -91,18 +114,36 @@ static char trash_index[PATH_LEN];
 static int in_trash;
 static int empty_asked;
 
+/* Where each thing in the Trash came from. The records are what Files
+   and Gallery (user64/ggallery.c) have always kept in ~/.Trash/.index;
+   what does not fit one - a long name, a path deep in some folder, the
+   sixty-fifth thing - goes into .paths beside it, name and path one
+   after the other, each with its zero. */
 #define TRASH_MAX 64
+#define TRASH_NAME 32
+#define TRASH_PATH 64
 struct trash_record {
-    char name[NAME_LEN];
-    char path[PATH_LEN];
+    char name[TRASH_NAME];
+    char path[TRASH_PATH];
 };
-static struct trash_record trash_records[TRASH_MAX];
+#define TRASH_ALL 512
+#define TRASH_TEXT 65536
+static struct {
+    const char *name, *path;
+} trashed[TRASH_ALL];
+static int ntrashed;
+static char trash_text[TRASH_TEXT];
+static int trash_used;
+static char trash_paths[PATH_LEN];
 
 static int free_name(char *out, const char *name);
-static int trash_map_load(void);
-static int trash_map_save(int count);
-static int trash_map_find(int count, const char *name);
-static int trash_unique_name(char *out, const char *name);
+static void trash_load(void);
+static int trash_add(const char *name, const char *path);
+static int trash_save(void);
+static int trash_find(const char *name);
+static void trash_forget(const char *name);
+static int trash_unique_name(char *out, const char *dir, const char *name);
+static void draw(void);
 
 /* What Cut or Copy picked up: the whole path, because the paste
    happens somewhere else */
@@ -126,6 +167,15 @@ static int nnodes;
 static int ttop;              /* the first line of the tree shown */
 static char opened[MAXNODES][PATH_LEN];
 static int nopened;
+
+/* The sticks and cards plugged in */
+#define VOLS_MAX 8
+static struct media_info vols[VOLS_MAX];
+static int nvols;
+
+static int wv;                 /* the style is Weave */
+static int wv_top;             /* the first row of tiles, or of the list */
+static int wv_det_of = -1;     /* the row the details on the right are of */
 
 static int cw = W0, ch = H0;
 static int winid = -1;
@@ -210,21 +260,83 @@ static int num(char *d, unsigned v)
     return n;
 }
 
-/* "dir" and "name" as one path; 0 when it does not fit */
+/* How much of the first 'n' bytes of 's' is whole letters: a name cut in
+   the middle of one ends in a letter no font has */
+static int whole_letters(const char *s, int n)
+{
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80)
+        n--;
+    return n;
+}
+
+/* "dir" and "name" as one path ('out' may be 'dir'); 0, and nothing
+   written, when it does not fit */
 static int join(char *out, const char *dir, const char *name)
 {
-    int p = 0;
-    for (int i = 0; dir[i]; i++)
-        out[p++] = dir[i];
-    if (p == 0 || out[p - 1] != '/')
+    int p = slen(dir), n = slen(name);
+    int slash = p == 0 || dir[p - 1] != '/';
+    if (p + slash + n >= PATH_LEN)
+        return 0;
+    for (int i = 0; i < p; i++)
+        out[i] = dir[i];
+    if (slash)
         out[p++] = '/';
-    for (int i = 0; name[i]; i++) {
-        if (p >= PATH_LEN - 1)
-            return 0;
-        out[p++] = name[i];
-    }
-    out[p] = '\0';
+    for (int i = 0; i <= n; i++)
+        out[p + i] = name[i];
     return 1;
+}
+
+/* Whether 'path' is 'dir' or below it */
+static int is_under(const char *path, const char *dir)
+{
+    int n = slen(dir);
+    if (!n)
+        return 0;
+    for (int i = 0; i < n; i++)
+        if (path[i] != dir[i])
+            return 0;
+    return !path[n] || path[n] == '/' || dir[n - 1] == '/';
+}
+
+/* The stick or card a path is on, as "/media/NAME" in 'out' (which may
+   be NULL): how long that is, or 0 for the system's own disk. Told by
+   the path alone, so that it still is one after it was pulled out. */
+static int disk_of(const char *path, char *out)
+{
+    static const char media[] = "/media/";
+    int n = 0;
+    while (media[n]) {
+        if (path[n] != media[n])
+            return 0;
+        n++;
+    }
+    if (!path[n])
+        return 0;
+    while (path[n] && path[n] != '/')
+        n++;
+    if (out) {
+        for (int i = 0; i < n; i++)
+            out[i] = path[i];
+        out[n] = '\0';
+    }
+    return n;
+}
+
+static int same_disk(const char *a, const char *b)
+{
+    int n = disk_of(a, 0);
+    if (n != disk_of(b, 0))
+        return 0;
+    for (int i = 0; i < n; i++)
+        if (a[i] != b[i])
+            return 0;
+    return 1;
+}
+
+/* A path as a person reads it: on a stick from its name on */
+static const char *as_said(const char *path)
+{
+    return disk_of(path, 0) ? path + 7 : path;
 }
 
 static int path_is_home(const char *path, char *out)
@@ -270,17 +382,98 @@ static int lives_in(const char *path, const char *dir)
     return 1;
 }
 
-/* --- the one thing that depends on the kernel underneath ---------- */
+/* --- reading a folder ---------------------------------------------- */
 
-static int read_entry(int index, struct entry *out)
+/* The entry at '*cursor' in 'dir' (0 starts): 1, 0 at the end, -1 when
+   it cannot be listed */
+static int next_in(const char *dir, uint64_t *cursor, struct found *out)
 {
-    struct dirent64 e;
-    if (sys_readdir(index, &e) != 0)
-        return -1;
+    struct dirent2_64 e;
+    int got;
+    do {
+        got = (int)sys_readdir2(dir, cursor, &e);
+        if (got != 1)
+            return got;
+    } while (same(e.name, ".") || same(e.name, ".."));
     ecopy(out->name, e.name, NAME_LEN);
     out->size = e.size;
-    out->is_dir = e.is_dir;
-    return 0;
+    out->is_dir = e.type == DT2_DIR;
+    return 1;
+}
+
+static int exists(const char *path)
+{
+    struct stat64k st;
+    return sys_stat(path, &st) == 0;
+}
+
+/* Whether the stick a path is on was pulled out. Reading and writing
+   fail at once then, and its folder goes when the kernel looks at the
+   sockets next, within half a second: that is waited for. */
+static int taken_out(const char *path)
+{
+    char on[PATH_LEN];
+    if (!disk_of(path, on))
+        return 0;
+    for (int i = 0; i < 10 && exists(on); i++)
+        sys_sleep(100);
+    return !exists(on);
+}
+
+/* --- the sticks and cards ------------------------------------------- */
+
+/* Which of them 'path' is on, or -1 */
+static int vol_at(const char *path)
+{
+    for (int i = 0; i < nvols; i++)
+        if (vols[i].path[0] && is_under(path, vols[i].path))
+            return i;
+    return -1;
+}
+
+static void say_unreadable(const char *name, const char *kind)
+{
+    int pl = ulocale_language_polish(), p;
+    ecopy(note, name, 24);
+    p = slen(note);
+    ecopy(note + p, pl ? " ma format " : " is ", 16);
+    p += slen(note + p);
+    ecopy(note + p, kind, 9);
+    p += slen(note + p);
+    ecopy(note + p, pl ? ", którego system jeszcze nie czyta"
+                       : ", which cannot be read yet", 48);
+}
+
+/* What is plugged in now: 1 when that is not what was. The room left on
+   the one being shown is counted when 'count' says so - on a large card
+   that is a moment, so not before the card's files are on the screen. */
+static int read_vols(int count_it)
+{
+    int n = 0, changed = 0;
+    struct media_info now;
+    while (n < VOLS_MAX && vol_media(n, &now, 0) == 1) {
+        if (count_it && now.free == ~0ull && now.path[0] &&
+            is_under(here, now.path) && vol_media(n, &now, 1) != 1)
+            break;
+        const char *a = (const char *)&now, *b = (const char *)&vols[n];
+        int differs = n >= nvols;
+        for (unsigned i = 0; i < sizeof(now) && !differs; i++)
+            differs = a[i] != b[i];
+        if (differs) {
+            int is_new = n >= nvols || !same(vols[n].name, now.name);
+            vols[n] = now;
+            changed = 1;
+            if (is_new && !now.path[0]) {
+                /* a card that shows nothing looks like a broken one */
+                say_unreadable(now.name, now.kind);
+            }
+        }
+        n++;
+    }
+    if (n != nvols)
+        changed = 1;
+    nvols = n;
+    return changed;
 }
 
 /* What the system keeps for itself stays out of sight unless the
@@ -308,8 +501,15 @@ static int hidden(const char *dir, const char *name)
         return 0;
     if (name[0] == '.')
         return 1;
+    /* what Windows puts on every stick it sees */
+    if (disk_of(dir, 0) == slen(dir))
+        return same(name, "System Volume Information") ||
+               same(name, "$RECYCLE.BIN");
     if (!same(dir, "/"))
         return 0;
+    /* the sticks are places of their own */
+    if (nvols && same(name, "media"))
+        return 1;
     for (int i = 0; i < (int)(sizeof(system_files) / sizeof(system_files[0])); i++)
         if (same(name, system_files[i]))
             return 1;
@@ -343,8 +543,9 @@ static void set_opened(const char *path, int on)
 static void open_the_way(void)
 {
     char part[PATH_LEN];
+    int from = disk_of(here, 0);
     set_opened("/", 1);
-    for (int i = 1; here[i - 1]; i++)
+    for (int i = from ? from : 1; here[i - 1]; i++)
         if (here[i] == '/' || here[i] == '\0') {
             for (int j = 0; j < i; j++)
                 part[j] = here[j];
@@ -353,29 +554,47 @@ static void open_the_way(void)
         }
 }
 
-/* The tree, read by walking: the root, and below every open folder
-   the folders in it, put straight after it - so that reading on down
-   the array reaches them next, and their own children land below
-   them in turn. No recursion, and no list per level on the stack. */
+/* The tree, read by walking: the root and the sticks, and below every
+   open folder the folders in it, put straight after it - so that
+   reading on down the array reaches them next, and their own children
+   land below them in turn. No recursion, and no list per level on the
+   stack. */
 static void build_tree(void)
 {
     nnodes = 1;
     ecopy(nodes[0].path, "/", PATH_LEN);
     nodes[0].depth = 0;
-    nodes[0].open = 0;
+    for (int i = 0; i < nvols; i++)
+        if (vols[i].path[0]) {
+            ecopy(nodes[nnodes].path, vols[i].path, PATH_LEN);
+            nodes[nnodes++].depth = 0;
+        }
     for (int i = 0; i < nnodes; i++) {
         nodes[i].open = is_opened(nodes[i].path);
-        if (!nodes[i].open || sys_chdir(nodes[i].path) < 0)
+        if (!nodes[i].open)
             continue;
+        /* the folder in the list was read a moment ago */
+        int listed_here = same(nodes[i].path, here);
         int at = i + 1;
-        struct entry e;
-        for (int j = 0; j < 128 && nnodes < MAXNODES; j++) {
-            if (read_entry(j, &e) != 0)
-                break;
-            if (!e.is_dir || hidden(nodes[i].path, e.name))
-                continue;
+        uint64_t cursor = 0;
+        struct found e;
+        for (int j = 0; nnodes < MAXNODES; j++) {
+            const char *name;
+            if (listed_here) {
+                if (j >= count)
+                    break;
+                if (!items[j].is_dir)
+                    continue;
+                name = items[j].name;
+            } else {
+                if (j >= MAXF || next_in(nodes[i].path, &cursor, &e) != 1)
+                    break;
+                if (!e.is_dir || hidden(nodes[i].path, e.name))
+                    continue;
+                name = e.name;
+            }
             char p[PATH_LEN];
-            if (!join(p, nodes[i].path, e.name))
+            if (!join(p, nodes[i].path, name))
                 continue;
             for (int k = nnodes; k > at; k--)
                 nodes[k] = nodes[k - 1];
@@ -386,13 +605,6 @@ static void build_tree(void)
             at++;
         }
     }
-    /* Back to where the list is. If that folder has gone - removed
-       from a terminal while it was being shown - the root is where
-       there still is something to show. */
-    if (sys_chdir(here) < 0) {
-        sys_chdir("/");
-        ecopy(here, "/", sizeof(here));
-    }
     if (ttop > nnodes - 1)
         ttop = 0;
 }
@@ -401,7 +613,11 @@ static void build_tree(void)
 
 static void where_am_i(void)
 {
-    sys_getcwd(here, (uint64_t)sizeof(here));
+    char now[PATH_LEN];
+    /* (where there is no answer - a folder on a stick that was pulled
+       out - it stays where it was, for reread to find it gone) */
+    if (sys_getcwd(now, (uint64_t)sizeof(now)) > 0)
+        ecopy(here, now, PATH_LEN);
     if (!here[0])
         ecopy(here, "/", sizeof(here));
 
@@ -411,35 +627,118 @@ static void where_am_i(void)
     char t[80];
     int p = 0;
     const char *pre = ulocale_language_polish() ? "Pliki: " : "Files: ";
+    const char *said = as_said(here);
     for (int i = 0; pre[i]; i++)
         t[p++] = pre[i];
-    for (int i = 0; here[i] && p < (int)sizeof(t) - 1; i++)
-        t[p++] = here[i];
+    int room = (int)sizeof(t) - 1 - p, n = slen(said);
+    if (n > room)
+        n = whole_letters(said, room);
+    for (int i = 0; i < n; i++)
+        t[p++] = said[i];
     t[p] = '\0';
     if (winid >= 0)
         win_title(winid, t);
 }
 
 static void wv_after_reread(void);
+static char lower_ascii(char c);
+
+/* Folders before files, and each by name, the way every other computer
+   lists them. A disk hands them out in the order it has them in, which
+   on a stick is the order they were copied to it. */
+static int goes_after(const struct entry *a, const struct entry *b)
+{
+    if (a->is_dir != b->is_dir)
+        return !a->is_dir;
+    const char *x = a->name, *y = b->name;
+    while (*x && lower_ascii(*x) == lower_ascii(*y)) {
+        x++;
+        y++;
+    }
+    return (unsigned char)lower_ascii(*x) > (unsigned char)lower_ascii(*y);
+}
+
+static void sort_items(void)
+{
+    for (int gap = count / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < count; i++) {
+            struct entry e = items[i];
+            int j = i;
+            for (; j >= gap && goes_after(&items[j - gap], &e); j -= gap)
+                items[j] = items[j - gap];
+            items[j] = e;
+        }
+}
+
+/* The folder being shown is not there any more: removed from a terminal,
+   or on a stick that somebody pulled out. The top of its disk is shown
+   instead, and the home when it is the disk that has gone. */
+static void folder_gone(void)
+{
+    char on[PATH_LEN];
+    if (disk_of(here, on) && sys_chdir(on) == 0) {
+        ecopy(here, on, PATH_LEN);
+    } else if (disk_of(here, 0)) {
+        if (home_dir[0] && sys_chdir(home_dir) == 0) {
+            ecopy(here, home_dir, PATH_LEN);
+        } else {
+            sys_chdir("/");
+            ecopy(here, "/", PATH_LEN);
+        }
+        ecopy(note, "that disk was taken out", sizeof(note));
+    } else {
+        sys_chdir("/");
+        ecopy(here, "/", PATH_LEN);
+    }
+    chosen = -1;
+    top = wv_top = 0;
+    where_am_i();
+    open_the_way();
+}
+
+static int pick(const char *name);
 
 static void reread(void)
 {
     read_show_hidden();
     where_am_i();                      /* what hidden() compares with */
+    if (sys_chdir(here) < 0)
+        folder_gone();
     in_trash = trash_dir[0] && same(here, trash_dir);
+
+    /* The chosen file stays the chosen one, whatever came before it in
+       the list meanwhile */
+    char was[NAME_LEN];
+    int was_row = chosen;
+    was[0] = '\0';
+    if (chosen >= 0 && chosen < count)
+        ecopy(was, items[chosen].name, NAME_LEN);
+
     count = 0;
-    for (int i = 0; i < 1024 && count < MAXF; i++) {
-        if (read_entry(i, &items[count]) != 0)
-            break;
-        if (in_trash && same(items[count].name, ".index"))
+    int used = 0;
+    uint64_t cursor = 0;
+    struct found e;
+    while (count < MAXF && used <= NAME_POOL - NAME_LEN &&
+           next_in(here, &cursor, &e) == 1) {
+        if (in_trash && (same(e.name, ".index") || same(e.name, ".paths")))
             continue;
-        if (!hidden(here, items[count].name))
-            count++;
+        if (hidden(here, e.name))
+            continue;
+        ecopy(name_pool + used, e.name, NAME_LEN);
+        items[count].name = name_pool + used;
+        items[count].size = e.size;
+        items[count].is_dir = e.is_dir;
+        used += slen(e.name) + 1;
+        count++;
     }
+    sort_items();
     if (top > count - 1)
         top = 0;
-    if (chosen >= count)
-        chosen = -1;
+    chosen = -1;
+    if (was[0])
+        pick(was);
+    if (chosen != was_row)
+        last_row = -1;                 /* half a double click on another */
     build_tree();
     wv_after_reread();
 }
@@ -453,7 +752,8 @@ static int go_to(const char *path)
         return -1;
     }
     chosen = -1;
-    top = 0;
+    top = wv_top = 0;
+    wv_det_of = -1;
     last_row = -1;
     note[0] = '\0';
     where_am_i();
@@ -497,6 +797,11 @@ static int suffix_is(const char *name, int len, const char *suffix)
     return 1;
 }
 
+/* What the viewer (user/gimg.c) takes: its ROW_MAX and JPEG_MAX_FILE */
+#define VIEWER_W 1024
+#define VIEWER_FILE (1024 * 1024)
+static int wv_dims(const char *name, int *w, int *h);
+
 static void open_chosen(void)
 {
     if (chosen < 0 || chosen >= count)
@@ -518,6 +823,16 @@ static void open_chosen(void)
                   suffix_is(nm, ln, ".bmp") ||
                   suffix_is(nm, ln, ".jpg") ||
                   suffix_is(nm, ln, ".jpeg");
+    /* The viewer shows a picture as wide as a screen; a photo off a
+       camera's card is four times that, and Gallery makes it fit. The
+       kinds only Gallery reads go there as well. */
+    int gallery = suffix_is(nm, ln, ".gif") || suffix_is(nm, ln, ".webp") ||
+                  suffix_is(nm, ln, ".svg");
+    if (picture && !suffix_is(nm, ln, ".psc") && !suffix_is(nm, ln, ".bmp")) {
+        int w = 0, h = 0;
+        gallery = !wv_dims(nm, &w, &h) || w > VIEWER_W ||
+                  items[chosen].size > VIEWER_FILE;
+    }
     /* Sound goes to Skein, the music player; pictures that move to the
        media player */
     int sound = suffix_is(nm, ln, ".mp3") || suffix_is(nm, ln, ".wav") ||
@@ -530,25 +845,20 @@ static void open_chosen(void)
             suffix_is(nm, ln, ".webm");
     /* An application package opens in the window that installs it */
     int package = suffix_is(nm, ln, ".tapp");
-    const char *prog = package ? "gtapp" : picture ? "gimg" :
-                       sound ? "gskein" : media ? "gmedia" : "gedit";
+    const char *prog = package ? "gtapp" : gallery ? "ggallery" :
+                       picture ? "gimg" : sound ? "gskein" :
+                       media ? "gmedia" : "gedit";
 
-    char cmd[NAME_LEN + 10];
-    int n = 0;
-    const char *pre = package ? "gtapp " : picture ? "gimg " :
-                      sound ? "gskein " : media ? "gmedia " : "gedit ";
-    for (int i = 0; pre[i]; i++)
-        cmd[n++] = pre[i];
-    ecopy(cmd + n, items[chosen].name, (int)sizeof(cmd) - n);
-    /* Skein finds the music in the home it starts in, so it starts
-       there and is handed the whole path */
+    /* Skein finds the music in the home it starts in, and Gallery the
+       pictures, so these start there and are handed the whole path */
+    int from_home = sound || gallery;
     char whole[PATH_LEN];
-    if (!sound || !join(whole, here, items[chosen].name))
-        ecopy(whole, items[chosen].name, PATH_LEN);
+    if (!from_home || !join(whole, here, nm))
+        ecopy(whole, nm, PATH_LEN);
     int64_t pid = sys_fork();
     if (pid == 0) {
         char *args[3];
-        if (sound && home_dir[0])
+        if (from_home && home_dir[0])
             sys_chdir(home_dir);
         args[0] = (char *)prog;
         args[1] = whole;
@@ -559,43 +869,383 @@ static void open_chosen(void)
     ecopy(note, package ? "opened as a package" :
                sound ? "playing in Skein" :
                media ? "opened in the media player" :
+               gallery ? "opened in Gallery" :
                picture ? "opened in the viewer" : "opened in the editor",
           sizeof(note));
 }
 
-/* Whether the folder 'name' in here has anything in it - the kernel
-   removes only an empty one, and saying so before asking is better
-   than asking and then failing. */
-static int folder_empty(const char *name)
+/* --- work that takes a while ---------------------------------------- */
+
+/* A folder of photographs is hundreds of megabytes, and a stick writes
+   ten of them a second. So copying and removing say how far they are,
+   along the foot, and look at the keys between one piece and the next:
+   Esc stops, and what was copied by then is taken away again, because
+   half a folder looks just like a whole one. */
+#define JOB_FAILED  -1
+#define JOB_STOPPED -2
+static struct {
+    int on;
+    int copying;                 /* or removing */
+    int stop, closing;           /* asked to stop; to close the window */
+    unsigned files, all;         /* done, and of how many */
+    uint64_t done, bytes;
+    uint64_t largest;
+    unsigned left_out;           /* links that lead nowhere */
+    uint32_t began, looked, drawn;
+    char name[NAME_LEN];
+    const char *why;             /* what went wrong, when it is known */
+    int broke;                   /* a disk would not read or write */
+} job;
+
+static void draw_foot(void);
+
+static void job_begin(int copying)
 {
-    if (sys_chdir(name) < 0)
-        return 0;
-    struct entry e;
-    int empty = read_entry(0, &e) != 0;
-    sys_chdir(here);
-    return empty;
+    job.on = 1;
+    job.copying = copying;
+    job.stop = 0;
+    job.files = job.all = job.left_out = 0;
+    job.done = job.bytes = job.largest = 0;
+    job.why = 0;
+    job.broke = 0;
+    job.name[0] = '\0';
+    job.began = job.looked = job.drawn = sys_getticks();
 }
 
-static int remove_children(int trash_root)
+static void job_end(void)
 {
-    for (;;) {
-        struct entry e;
-        int index = 0;
-        for (;;) {
-            if (read_entry(index++, &e) != 0)
-                return 0;
-            if (!trash_root || !same(e.name, ".index"))
-                break;
+    job.on = 0;
+    if (job.closing)
+        sys_exit(0);
+}
+
+/* Between two pieces of it */
+static int job_step(void)
+{
+    uint32_t now = sys_getticks();
+    if (now - job.looked >= 5) {
+        struct win_event ev;
+        job.looked = now;
+        while (win_poll(winid, &ev) == 1) {
+            if (ev.type == WEV_CLOSE) {
+                job.stop = job.closing = 1;
+            } else if (ev.type == WEV_KEY && (char)ev.val == 0x1B) {
+                job.stop = 1;
+            } else if (ev.type == WEV_SIZE) {
+                cw = ev.x;
+                ch = ev.y;
+                draw();
+            }
         }
-        if (e.is_dir) {
-            if (sys_chdir(e.name) < 0 || remove_children(0) < 0)
-                return -1;
-            if (sys_chdir("..") < 0)
-                return -1;
-        }
-        if (sys_unlink(e.name) < 0)
-            return -1;
     }
+    /* what is over in half a second needs no telling */
+    if (now - job.began >= 50 && now - job.drawn >= 25) {
+        job.drawn = now;
+        draw_foot();
+    }
+    return job.stop ? JOB_STOPPED : 0;
+}
+
+/* What the foot says meanwhile */
+static void job_words(char *out, int cap)
+{
+    int pl = ulocale_language_polish(), p = 0;
+    const char *verb = job.copying ? (pl ? "Kopiowanie: " : "Copying ")
+                                   : (pl ? "Usuwanie: " : "Removing ");
+    ecopy(out, verb, cap);
+    p = slen(out);
+    int n = slen(job.name);
+    if (n > 40)
+        n = whole_letters(job.name, 40);
+    for (int i = 0; i < n && p < cap - 60; i++)
+        out[p++] = job.name[i];
+    out[p++] = ' ';
+    out[p++] = '(';
+    p += num(out + p, job.files + (job.copying ? 1 : 0));
+    if (job.all) {
+        ecopy(out + p, pl ? " z " : " of ", 6);
+        p += slen(out + p);
+        p += num(out + p, job.all);
+    }
+    if (job.bytes) {
+        out[p++] = ',';
+        out[p++] = ' ';
+        p += num(out + p, job.done >= job.bytes ? 100u :
+                              (unsigned)(job.done * 100 / job.bytes));
+        out[p++] = '%';
+    }
+    ecopy(out + p, pl ? ") - Esc przerywa" : ") - Esc stops", 24);
+}
+
+/* A walk through a folder and every folder in it: each thing is handed
+   to 'each' with its whole path and with the part below 'top' - a file
+   once, a folder before what is in it and again, 'leaving', after.
+   Stops at the first answer below zero, which is then its own. */
+#define DEEP 48
+static int walk(const char *top_dir,
+                int (*each)(const char *path, const char *below,
+                            const struct found *e, int leaving))
+{
+    static char at[PATH_LEN];
+    static uint64_t cursor[DEEP];
+    static struct found e;
+    int d = 0, base = slen(top_dir);
+    ecopy(at, top_dir, PATH_LEN);
+    cursor[0] = 0;
+    for (;;) {
+        int got = next_in(at, &cursor[d], &e);
+        if (got < 0) {
+            job.why = "a folder in it cannot be read";
+            job.broke = 1;
+            return JOB_FAILED;
+        }
+        int leaving = !got;
+        if (leaving) {
+            if (d-- == 0)
+                return 0;
+            ecopy(e.name, last_part(at), NAME_LEN);
+            e.is_dir = 1;
+        } else if (!join(at, at, e.name) || (e.is_dir && d + 1 == DEEP)) {
+            job.why = "its folders go too deep";
+            return JOB_FAILED;
+        }
+        int rc = each(at, at + base, &e, leaving);
+        if (rc == 0)
+            rc = job_step();
+        if (rc < 0)
+            return rc;
+        if (e.is_dir && !leaving) {
+            cursor[++d] = 0;
+        } else {                       /* back to the folder it is in */
+            int n = slen(at);
+            while (n > 0 && at[n - 1] != '/')
+                n--;
+            at[n - 1] = '\0';
+        }
+    }
+}
+
+/* Removing, for good */
+static int remove_each(const char *path, const char *below,
+                       const struct found *e, int leaving)
+{
+    (void)below;
+    if (e->is_dir && !leaving)
+        return 0;
+    ecopy(job.name, e->name, NAME_LEN);
+    /* (a folder that is not empty yet is come back to, below) */
+    if (sys_unlink(path) == 0)
+        job.files++;
+    else if (!e->is_dir)
+        return JOB_FAILED;
+    return 0;
+}
+
+static int remove_all(const char *path, int is_dir)
+{
+    ecopy(job.name, last_part(path), NAME_LEN);
+    if (!is_dir)
+        return sys_unlink(path) == 0 ? 0 : JOB_FAILED;
+    /* The entries are removed from under the walk that lists them. Every
+       file system here goes on listing the rest, and none has promised
+       to: it is walked again for as long as that finds something. */
+    for (;;) {
+        unsigned before = job.files;
+        int rc = walk(path, remove_each);
+        if (rc < 0)
+            return rc;
+        if (sys_unlink(path) == 0)
+            return 0;
+        if (job.files == before)
+            return JOB_FAILED;
+    }
+}
+
+/* Copying. The bytes are read and written again: two files that share
+   blocks would be one file with two names. */
+static char chunk[65536];
+static char copy_to[PATH_LEN];
+
+static uint64_t room_on(const char *path)
+{
+    struct media_info v;
+    uint64_t use[2];
+    char on[PATH_LEN];
+    if (!disk_of(path, on))
+        return sys_fs_usage(use) == 0 && use[1] ? use[1] - use[0] : ~0ull;
+    for (int i = 0; vol_media(i, &v, 0) == 1; i++)
+        if (same(v.path, on))
+            return vol_media(i, &v, 1) == 1 ? v.free : ~0ull;
+    return ~0ull;
+}
+
+/* Whether FAT can hold a name: these are its own signs, or DOS's */
+static int name_fits(const char *name, const char *path)
+{
+    if (!disk_of(path, 0))
+        return 1;
+    int n = slen(name);
+    for (int i = 0; i < n; i++)
+        if ((unsigned char)name[i] < 0x20 || name[i] == '\\' ||
+            name[i] == ':' || name[i] == '*' || name[i] == '?' ||
+            name[i] == '"' || name[i] == '<' || name[i] == '>' ||
+            name[i] == '|')
+            return 0;
+    return n > 0 && name[n - 1] != '.' && name[n - 1] != ' ';
+}
+static const char bad_name[] =
+    "a stick cannot hold that name: \\ : * ? \" < > | or a dot at its end";
+
+static int copy_file(const char *from, const char *to, const char *name)
+{
+    struct stat64k st;
+    ecopy(job.name, name, NAME_LEN);
+    if (!name_fits(name, to)) {
+        job.why = bad_name;
+        return JOB_FAILED;
+    }
+    /* "a.txt" and "A.txt" are two files here and one on a stick: the
+       second would be written over the first */
+    if (exists(to)) {
+        job.why = "two names in it differ only in their capitals";
+        return JOB_FAILED;
+    }
+    int in = (int)sys_open(from, O_READ);
+    if (in < 0) {
+        job.why = "a file in it cannot be read";
+        job.broke = 1;
+        return JOB_FAILED;
+    }
+    int out = (int)sys_open(to, O_WRITE | O_CREATE | O_TRUNC);
+    if (out < 0) {
+        sys_close(in);
+        job.broke = 1;
+        return JOB_FAILED;
+    }
+    int rc = 0;
+    while (rc == 0) {
+        int64_t n = sys_read(in, chunk, sizeof(chunk));
+        if (n == 0)
+            break;
+        if (n < 0) {
+            job.why = "a file in it cannot be read";
+            job.broke = 1;
+            rc = JOB_FAILED;
+        } else if (sys_write(out, chunk, (uint64_t)n) != n) {
+            if (room_on(to) < sizeof(chunk))
+                job.why = "there is not enough room for it";
+            job.broke = 1;
+            rc = JOB_FAILED;
+        } else {
+            job.done += (uint64_t)n;
+            rc = job_step();
+        }
+    }
+    sys_close(in);
+    if (sys_close(out) < 0 && rc == 0) {
+        job.broke = 1;
+        rc = JOB_FAILED;
+    }
+    if (rc < 0) {
+        sys_unlink(to);                /* not half a file */
+        return rc;
+    }
+    /* A photo was taken when it was taken, not when it was copied */
+    if (sys_stat(from, &st) == 0) {
+        int64_t when[2] = { st.atime, st.mtime };
+        sys_utimes(to, when);
+    }
+    job.files++;
+    return 0;
+}
+
+static int measure_each(const char *path, const char *below,
+                        const struct found *e, int leaving)
+{
+    (void)path;
+    (void)below;
+    if (e->is_dir || leaving)
+        return 0;
+    job.all++;
+    job.bytes += e->size;
+    if (e->size > job.largest)
+        job.largest = e->size;
+    return 0;
+}
+
+static int copy_each(const char *path, const char *below,
+                     const struct found *e, int leaving)
+{
+    static char to[PATH_LEN];
+    struct stat64k st;
+    if (leaving)
+        return 0;
+    if (!join(to, copy_to, below + 1)) {
+        job.why = "its folders go too deep";
+        return JOB_FAILED;
+    }
+    if (!e->is_dir) {
+        /* a link to a folder, or to nothing: there is no file to copy */
+        if (sys_stat(path, &st) < 0 || st.type == DT2_DIR) {
+            job.left_out++;
+            return 0;
+        }
+        return copy_file(path, to, e->name);
+    }
+    if (!name_fits(e->name, to)) {
+        job.why = bad_name;
+        return JOB_FAILED;
+    }
+    if (exists(to)) {
+        job.why = "two names in it differ only in their capitals";
+        return JOB_FAILED;
+    }
+    return sys_mkdir(to) < 0 ? JOB_FAILED : 0;
+}
+
+/* 'from', a file or a folder with all that is in it, as 'to', where
+   there is nothing yet */
+static int copy_all(const char *from, const char *to, int is_dir)
+{
+    struct stat64k st;
+    int rc = 0;
+    ecopy(copy_to, to, PATH_LEN);
+    if (is_dir) {
+        rc = walk(from, measure_each);
+    } else if (sys_stat(from, &st) == 0) {
+        job.all = 1;
+        job.bytes = job.largest = st.size;
+    } else {
+        rc = JOB_FAILED;
+    }
+    /* Said before the first byte rather than after the last that fits */
+    if (rc == 0 && disk_of(to, 0) && job.largest > 0xFFFFFFFFull) {
+        job.why = "a file of 4 GiB or more does not fit on a FAT disk";
+        rc = JOB_FAILED;
+    }
+    if (rc == 0 && job.bytes > room_on(to)) {
+        job.why = "there is not enough room for it";
+        rc = JOB_FAILED;
+    }
+    if (rc < 0)
+        return rc;
+    if (!is_dir)
+        return copy_file(from, to, last_part(to));
+    if (!name_fits(last_part(to), to)) {
+        job.why = bad_name;
+        return JOB_FAILED;
+    }
+    if (sys_mkdir(to) < 0)
+        return JOB_FAILED;
+    rc = walk(from, copy_each);
+    if (rc < 0) {
+        int stop = job.stop;
+        job.stop = 0;
+        job.copying = 0;
+        remove_all(to, 1);
+        job.stop = stop;
+    }
+    return rc;
 }
 
 static void empty_trash(void)
@@ -604,47 +1254,54 @@ static void empty_trash(void)
         ecopy(note, "kept", sizeof(note));
         return;
     }
-    if (sys_chdir(trash_dir) < 0 || remove_children(1) < 0) {
-        sys_chdir(here);
-        ecopy(note, "some items could not be removed", sizeof(note));
-        return;
+    job_begin(0);
+    int rc = 0;
+    /* (the list leaves out what 'hidden' does, so the folder is read) */
+    for (int more = 1; more && rc == 0;) {
+        uint64_t cursor = 0;
+        struct found e;
+        more = 0;
+        while (rc == 0 && next_in(trash_dir, &cursor, &e) == 1) {
+            char path[PATH_LEN];
+            if (same(e.name, ".index") || same(e.name, ".paths"))
+                continue;
+            if (!join(path, trash_dir, e.name))
+                rc = JOB_FAILED;
+            else
+                rc = remove_all(path, e.is_dir);
+            more = 1;
+        }
     }
-    sys_chdir(here);
-    if (trash_map_save(0) < 0) {
-        ecopy(note, "Trash was emptied, but its index could not be saved",
-              sizeof(note));
-        return;
+    trash_load();
+    if (rc == 0)
+        ntrashed = 0;
+    for (int i = ntrashed - 1; i >= 0; i--) {
+        char path[PATH_LEN];
+        if (!join(path, trash_dir, trashed[i].name) || !exists(path))
+            trash_forget(trashed[i].name);
     }
+    int saved = trash_save();
+    job_end();
     chosen = -1;
     reread();
-    ecopy(note, "Trash emptied", sizeof(note));
+    ecopy(note, rc < 0 ? "some items could not be removed" :
+                saved < 0 ? "Trash was emptied, but its index could not be saved"
+                          : "Trash emptied", sizeof(note));
 }
 
-static int move_to_trash(int row)
+static int move_to_trash(const char *path)
 {
     if (!home_dir[0] || !trash_dir[0])
         return -1;
-    int n = trash_map_load();
-    if (n >= TRASH_MAX)
+    trash_load();
+    char target[PATH_LEN], name[NAME_LEN];
+    if (!trash_unique_name(name, trash_dir, last_part(path)) ||
+        !join(target, trash_dir, name) || trash_add(name, path) < 0)
         return -1;
-    char original[PATH_LEN], target[PATH_LEN], name[NAME_LEN];
-    if (!join(original, here, items[row].name))
+    if (sys_rename(path, target) < 0)
         return -1;
-
-    if (sys_chdir(trash_dir) < 0)
-        return -1;
-    int unique = trash_unique_name(name, items[row].name);
-    if (sys_chdir(here) < 0)
-        return -1;
-    if (!unique || !join(target, trash_dir, name))
-        return -1;
-    if (sys_rename(items[row].name, target) < 0)
-        return -1;
-
-    ecopy(trash_records[n].name, name, sizeof(trash_records[n].name));
-    ecopy(trash_records[n].path, original, sizeof(trash_records[n].path));
-    if (trash_map_save(n + 1) < 0) {
-        sys_rename(target, original);
+    if (trash_save() < 0) {
+        sys_rename(target, path);
         return -1;
     }
     return 0;
@@ -654,11 +1311,11 @@ static void restore_chosen(void)
 {
     if (!in_trash || chosen < 0 || chosen >= count)
         return;
-    int n = trash_map_load();
-    int record = trash_map_find(n, items[chosen].name);
+    trash_load();
+    int record = trash_find(items[chosen].name);
     char original[PATH_LEN], parent[PATH_LEN], target[PATH_LEN];
     if (record >= 0) {
-        ecopy(original, trash_records[record].path, sizeof(original));
+        ecopy(original, trashed[record].path, sizeof(original));
     } else if (!join(original, home_dir, items[chosen].name)) {
         ecopy(note, "the original location is unknown", sizeof(note));
         return;
@@ -668,43 +1325,30 @@ static void restore_chosen(void)
     int parent_len = (int)(base - original);
     if (parent_len > 1)
         parent_len--;
-    if (parent_len <= 0) {
+    ecopy(parent, original, sizeof(parent));
+    parent[parent_len] = '\0';
+    if (!parent_len)
         ecopy(parent, "/", sizeof(parent));
-    } else {
-        if (parent_len >= (int)sizeof(parent)) {
-            ecopy(note, "the original path is too long", sizeof(note));
-            return;
-        }
-        for (int i = 0; i < parent_len; i++)
-            parent[i] = original[i];
-        parent[parent_len] = '\0';
-    }
-    if (sys_chdir(parent) < 0) {
+    struct stat64k st;
+    if (sys_stat(parent, &st) < 0 || st.type != DT2_DIR) {
         ecopy(note, "the original folder is unavailable", sizeof(note));
         return;
     }
-    char restored[NAME_LEN];
-    int unique = trash_unique_name(restored, base);
-    if (sys_chdir(trash_dir) < 0) {
-        sys_chdir(here);
-        ecopy(note, "Trash is unavailable", sizeof(note));
-        return;
-    }
-    if (!unique || !join(target, parent, restored)) {
+    char restored[NAME_LEN], in_there[PATH_LEN];
+    if (!trash_unique_name(restored, parent, base) ||
+        !join(target, parent, restored)) {
         ecopy(note, "cannot choose a name for the restored item", sizeof(note));
         return;
     }
-    char trashed[PATH_LEN];
-    if (!join(trashed, trash_dir, items[chosen].name) ||
-        sys_rename(items[chosen].name, target) < 0) {
+    if (!join(in_there, trash_dir, items[chosen].name) ||
+        sys_rename(in_there, target) < 0) {
         ecopy(note, "the item could not be restored", sizeof(note));
         return;
     }
     if (record >= 0) {
-        for (int i = record; i + 1 < n; i++)
-            trash_records[i] = trash_records[i + 1];
-        if (trash_map_save(n - 1) < 0) {
-            sys_rename(target, trashed);
+        trash_forget(items[chosen].name);
+        if (trash_save() < 0) {
+            sys_rename(target, in_there);
             ecopy(note, "the restore index could not be saved", sizeof(note));
             return;
         }
@@ -714,89 +1358,97 @@ static void restore_chosen(void)
     ecopy(note, "restored", sizeof(note));
 }
 
-/* Removing asks first. Outside Trash the answer moves an item there;
-   inside Trash it permanently deletes it. */
+/* Removing asks first. The answer moves an item to the Trash; from the
+   Trash itself, and from a stick, which has none, it deletes it. */
 static void delete_chosen(void)
 {
     if (chosen < 0 || chosen >= count) {
         ecopy(note, "no file picked", sizeof(note));
         return;
     }
-    int dir = items[chosen].is_dir;
-    if (in_trash && dir && !folder_empty(items[chosen].name)) {
-        ecopy(note, "the folder is not empty - not removing it",
-              sizeof(note));
+    if (!join(ask_path, here, items[chosen].name)) {
+        ecopy(note, "the path is too long", sizeof(note));
         return;
     }
+    ecopy(ask_name, items[chosen].name, NAME_LEN);
+    ask_dir = items[chosen].is_dir;
+    int on_stick = disk_of(here, 0) != 0;
+    ask_for_good = in_trash || on_stick;
 
-    int p = 0;
+    int dir = ask_dir;
     int polish = ulocale_language_polish();
     const char *q = polish
-                        ? (in_trash
+                        ? (ask_for_good
                                ? (dir ? "Usuń folder \"" : "Usuń \"")
                                : (dir ? "Przenieś folder \"" : "Przenieś \""))
-                        : (in_trash
+                        : (ask_for_good
                                ? (dir ? "Remove the folder '" : "Remove '")
                                : (dir ? "Move the folder '" : "Move '"));
-    for (int i = 0; q[i]; i++)
-        ask_line[p++] = q[i];
-    for (int i = 0; items[chosen].name[i] && p < 52; i++)
-        ask_line[p++] = items[chosen].name[i];
-    ask_line[p++] = polish ? '"' : '\'';
-    if (in_trash) {
-        ask_line[p++] = '?';
-    } else {
-        const char *end = polish ? " do Kosza?" : " to Trash?";
-        for (int i = 0; end[i] && p < (int)sizeof(ask_line) - 1; i++)
-            ask_line[p++] = end[i];
+    const char *end = ask_for_good ? "?" : polish ? " do Kosza?" : " to Trash?";
+    /* A name too long for the panel ends in dots */
+    int room = wv ? PU_SHEET_W - 2 * PU_SHEET_PAD : cw - 44;
+    int px = wv ? 15 : UD_PX;
+    int all = slen(ask_name), n = all;
+    for (;;) {
+        if (n <= 80) {
+            int p = 0;
+            ecopy(ask_line, q, (int)sizeof(ask_line));
+            p = slen(ask_line);
+            for (int i = 0; i < n; i++)
+                ask_line[p++] = ask_name[i];
+            ecopy(ask_line + p, n < all ? ".." : "", 4);
+            p += slen(ask_line + p);
+            ask_line[p++] = polish ? '"' : '\'';
+            ecopy(ask_line + p, end, (int)sizeof(ask_line) - p);
+            if (n < 2 || ud_width(ask_line, UD_BOLD, px) <= room)
+                break;
+        }
+        n = whole_letters(ask_name, n - 1);
     }
-    ask_line[p] = '\0';
 
-    ug_ask(&ask, ask_line,
-           in_trash ? "This cannot be undone."
-                    : "You can restore it from Trash.",
-           in_trash ? "Remove" : "Move", "Keep");
+    pu_sheet(&ask, ask_line,
+             on_stick ? "A stick has no Trash. This cannot be undone." :
+             in_trash ? "This cannot be undone."
+                      : "You can restore it from Trash.",
+             ask_for_good ? "Remove" : "Move", "Keep", ask_for_good);
 }
 
-/* Apply the explicit answer to the selected item. */
+/* Apply the explicit answer to what was asked about. */
 static void delete_answered(void)
 {
     if (!ask.answer) {
         ecopy(note, "kept", sizeof(note));
         return;
     }
-    if (chosen < 0 || chosen >= count)
-        return;
-    if (!in_trash) {
-        if (move_to_trash(chosen) < 0)
-            ecopy(note, "it could not be moved to Trash", sizeof(note));
-        else
-            ecopy(note, "moved to Trash", sizeof(note));
+    const char *said;
+    if (!ask_for_good) {
+        said = move_to_trash(ask_path) < 0 ? "it could not be moved to Trash"
+                                           : "moved to Trash";
     } else {
-        char gone[PATH_LEN];
-        join(gone, here, items[chosen].name);
-        if (sys_unlink(items[chosen].name) < 0) {
-            ecopy(note, "it cannot be removed", sizeof(note));
-        } else {
-            int n = trash_map_load();
-            int record = trash_map_find(n, items[chosen].name);
-            if (record >= 0) {
-                for (int i = record; i + 1 < n; i++)
-                    trash_records[i] = trash_records[i + 1];
-                if (trash_map_save(n - 1) < 0)
-                    ecopy(note, "removed; Trash index could not be saved",
-                          sizeof(note));
-                else
-                    ecopy(note, "removed", sizeof(note));
-            } else {
-                ecopy(note, "removed", sizeof(note));
+        job_begin(0);
+        int rc = remove_all(ask_path, ask_dir);
+        if (rc == 0 && disk_of(ask_path, 0))
+            sys_sync();
+        if (rc == 0 && in_trash) {
+            trash_load();
+            if (trash_find(ask_name) >= 0) {
+                trash_forget(ask_name);
+                if (trash_save() < 0)
+                    job.why = "removed; Trash index could not be saved";
             }
-            if (same(clip, gone))
-                clip[0] = '\0';
         }
+        if (rc == 0 && is_under(clip, ask_path))
+            clip[0] = '\0';
+        said = job.why ? job.why :
+               rc == 0 ? "removed" :
+               rc == JOB_STOPPED ? "stopped - part of it is removed" :
+               !exists(ask_path) ? "it is not there any more"
+                                 : "it cannot be removed";
+        job_end();
     }
     chosen = -1;
     reread();
+    ecopy(note, said, sizeof(note));
 }
 
 /* The new name, once it has been typed. The blocks do not move - only
@@ -808,8 +1460,18 @@ static void rename_to(const char *what)
         return;
     /* the file system would put it in place of a file of that name (a
        rename is POSIX's); here that is never what was meant */
-    if (listed(what)) {
+    /* (on a stick "photo.jpg" and "PHOTO.JPG" are one name, and going
+       from the one to the other is a rename like any) */
+    int same_letters = 1;
+    for (int i = 0; same_letters && (what[i] || items[chosen].name[i]); i++)
+        same_letters = lower_ascii(what[i]) ==
+                       lower_ascii(items[chosen].name[i]);
+    if (listed(what) || (!same_letters && exists(what))) {
         ecopy(note, "the name is taken here", sizeof(note));
+        return;
+    }
+    if (!name_fits(what, here)) {
+        ecopy(note, bad_name, sizeof(note));
         return;
     }
     if (sys_rename(items[chosen].name, what) < 0) {
@@ -826,6 +1488,10 @@ static void make_folder(const char *what)
 {
     if (!what[0])
         return;
+    if (!name_fits(what, here)) {
+        ecopy(note, bad_name, sizeof(note));
+        return;
+    }
     if (listed(what) || sys_mkdir(what) < 0) {
         ecopy(note, "cannot - is the name taken?", sizeof(note));
         return;
@@ -855,7 +1521,7 @@ static void make_desktop_file(void)
 
 static void go_up(void)
 {
-    if (same(here, "/")) {
+    if (same(here, "/") || disk_of(here, 0) == slen(here)) {
         ecopy(note, "this is the root already", sizeof(note));
         return;
     }
@@ -866,13 +1532,6 @@ static void take(int cut)
 {
     if (chosen < 0 || chosen >= count) {
         ecopy(note, "no file picked", sizeof(note));
-        return;
-    }
-    if (!cut && items[chosen].is_dir) {
-        /* Copying a folder means copying everything in it, folder by
-           folder - moving one is a rename, and that is what Cut is. */
-        ecopy(note, "a folder can be cut and pasted, not copied",
-              sizeof(note));
         return;
     }
     if (!join(clip, here, items[chosen].name)) {
@@ -890,7 +1549,7 @@ static void take(int cut)
    "report.txt" becomes "report-copy.txt", then "report-copy2.txt". */
 static int free_name(char *out, const char *name)
 {
-    if (!listed(name)) {
+    if (!listed(name) && !exists(name)) {
         ecopy(out, name, NAME_LEN);
         return 1;
     }
@@ -900,156 +1559,169 @@ static int free_name(char *out, const char *name)
             dot = i;
             break;
         }
-    for (int k = 1; k < 10; k++) {
-        char suffix[8] = "-copy";
-        if (k > 1) {
-            suffix[5] = (char)('0' + k);
-            suffix[6] = '\0';
-        }
-        int p = 0;
-        for (int i = 0; i < dot && p < NAME_LEN - 12; i++)
-            out[p++] = name[i];
-        for (int i = 0; suffix[i]; i++)
-            out[p++] = suffix[i];
-        for (int i = dot; i < ln && p < NAME_LEN - 1; i++)
-            out[p++] = name[i];
-        out[p] = '\0';
-        if (!listed(out))
+    if (ln - dot > 16)                 /* that is no extension */
+        dot = ln;
+    int base = dot;
+    if (base > NAME_LEN - 32)
+        base = whole_letters(name, NAME_LEN - 32);
+    for (int k = 1; k < 100; k++) {
+        ecopy(out, name, base + 1);
+        ecopy(out + base, "-copy", 8);
+        int p = base + 5;
+        if (k > 1)
+            p += num(out + p, (unsigned)k);
+        ecopy(out + p, name + dot, NAME_LEN - p);
+        if (!listed(out) && !exists(out))
             return 1;
     }
     return 0;
 }
 
-static int trash_map_load(void)
+/* --- the Trash's records --------------------------------------------- */
+
+static int trash_add(const char *name, const char *path)
 {
-    int fd = (int)sys_open(trash_index, O_READ);
-    if (fd < 0)
-        return 0;
-    int bytes = 0;
-    while (bytes < (int)sizeof(trash_records)) {
-        int n = (int)sys_read(fd, (char *)trash_records + bytes,
-                              (uint32_t)sizeof(trash_records) - (uint32_t)bytes);
+    int n = slen(name) + 1, pn = slen(path) + 1;
+    if (ntrashed >= TRASH_ALL || trash_used + n + pn > TRASH_TEXT)
+        return -1;
+    ecopy(trash_text + trash_used, name, n);
+    ecopy(trash_text + trash_used + n, path, pn);
+    trashed[ntrashed].name = trash_text + trash_used;
+    trashed[ntrashed++].path = trash_text + trash_used + n;
+    trash_used += n + pn;
+    return 0;
+}
+
+static int read_all(const char *path, char *to, int max)
+{
+    int fd = (int)sys_open(path, O_READ), bytes = 0;
+    while (fd >= 0 && bytes < max) {
+        int n = (int)sys_read(fd, to + bytes, (uint64_t)(max - bytes));
         if (n <= 0)
             break;
         bytes += n;
     }
-    sys_close(fd);
-    int read_count = bytes / (int)sizeof(trash_records[0]);
-    int kept = 0;
-    for (int i = 0; i < read_count; i++) {
-        if (!trash_records[i].name[NAME_LEN - 1] &&
-            !trash_records[i].path[PATH_LEN - 1] &&
-            trash_records[i].name[0] && trash_records[i].path[0] == '/') {
-            if (kept != i)
-                trash_records[kept] = trash_records[i];
-            kept++;
-        }
-    }
-    return kept;
+    if (fd >= 0)
+        sys_close(fd);
+    return bytes;
 }
 
-static int trash_map_save(int count)
+static int write_all(const char *path, const void *from, int bytes)
 {
-    int fd = (int)sys_open(trash_index, O_WRITE | O_CREATE | O_TRUNC);
+    int fd = (int)sys_open(path, O_WRITE | O_CREATE | O_TRUNC);
     if (fd < 0)
         return -1;
-    int bytes = count * (int)sizeof(trash_records[0]);
-    int written = bytes ? (int)sys_write(fd, trash_records, (uint32_t)bytes)
-                        : 0;
+    int64_t n = bytes ? sys_write(fd, from, (uint64_t)bytes) : 0;
     sys_close(fd);
-    return written == bytes ? 0 : -1;
+    return n == bytes ? 0 : -1;
 }
 
-static int trash_map_find(int count, const char *name)
+static struct trash_record trash_old[TRASH_MAX];
+
+static void trash_load(void)
 {
-    for (int i = 0; i < count; i++)
-        if (same(trash_records[i].name, name))
+    ntrashed = trash_used = 0;
+    int n = read_all(trash_index, (char *)trash_old, (int)sizeof(trash_old));
+    for (int i = 0; i < n / (int)sizeof(trash_old[0]); i++)
+        if (!trash_old[i].name[TRASH_NAME - 1] &&
+            !trash_old[i].path[TRASH_PATH - 1] &&
+            trash_old[i].name[0] && trash_old[i].path[0] == '/')
+            trash_add(trash_old[i].name, trash_old[i].path);
+
+    /* (straight into the text, where the strings are to be anyway) */
+    char *t = trash_text + trash_used;
+    n = read_all(trash_paths, t, TRASH_TEXT - trash_used);
+    for (int at = 0; at < n && ntrashed < TRASH_ALL;) {
+        int name = at;
+        while (at < n && t[at])
+            at++;
+        int path = ++at;
+        while (at < n && t[at])
+            at++;
+        if (at >= n)
+            break;                     /* cut short: no whole record */
+        at++;
+        trash_used = (int)(t - trash_text) + at;
+        if (t[name] && t[path] == '/') {
+            trashed[ntrashed].name = t + name;
+            trashed[ntrashed++].path = t + path;
+        }
+    }
+}
+
+static int trash_save(void)
+{
+    int olds = 0, used = 0;
+    for (int i = 0; i < ntrashed; i++) {
+        int n = slen(trashed[i].name) + 1, pn = slen(trashed[i].path) + 1;
+        if (olds < TRASH_MAX && n <= TRASH_NAME && pn <= TRASH_PATH) {
+            struct trash_record *t = &trash_old[olds++];
+            for (unsigned k = 0; k < sizeof(*t); k++)
+                ((char *)t)[k] = '\0';
+            ecopy(t->name, trashed[i].name, TRASH_NAME);
+            ecopy(t->path, trashed[i].path, TRASH_PATH);
+        } else {
+            ecopy(chunk + used, trashed[i].name, n);
+            ecopy(chunk + used + n, trashed[i].path, pn);
+            used += n + pn;
+        }
+    }
+    if (used) {
+        if (write_all(trash_paths, chunk, used) < 0)
+            return -1;
+    } else if (exists(trash_paths) && sys_unlink(trash_paths) < 0) {
+        return -1;
+    }
+    return write_all(trash_index, trash_old,
+                     olds * (int)sizeof(trash_old[0]));
+}
+
+static int trash_find(const char *name)
+{
+    for (int i = 0; i < ntrashed; i++)
+        if (same(trashed[i].name, name))
             return i;
     return -1;
 }
 
-static int trash_name_exists(const char *name)
+static void trash_forget(const char *name)
 {
-    struct entry e;
-    for (int i = 0; i < 128 && read_entry(i, &e) == 0; i++)
-        if (same(e.name, name))
-            return 1;
-    return 0;
+    int at = trash_find(name);
+    if (at < 0)
+        return;
+    ntrashed--;
+    for (int i = at; i < ntrashed; i++)
+        trashed[i] = trashed[i + 1];
 }
 
-static int trash_unique_name(char *out, const char *name)
+/* 'name', or the first of name-2, name-3... that 'dir' has not got */
+static int trash_unique_name(char *out, const char *dir, const char *name)
 {
-    if (!trash_name_exists(name)) {
-        ecopy(out, name, NAME_LEN);
+    char path[PATH_LEN];
+    ecopy(out, name, NAME_LEN);
+    if (join(path, dir, out) && !exists(path))
         return 1;
-    }
     int ln = slen(name), dot = ln;
     for (int i = ln - 1; i > 0; i--)
         if (name[i] == '.') {
             dot = i;
             break;
         }
-    for (int k = 2; k < 100; k++) {
-        char digits[8], suffix[8];
-        int dn = num(digits, (unsigned)k);
-        suffix[0] = '-';
-        for (int i = 0; i < dn; i++)
-            suffix[i + 1] = digits[i];
-        int sn = dn + 1;
-        suffix[sn] = '\0';
-        int ext = ln - dot;
-        int base = NAME_LEN - 1 - sn - ext;
-        if (base < 1)
-            base = 1;
-        if (base > dot)
-            base = dot;
-        int p = 0;
-        for (int i = 0; i < base; i++)
-            out[p++] = name[i];
-        for (int i = 0; i < sn; i++)
-            out[p++] = suffix[i];
-        for (int i = dot; i < ln && p < NAME_LEN - 1; i++)
-            out[p++] = name[i];
-        out[p] = '\0';
-        if (!trash_name_exists(out))
+    if (ln - dot > 16)
+        dot = ln;
+    int base = dot;
+    if (base > NAME_LEN - 32)
+        base = whole_letters(name, NAME_LEN - 32);
+    for (int k = 2; k < 1000; k++) {
+        ecopy(out, name, base + 1);
+        int p = base;
+        out[p++] = '-';
+        p += num(out + p, (unsigned)k);
+        ecopy(out + p, name + dot, NAME_LEN - p);
+        if (join(path, dir, out) && !exists(path))
             return 1;
     }
     return 0;
-}
-
-static char chunk[4096];
-
-/* A copy is the bytes, read and written again: two files that share
-   blocks would be one file with two names. */
-static int copy_file(const char *from, const char *to)
-{
-    int in = (int)sys_open(from, O_READ);
-    if (in < 0)
-        return -1;
-    int out = (int)sys_open(to, O_WRITE | O_CREATE | O_TRUNC);
-    if (out < 0) {
-        sys_close(in);
-        return -1;
-    }
-    int ok = 0;
-    for (;;) {
-        int n = (int)sys_read(in, chunk, sizeof(chunk));
-        if (n < 0) {
-            ok = -1;
-            break;
-        }
-        if (n == 0)
-            break;
-        if ((int)sys_write(out, chunk, (uint32_t)n) != n) {
-            ok = -1;                   /* the disk is full */
-            break;
-        }
-    }
-    sys_close(in);
-    sys_close(out);
-    if (ok < 0)
-        sys_unlink(to);                /* not half a file */
-    return ok;
 }
 
 static void paste(void)
@@ -1058,34 +1730,90 @@ static void paste(void)
         ecopy(note, "nothing to paste - Cut or Copy first", sizeof(note));
         return;
     }
+    if (!exists(clip)) {
+        ecopy(note, "it is not there any more", sizeof(note));
+        return;
+    }
+    if (clip_dir && is_under(here, clip)) {
+        ecopy(note, "a folder cannot go into itself", sizeof(note));
+        return;
+    }
     const char *name = last_part(clip);
-    char target[NAME_LEN];
+    char target[NAME_LEN], to[PATH_LEN];
+    int across = !same_disk(clip, here);
     if (clip_cut) {
         if (lives_in(clip, here)) {
             ecopy(note, "it is in this folder already", sizeof(note));
             return;
         }
         ecopy(target, name, NAME_LEN);
-        /* A rename across folders: the blocks stay where they are, and
-           the kernel refuses a folder into itself or below it. */
-        if (listed(target) || sys_rename(clip, target) < 0) {
-            ecopy(note, listed(target) ? "the name is taken here"
-                                       : "it cannot go here", sizeof(note));
+        /* A rename across folders: the blocks stay where they are. From
+           one disk to another there is no such thing. */
+        if (listed(target) || exists(target)) {
+            ecopy(note, "the name is taken here", sizeof(note));
             return;
         }
-        ecopy(note, clip_dir ? "folder moved here" : "moved here",
-              sizeof(note));
-        clip[0] = '\0';
-    } else {
-        if (!free_name(target, name) || copy_file(clip, target) < 0) {
-            ecopy(note, "it cannot be copied here", sizeof(note));
+        if (!across) {
+            if (sys_rename(clip, target) < 0) {
+                ecopy(note, "it cannot go here", sizeof(note));
+                return;
+            }
+            clip[0] = '\0';
+            ecopy(note, clip_dir ? "folder moved here" : "moved here",
+                  sizeof(note));
             reread();
+            pick(target);
             return;
         }
-        ecopy(note, "copied here", sizeof(note));
+    } else if (!free_name(target, name)) {
+        ecopy(note, "it cannot be copied here", sizeof(note));
+        return;
     }
+    if (!join(to, here, target)) {
+        ecopy(note, "the path is too long", sizeof(note));
+        return;
+    }
+
+    job_begin(1);
+    int rc = copy_all(clip, to, clip_dir);
+    unsigned left_out = job.left_out;
+    const char *said = job.why ? job.why :
+                       rc == 0 ? "copied here" :
+                       rc == JOB_STOPPED ? "stopped - nothing was copied" :
+                       !exists(clip) ? "it is not there any more"
+                                     : "it cannot be copied here";
+    /* Whoever reads "copied here" may pull the stick out the next
+       moment: by then it is all on it */
+    if (rc == 0 && disk_of(here, 0) && sys_sync() < 0) {
+        rc = JOB_FAILED;
+        job.broke = 1;
+        said = "it cannot be copied here";
+    }
+    /* (whatever else it looked like from here) */
+    if (rc == JOB_FAILED && job.broke && (taken_out(clip) || taken_out(here)))
+        said = "that disk was taken out";
+    if (rc == 0 && left_out)
+        said = "copied here, but for links that lead nowhere";
+    if (rc == 0 && clip_cut) {
+        /* only now, when the copy is whole, and not when some of it was
+           left out */
+        job.copying = 0;
+        job.files = job.all = 0;
+        job.bytes = 0;
+        job.stop = 0;
+        if (left_out || remove_all(clip, clip_dir) < 0)
+            said = "copied here, but the original could not be removed";
+        else
+            said = clip_dir ? "folder moved here" : "moved here";
+        if (disk_of(clip, 0))
+            sys_sync();
+        clip[0] = '\0';
+    }
+    job_end();
     reread();
-    pick(target);
+    if (rc == 0)
+        pick(target);
+    ecopy(note, said, sizeof(note));
 }
 
 static void ask_for(int what)
@@ -1124,7 +1852,7 @@ static void fit(char *out, int max, const char *s, int w, int font, int px)
     if (n > max - 3)
         n = max - 3;
     while (n > 1) {
-        n--;
+        n = whole_letters(out, n - 1);
         out[n] = '.';
         out[n + 1] = '.';
         out[n + 2] = '\0';
@@ -1166,6 +1894,8 @@ static void draw_tree(int win, const struct ud_look *l)
         ud_round(win, x + 11, y + 6, 12, 8, 2, fc);
 
         char label[NAME_LEN + 4];
+        /* the disk's line is drawn as a disk is called; a stick has a
+           name of its own */
         const char *name = idx == 0 && ulocale_language_polish()
                                ? "Dysk"
                                : idx == 0 ? "Disk" : last_part(n->path);
@@ -1229,13 +1959,11 @@ static void draw_tree(int win, const struct ud_look *l)
 #define WV_COLUMNS 2
 static const char *const wv_view_name[3] = { "List", "Icons", "Columns" };
 
-static int wv;                 /* the style is Weave */
 static int wv_truecol;         /* the window takes colours (win_truecolour) */
 static int wv_view = WV_ICONS;
 static char wv_find[NAME_LEN]; /* Find here */
 static int wv_flen, wv_finding;
 static int wv_vis[MAXF], wv_nvis;   /* what Find here lets through */
-static int wv_top;             /* the first row of tiles, or of the list */
 
 static struct {
     uint32_t bg, side, line, dash, text, dim, faint, seg, seg_on, btn,
@@ -1273,10 +2001,12 @@ static int wv_menu_act[8];
    things in, the Trash; then the disk */
 struct wv_place {
     char label[24];
-    char path[PATH_LEN];
+    char path[PATH_LEN];       /* "" = a stick nothing here can read */
+    char kind[8];              /* ... and what is on it */
     int disk;
 };
-static struct wv_place wv_place[12];
+#define WV_PLACES (12 + VOLS_MAX)
+static struct wv_place wv_place[WV_PLACES];
 static int wv_nplace;
 
 static uint32_t wv_mix(uint32_t a, uint32_t b, int alpha)
@@ -1625,25 +2355,14 @@ static void wv_spaced(int x, int y, const char *s, uint32_t rgb, int px, int em)
     }
 }
 
-/* Whether 'path' is 'dir' or below it */
-static int wv_under(const char *path, const char *dir)
-{
-    int n = slen(dir);
-    if (!n)
-        return 0;
-    for (int i = 0; i < n; i++)
-        if (path[i] != dir[i])
-            return 0;
-    return !path[n] || path[n] == '/';
-}
-
 /* --- the places --- */
 
 static void wv_add_place(const char *label, const char *path, int disk)
 {
-    if (wv_nplace >= 12)
+    if (wv_nplace >= WV_PLACES)
         return;
     struct wv_place *p = &wv_place[wv_nplace++];
+    p->kind[0] = '\0';
     ecopy(p->label, label, (int)sizeof(p->label));
     ecopy(p->path, path, PATH_LEN);
     p->disk = disk;
@@ -1667,6 +2386,10 @@ static void wv_places(void)
             wv_add_place("Trash", trash_dir, 0);
     }
     wv_add_place("This computer", "/", 1);
+    for (int i = 0; i < nvols; i++) {
+        wv_add_place(vols[i].name, vols[i].path, 1);
+        ecopy(wv_place[wv_nplace - 1].kind, vols[i].kind, 8);
+    }
 }
 
 /* The place 'here' is in: the one whose path is the longest beginning
@@ -1676,6 +2399,8 @@ static int wv_place_here(void)
     int best = -1, best_len = -1;
     for (int i = 0; i < wv_nplace; i++) {
         const char *p = wv_place[i].path;
+        if (!p[0])
+            continue;
         int n = slen(p), k = 0;
         while (k < n && p[k] == here[k])
             k++;
@@ -1721,7 +2446,6 @@ static void wv_filter(void)
 
 /* The chosen file's dimensions and time, read when it is chosen */
 static uint8_t wv_head[65536];
-static int wv_det_of = -1;
 static char wv_det_name[NAME_LEN];
 static int wv_det_w, wv_det_h;
 static int64_t wv_det_time;
@@ -1802,8 +2526,10 @@ static void wv_details(void)
         wv_det_of = -1;
         return;
     }
-    if (wv_det_of == chosen && same(wv_det_name, items[chosen].name))
+    if (wv_det_of >= 0 && same(wv_det_name, items[chosen].name)) {
+        wv_det_of = chosen;
         return;
+    }
     wv_det_of = chosen;
     ecopy(wv_det_name, items[chosen].name, NAME_LEN);
     wv_det_w = wv_det_h = 0;
@@ -1876,54 +2602,74 @@ static int wv_rows_fit(void)
 
 /* --- drawing --- */
 
-static void wv_draw_toolbar(void)
+/* The way here, as crumbs between x and 'end': Home / Pictures /
+   November, or a stick's name and the folders on it. When they are too
+   long for the room, the ones in the middle give way to dots. */
+#define WV_CRUMBS 64
+static void wv_draw_crumbs(int x, int end)
 {
-    ud_fill(winid, 0, 0, cw, WV_TB_H, C.bg);
-    ud_fill(winid, 0, WV_TB_H, cw, 1, C.line);
-    int base = ud_baseline(0, WV_TB_H, WV_CRUMB_PX);
-
-    /* the crumbs: Home / Pictures / November */
-    int x = 14;
-    int in_home = wv_under(here, home_dir);
-    int start = in_home ? slen(home_dir) : 0;
-    char path[PATH_LEN];
-    ecopy(path, in_home ? home_dir : "/", PATH_LEN);
-    const char *first = in_home ? "Home" : "This computer";
-    int last = !here[start] || (here[start] == '/' && !here[start + 1]);
-    ud_text(winid, x, base, first, last ? C.text : C.dim,
-            last ? UD_BOLD : UD_SANS, WV_CRUMB_PX);
-    int fw = ud_width(first, last ? UD_BOLD : UD_SANS, WV_CRUMB_PX);
-    wv_hit(x, 8, fw, WV_TB_H - 16, WH_CRUMB, 0);
-    x += fw;
-    int crumb = 1, i = start;
-    while (here[i]) {
+    static struct { int from, to, w; } c[WV_CRUMBS];
+    int base = ud_baseline(0, WV_TB_H, WV_CRUMB_PX), n = 0;
+    int on = vol_at(here);
+    int start = on >= 0 ? slen(vols[on].path) :
+                is_under(here, home_dir) ? slen(home_dir) : 0;
+    const char *first = on >= 0 ? vols[on].name :
+                        start ? "Home" : "This computer";
+    for (int i = start; here[i] && n < WV_CRUMBS;) {
         while (here[i] == '/')
             i++;
         if (!here[i])
             break;
-        int e = i;
-        while (here[e] && here[e] != '/')
-            e++;
-        char part[NAME_LEN];
-        int n = e - i < NAME_LEN - 1 ? e - i : NAME_LEN - 1;
-        for (int k = 0; k < n; k++)
-            part[k] = here[i + k];
-        part[n] = '\0';
-        int is_last = !here[e] || (here[e] == '/' && !here[e + 1]);
-        x += 6;
-        ud_text(winid, x, base, "/", C.faint, UD_SANS, WV_CRUMB_PX);
-        x += ud_width("/", UD_SANS, WV_CRUMB_PX) + 6;
-        int font = is_last ? UD_BOLD : UD_SANS;
-        ud_text(winid, x, base, part, is_last ? C.text : C.dim, font,
-                WV_CRUMB_PX);
-        int pw = ud_width(part, font, WV_CRUMB_PX);
-        wv_hit(x, 8, pw, WV_TB_H - 16, WH_CRUMB, e);
-        x += pw;
-        crumb++;
-        i = e;
+        c[n].from = i;
+        while (here[i] && here[i] != '/')
+            i++;
+        c[n++].to = i;
     }
-    (void)path;
-    (void)crumb;
+    int gap = ud_width("/", UD_SANS, WV_CRUMB_PX) + 12;
+    char part[NAME_LEN];
+    int fw = ud_width(first, n ? UD_SANS : UD_BOLD, WV_CRUMB_PX);
+    int dots = ud_width("..", UD_SANS, WV_CRUMB_PX) + gap;
+    int room = end - x - fw, from = n;
+    for (int k = n - 1; k >= 0; k--) {
+        int len = c[k].to - c[k].from;
+        ecopy(part, here + c[k].from,
+              len < NAME_LEN - 1 ? len + 1 : NAME_LEN);
+        fit(part, NAME_LEN, part, 240, k == n - 1 ? UD_BOLD : UD_SANS,
+            WV_CRUMB_PX);
+        c[k].w = ud_width(part, k == n - 1 ? UD_BOLD : UD_SANS, WV_CRUMB_PX);
+        room -= c[k].w + gap;
+        if (k < n - 1 && room < (k ? dots : 0))
+            break;
+        from = k;
+    }
+
+    ud_text(winid, x, base, first, n ? C.dim : C.text, n ? UD_SANS : UD_BOLD,
+            WV_CRUMB_PX);
+    wv_hit(x, 8, fw, WV_TB_H - 16, WH_CRUMB, 0);
+    x += fw;
+    if (from > 0) {
+        ud_text(winid, x + 6, base, "/", C.faint, UD_SANS, WV_CRUMB_PX);
+        ud_text(winid, x + gap, base, "..", C.faint, UD_SANS, WV_CRUMB_PX);
+        x += dots;
+    }
+    for (int k = from; k < n; k++) {
+        int len = c[k].to - c[k].from, font = k == n - 1 ? UD_BOLD : UD_SANS;
+        ecopy(part, here + c[k].from,
+              len < NAME_LEN - 1 ? len + 1 : NAME_LEN);
+        fit(part, NAME_LEN, part, 240, font, WV_CRUMB_PX);
+        ud_text(winid, x + 6, base, "/", C.faint, UD_SANS, WV_CRUMB_PX);
+        x += gap;
+        ud_text(winid, x, base, part, k == n - 1 ? C.text : C.dim, font,
+                WV_CRUMB_PX);
+        wv_hit(x, 8, c[k].w, WV_TB_H - 16, WH_CRUMB, c[k].to);
+        x += c[k].w;
+    }
+}
+
+static void wv_draw_toolbar(void)
+{
+    ud_fill(winid, 0, 0, cw, WV_TB_H, C.bg);
+    ud_fill(winid, 0, WV_TB_H, cw, 1, C.line);
 
     /* from the right: Find here, New folder, the views */
     int fx = cw - 14 - WV_FIND_W, fy = (WV_TB_H - WV_BTN_H) / 2;
@@ -1979,6 +2725,7 @@ static void wv_draw_toolbar(void)
         wv_hit(vx, sy + 3, sw[v], WV_SEG_H, WH_VIEW, v);
         vx += sw[v];
     }
+    wv_draw_crumbs(14, sx - 12);
 }
 
 static void wv_draw_side(void)
@@ -2002,9 +2749,14 @@ static void wv_draw_side(void)
             ud_round(winid, 8, y, WV_SIDE_W - 16, WV_PLACE_H, 7, C.sel);
         if (on)
             ud_round(winid, 18, y + (WV_PLACE_H - 8) / 2, 6, 8, 4, C.accent);
+        int readable = wv_place[i].path[0] != 0;
         ud_text(winid, 18 + 6 + 9, ud_baseline(y, WV_PLACE_H, WV_PLACE_PX),
-                wv_place[i].label, C.text, on ? UD_BOLD : UD_SANS,
-                WV_PLACE_PX);
+                wv_place[i].label, readable ? C.text : C.dim,
+                on ? UD_BOLD : UD_SANS, WV_PLACE_PX);
+        if (!readable)                 /* why it cannot be gone to */
+            ud_text_right(winid, WV_SIDE_W - 18,
+                          ud_baseline(y, WV_PLACE_H, WV_SECT_PX),
+                          wv_place[i].kind, C.faint, UD_SANS, WV_SECT_PX);
         wv_hit(8, y, WV_SIDE_W - 16, WV_PLACE_H, WH_PLACE, i);
         y += WV_PLACE_H + WV_PLACE_GAP;
     }
@@ -2171,7 +2923,15 @@ static void wv_draw_aside(void)
         kind = WK_FOLDER;
         title = here[1] ? last_part(here) : "This computer";
         wv_tile(x, y, w, WV_PREV_H, 12, WK_FOLDER, title, C.side);
-        ws(&b, "Folder \xC2\xB7 ");
+        int on = vol_at(here);
+        if (on >= 0 && same(vols[on].path, here)) {
+            ws(&b, vols[on].where);
+            ws(&b, " \xC2\xB7 ");
+            ws(&b, vols[on].kind);
+            ws(&b, " \xC2\xB7 ");
+        } else {
+            ws(&b, "Folder \xC2\xB7 ");
+        }
         wn(&b, (unsigned)count);
         ws(&b, count == 1 ? " item" : " items");
     }
@@ -2259,8 +3019,18 @@ static void wv_foot_words(char *out, int cap)
     }
     if (chosen >= 0)
         ws(&b, " \xC2\xB7 1 chosen");
-    uint64_t use[2];
-    if (sys_fs_usage(use) == 0 && use[1]) {
+    /* how full the disk is that this folder is on */
+    uint64_t use[2] = { 0, 0 };
+    int on = vol_at(here);
+    if (on >= 0) {
+        if (vols[on].free != ~0ull) {
+            use[0] = vols[on].total - vols[on].free;
+            use[1] = vols[on].total;
+        }
+    } else if (sys_fs_usage(use) < 0) {
+        use[1] = 0;
+    }
+    if (use[1]) {
         char a[24], t[24];
         format_bytes(use[0], a, (int)sizeof(a));
         format_bytes(use[1], t, (int)sizeof(t));
@@ -2277,13 +3047,17 @@ static void wv_draw_foot(void)
     ud_fill(winid, 0, fy - 1, cw, 1, C.line);
     ud_fill(winid, 0, fy, cw, WV_FOOT_H, C.bg);
     int fb = ud_baseline(fy, WV_FOOT_H, WV_FOOT_PX);
+    if (job.on) {
+        char words[160];
+        job_words(words, (int)sizeof(words));
+        ud_text(winid, 14, fb, words, C.accent, UD_BOLD, WV_FOOT_PX);
+        return;
+    }
     if (asking) {
-        char line[64];
-        int p = 0;
-        const char *q = asking == ASK_FOLDER ? "Folder name: " : "New name: ";
-        for (int i = 0; q[i]; i++)
-            line[p++] = q[i];
-        for (int i = 0; i < alen && p < (int)sizeof(line) - 2; i++)
+        char line[NAME_LEN + 32];
+        ecopy(line, asking == ASK_FOLDER ? "Folder name: " : "New name: ", 32);
+        int p = slen(line);
+        for (int i = 0; i < alen; i++)
             line[p++] = answer[i];
         line[p++] = '_';
         line[p] = '\0';
@@ -2294,7 +3068,7 @@ static void wv_draw_foot(void)
     wv_foot_words(words, (int)sizeof(words));
     ud_text(winid, 14, fb, words, C.dim, UD_SANS, WV_FOOT_PX);
     if (note[0])
-        ud_text_right(winid, cw - 14, fb, note, C.text, UD_SANS, WV_FOOT_PX);
+        ud_text_right_l(winid, cw - 14, fb, note, C.text, UD_SANS, WV_FOOT_PX);
 }
 
 static void wv_draw_menu(void)
@@ -2319,6 +3093,8 @@ static void wv_draw_menu(void)
     }
 }
 
+static void wv_scroll(int notches);
+
 static void wv_draw(const struct ud_look *l)
 {
     if (!wv_truecol) {
@@ -2327,6 +3103,7 @@ static void wv_draw(const struct ud_look *l)
     }
     wv_colours(l);
     wv_filter();
+    wv_scroll(0);                      /* a shorter list than it was */
     wv_nhits = 0;
     ud_hold(winid, 1);
     ud_fill(winid, 0, 0, cw, ch, C.bg);
@@ -2387,7 +3164,7 @@ static void wv_open_menu(int x, int y)
             wv_menu_add(WM_COPY);
             if (clip[0])
                 wv_menu_add(WM_PASTE);
-            wv_menu_add(WM_TRASH);
+            wv_menu_add(disk_of(here, 0) ? WM_DELETE : WM_TRASH);
         }
     } else {
         if (!in_trash)
@@ -2422,11 +3199,31 @@ static void wv_menu_do(int act)
 static char wv_said_here[PATH_LEN];
 static int wv_said_count = -1;
 
+/* The sticks and cards beside the disk, said when they change */
+static void wv_say_disks(void)
+{
+    static struct media_info said[VOLS_MAX];
+    static int nsaid;
+    int differs = nsaid != nvols;
+    for (int i = 0; i < nvols && !differs; i++)
+        differs = !same(said[i].name, vols[i].name);
+    if (!differs)
+        return;
+    print("[files] disks:");
+    for (nsaid = 0; nsaid < nvols; nsaid++) {
+        said[nsaid] = vols[nsaid];
+        print(" ");
+        print(vols[nsaid].path[0] ? vols[nsaid].path : vols[nsaid].kind);
+    }
+    print(nvols ? "\n" : " none\n");
+}
+
 static void wv_after_reread(void)
 {
     if (!wv)
         return;
     wv_places();
+    wv_say_disks();
     if (!same(wv_said_here, here) || wv_said_count != count) {
         ecopy(wv_said_here, here, PATH_LEN);
         wv_said_count = count;
@@ -2469,9 +3266,10 @@ static void wv_clicked(int x, int y)
         switch (t->kind) {
         case WH_CRUMB: {
             char p[PATH_LEN];
-            int in_home = wv_under(here, home_dir);
             if (t->arg == 0) {
-                ecopy(p, in_home ? home_dir : "/", PATH_LEN);
+                if (!disk_of(here, p))
+                    ecopy(p, is_under(here, home_dir) ? home_dir : "/",
+                          PATH_LEN);
             } else {
                 int n = t->arg < PATH_LEN - 1 ? t->arg : PATH_LEN - 1;
                 for (int k = 0; k < n; k++)
@@ -2494,6 +3292,10 @@ static void wv_clicked(int x, int y)
             return;
         case WH_PLACE: {
             char p[PATH_LEN];
+            if (!wv_place[t->arg].path[0]) {
+                say_unreadable(wv_place[t->arg].label, wv_place[t->arg].kind);
+                return;
+            }
             ecopy(p, wv_place[t->arg].path, PATH_LEN);
             wv_flen = 0;
             wv_find[0] = '\0';
@@ -2649,6 +3451,60 @@ static void wv_scroll(int notches)
         wv_top = 0;
 }
 
+/* The status line along the bottom */
+static void draw_status(const struct ud_look *l)
+{
+    int win = winid, shown = rows_shown();
+    int fy = ch - FOOT_H;
+    ud_fill(win, 0, fy, cw, FOOT_H, l->bg);
+    ud_fill(win, 0, fy, cw, 1, l->line);
+    int fb = ud_baseline(fy, FOOT_H, 11);
+
+    if (job.on) {
+        char words[160];
+        job_words(words, (int)sizeof(words));
+        ud_text(win, 12, fb, words, l->accent, UD_BOLD, 11);
+        return;
+    }
+
+    /* Which part of the list is on the screen - a list that scrolls
+       without saying so is a list that seems to have lost things. */
+    if (count > shown) {
+        char more[48];
+        int n = 0;
+        n += num(more + n, (unsigned)(top + 1));
+        more[n++] = '-';
+        n += num(more + n, (unsigned)(top + shown > count ? count
+                                                          : top + shown));
+        const char *of = ulocale_language_polish() ? " z " : " of ";
+        for (int i = 0; of[i]; i++)
+            more[n++] = of[i];
+        n += num(more + n, (unsigned)count);
+        more[n] = '\0';
+        ud_text_right(win, cw - 12, fb, more, l->dim, UD_SANS, 11);
+    }
+
+    if (asking) {
+        char line[NAME_LEN + 32];
+        ecopy(line, ulocale_language_polish()
+                        ? (asking == ASK_FOLDER ? "Nazwa folderu: "
+                                                : "Nowa nazwa: ")
+                        : (asking == ASK_FOLDER ? "Folder name: "
+                                                : "New name: "), 32);
+        int p = slen(line);
+        for (int i = 0; i < alen; i++)
+            line[p++] = answer[i];
+        line[p++] = '_';
+        line[p] = '\0';
+        ud_text(win, 12, fb, line, l->accent, UD_BOLD, 11);
+    } else if (note[0]) {
+        ud_text_l(win, 12, fb, note, l->text, UD_SANS, 11);
+    } else {
+        ud_text_l(win, 12, fb, "A double click opens, Backspace goes up",
+                  l->dim, UD_SANS, 11);
+    }
+}
+
 static void draw_classic(void)
 {
     int win = winid;
@@ -2660,9 +3516,9 @@ static void draw_classic(void)
 
     /* The heading says where we are and how much is here */
     char head[80];
-    int p = 0;
-    for (int i = 0; here[i] && p < 20; i++)
-        head[p++] = here[i];
+    const char *said = as_said(here);
+    int p = slen(said) <= 20 ? slen(said) : whole_letters(said, 20);
+    ecopy(head, said, p + 1);
     head[p++] = ' ';
     head[p++] = '(';
     p += num(head + p, (unsigned)count);
@@ -2696,7 +3552,7 @@ static void draw_classic(void)
                          lit ? l.on_accent : l.text);
     }
     if (clip[0]) {
-        char what[NAME_LEN + 12];
+        char what[NAME_LEN + 16];
         int q = 0;
         const char *pre = ulocale_language_polish()
                               ? (clip_cut ? "wycięto: " : "skopiowano: ")
@@ -2705,7 +3561,7 @@ static void draw_classic(void)
             what[q++] = pre[i];
         ecopy(what + q, last_part(clip), (int)sizeof(what) - q);
         int x = tool_x(TOOLS) + 6;
-        char shown_as[NAME_LEN + 12];
+        char shown_as[NAME_LEN + 16];
         fit(shown_as, (int)sizeof(shown_as), what, cw - x - 12, UD_SANS, 11);
         ud_text(win, x, ud_baseline(HEAD_H + 1, TOOL_H - 1, 11), shown_as,
                 l.dim, UD_SANS, 11);
@@ -2726,8 +3582,11 @@ static void draw_classic(void)
         uint32_t quiet = picked ? l.on_accent : l.dim;
         int base = ud_baseline(y, ROW_H, UD_PX);
         draw_kind(win, &l, LIST_X + 12, y, items[idx].is_dir, picked);
-        ud_text(win, NAME_X, base, items[idx].name, ink,
-                items[idx].is_dir ? UD_BOLD : UD_SANS, UD_PX);
+        int font = items[idx].is_dir ? UD_BOLD : UD_SANS;
+        char cut[NAME_LEN + 4];
+        fit(cut, (int)sizeof(cut), items[idx].name, cw - NAME_X - 90, font,
+            UD_PX);
+        ud_text(win, NAME_X, base, cut, ink, font, UD_PX);
         /* Right-aligned, like the sizes it stands in place of: two
            columns that end in different places read as two columns. */
         if (items[idx].is_dir) {
@@ -2739,49 +3598,7 @@ static void draw_classic(void)
         }
     }
 
-    /* The status line along the bottom */
-    int fy = ch - FOOT_H;
-    ud_fill(win, 0, fy, cw, 1, l.line);
-    int fb = ud_baseline(fy, FOOT_H, 11);
-
-    /* Which part of the list is on the screen - a list that scrolls
-       without saying so is a list that seems to have lost things. */
-    if (count > shown) {
-        char more[24];
-        int n = 0;
-        n += num(more + n, (unsigned)(top + 1));
-        more[n++] = '-';
-        n += num(more + n, (unsigned)(top + shown > count ? count
-                                                          : top + shown));
-        const char *of = ulocale_language_polish() ? " z " : " of ";
-        for (int i = 0; of[i]; i++)
-            more[n++] = of[i];
-        n += num(more + n, (unsigned)count);
-        more[n] = '\0';
-        ud_text_right(win, cw - 12, fb, more, l.dim, UD_SANS, 11);
-    }
-
-    if (asking) {
-        char line[64];
-        int p2 = 0;
-        const char *q = ulocale_language_polish()
-                            ? (asking == ASK_FOLDER ? "Nazwa folderu: "
-                                                    : "Nowa nazwa: ")
-                            : (asking == ASK_FOLDER ? "Folder name: "
-                                                    : "New name: ");
-        for (int i = 0; q[i]; i++)
-            line[p2++] = q[i];
-        for (int i = 0; i < alen && p2 < (int)sizeof(line) - 2; i++)
-            line[p2++] = answer[i];
-        line[p2++] = '_';
-        line[p2] = '\0';
-        ud_text(win, 12, fb, line, l.accent, UD_BOLD, 11);
-    } else if (note[0]) {
-        ud_text_l(win, 12, fb, note, l.text, UD_SANS, 11);
-    } else {
-        ud_text_l(win, 12, fb, "A double click opens, Backspace goes up",
-                  l.dim, UD_SANS, 11);
-    }
+    draw_status(&l);
 
     /* Last, and therefore over everything: a question one can scroll
        away from is not a question. */
@@ -2789,6 +3606,19 @@ static void draw_classic(void)
     ui.w = cw;
     ui.h = ch;
     ug_modal_draw(&ui, &ask);
+}
+
+/* The foot alone, while something takes its time (job_step) */
+static void draw_foot(void)
+{
+    struct ud_look l;
+    ud_look(&l);
+    ud_hold(winid, 1);
+    if (wv && wv_truecol)
+        wv_draw_foot();
+    else
+        draw_status(&l);
+    ud_hold(winid, 0);
 }
 
 /* Weave's look, or the classic one */
@@ -2833,11 +3663,11 @@ static void clicked(int x, int y)
                 go_up();
             else if (t == TOOL_NEW) {
                 if (in_trash) {
-                    ug_ask(&ask, ulocale_language_polish()
-                                      ? "Opróżnić Kosz na stałe?"
-                                      : "Empty Trash permanently?",
-                           "Everything in Trash will be removed.",
-                           "Empty Trash", "Keep");
+                    pu_sheet(&ask, ulocale_language_polish()
+                                       ? "Opróżnić Kosz na stałe?"
+                                       : "Empty Trash permanently?",
+                             "Everything in Trash will be removed.",
+                             "Empty Trash", "Keep", 1);
                     empty_asked = 1;
                 } else {
                     ask_for(ASK_FOLDER);
@@ -2931,6 +3761,7 @@ void _start(int argc, char **argv)
     if (home_dir[0]) {
         join(trash_dir, home_dir, ".Trash");
         join(trash_index, trash_dir, ".index");
+        join(trash_paths, trash_dir, ".paths");
         if (sys_chdir(trash_dir) < 0) {
             if (sys_mkdir(trash_dir) < 0 && sys_chdir(trash_dir) < 0)
                 ecopy(note, "Trash is unavailable", sizeof(note));
@@ -2969,6 +3800,7 @@ void _start(int argc, char **argv)
         ecopy(note, "cannot open the requested folder", sizeof(note));
     where_am_i();
     open_the_way();
+    read_vols(0);
     reread();
     if (wv) {
         wv_places();
@@ -2987,8 +3819,9 @@ void _start(int argc, char **argv)
     } else if (desktop_action == 2)
         make_desktop_file();
     else if (open_index >= 0) {
-        struct entry item;
-        if (read_entry(open_index, &item) == 0 && pick(item.name) >= 0)
+        struct dirent64 item;
+        /* the desktop's own number for it (kernel/desktop.c) */
+        if (sys_readdir(open_index, &item) == 0 && pick(item.name) >= 0)
             open_chosen();
         else
             ecopy(note, "that desktop item is no longer there", sizeof(note));
@@ -2997,7 +3830,8 @@ void _start(int argc, char **argv)
 
     int language = ulocale_language_polish();
     int ticks = 0;
-    static char said_note[80];
+    int look_at = 5;
+    static char said_note[sizeof(note)];
     for (;;) {
         struct win_event ev;
         int again = 0;
@@ -3123,17 +3957,20 @@ void _start(int argc, char **argv)
         }
 
         /* The disk is not ours alone - a terminal in the next window
-           can write a file while this one is open. Twice a second is
-           often enough to notice and rare enough to cost nothing. */
-        if (++ticks >= 5 && !asking) {
+           can write a file while this one is open - and a stick comes
+           and goes. Twice a second is often enough to notice and rare
+           enough to cost nothing; a folder so large, or a card so slow,
+           that looking takes long is looked at less often. */
+        if (++ticks >= look_at && !asking) {
             /* While a name is being typed the list stands still: a
                refresh under a question would rub out the question. */
             ticks = 0;
             int was = count, was_tree = nnodes;
-            char kept[48];
-            ecopy(kept, note, sizeof(kept));
+            uint32_t began = sys_getticks();
+            if (read_vols(1))
+                again = 1;
             reread();
-            ecopy(note, kept, sizeof(note));
+            look_at = 5 + (int)(sys_getticks() - began);
             if (was != count || was_tree != nnodes)
                 again = 1;
         }

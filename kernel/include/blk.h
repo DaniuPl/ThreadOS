@@ -56,14 +56,29 @@ void blk_write_stats(int i, uint32_t *sectors, uint32_t *writes);
 /* A disk plugged in while the machine runs, and one pulled out. The
    numbers on the list never move: a disk that leaves keeps its place
    and is marked gone, because somebody is reading that list and about
-   to type a number from it. */
-int blk_usb_added(int unit);
+   to type a number from it. The next one plugged in may be given that
+   place (blk_usb_free: whether it may). */
+int blk_usb_added(int unit);     /* its number from 0, or -1: no room */
 void blk_usb_gone(int unit);
+int blk_usb_free(int unit);
+/* Nobody else's reads and writes on a USB disk meanwhile: for the
+   driver, while it gets to know one that was just plugged in */
+void blk_usb_hold(void);
+void blk_usb_let_go(void);
 /* The same for a card in an SD card reader (kernel/include/sdcard.h):
    its number on the list from 0, or -1 when the list is full. A socket
    is one disk, whichever card is in it. */
 int blk_sd_added(int unit, uint32_t sectors);
 void blk_sd_gone(int unit);
+
+/* For whoever keeps what it read from a disk (kernel/media.c). A count
+   that grows whenever a disk arrives, leaves, or is written over as a
+   whole; and which medium a disk is now: a number it has never had
+   before each time one of these happens to it, 0 while it is gone. */
+uint32_t blk_changes(void);
+uint32_t blk_turn(int i);
+/* Said by whoever writes a new table or file system over a disk */
+void blk_rewritten(int i);
 
 /* Read/write 'count' consecutive sectors. The buffer must lie in
    physically contiguous memory - with AHCI the controller reaches for

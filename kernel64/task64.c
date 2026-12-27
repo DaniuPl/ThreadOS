@@ -2499,6 +2499,22 @@ int task64_slot_open(int slot)
     return open;
 }
 
+/* Is it any task's working directory? A slot under /media stands for
+   a directory only as long as somebody needs it (kernel/media.c). */
+int task64_slot_cwd(int slot)
+{
+    irqflags_t flags = irq_save();
+    struct task64 *t = current;
+    int stands = 0;
+    if (t)
+        do {
+            stands = t->state != TASK_ZOMBIE && t->cwd == slot;
+            t = t->next;
+        } while (t != current && !stands);
+    irq_restore(flags);
+    return stands;
+}
+
 int task64_fd_close(int fd)
 {
     if (fd < 0 || fd >= FD_MAX || current->fds[fd].kind == FDK_FREE)

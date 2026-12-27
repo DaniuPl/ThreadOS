@@ -411,7 +411,8 @@ ext's writing in place. If they are ever needed, that is a new format
 
 ## Out of scope (later, separately)
 
-- Mount points: the EFI partition and USB sticks visible to programs;
+- Mount points: USB sticks and SD cards are visible to programs, as
+  `/media/NAME` (done: `kernel/media.c`); the EFI partition is not;
   mounting other people's ext2/ext3/ext4 disks.
 - The phone's kernel (`kernelarm64/`) does not build `fs.c` today; once
   it has a disk (virtio-blk), it takes TFS4 as shared code
