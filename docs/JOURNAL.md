@@ -16856,3 +16856,29 @@ works and is checked by `make test`.
       scripts/fuzz_parsers.py feeds both halves damaged ones.
       Not done: touch screens on the same bus (they are listed, and not
       used), and pinching.
+- [x] **A laptop's embedded controller** (kernel/ec.c, kernel/power.c,
+      kernel/acpica/acthreados.h)
+      The battery, the lid and most of what a laptop does with Fn held are
+      behind a small computer of its own, which the firmware's AML asks
+      through ACPI's EmbeddedControl space. ACPICA leaves that space to
+      the system, and ours did not have it: on such a machine every method
+      that looked there failed, and the battery was "none".
+      The controller is found by the table ECDT, in time for the devices'
+      _INI, or as the device PNP0C09. Its events (a key, the lid, the
+      charger) are asked for and handed to the firmware's _Qxx. The bit
+      that announces them is looked at every 30 ms and its interrupt left
+      off, because on many machines that one comes for every byte.
+      A battery whose controller does not answer keeps its last level for
+      a minute instead of vanishing. 'acpi' lists which events came and
+      how often, for a laptop whose keys do nothing.
+      The chipset's own events (GPEs) with a method in the AML are switched
+      on too, now that somebody may listen: on many machines the lid and
+      the keys are among them.
+      t_ec: the firmware's side in ASL, and the controller as a model in
+      Python at the two ports. QEMU has no such device, so its debugger's
+      port stops the machine in the two functions that touch them
+      (scripts/ecmodel.py, gdbstub.py). The model notes every breach of
+      the specification, and its first find was not in the driver: the
+      lock shared with the firmware's own code was never taken. ACPICA
+      asks each system for the few instructions that do it, and takes one
+      that defines none for a machine where the lock is always free.

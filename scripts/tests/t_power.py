@@ -25,7 +25,6 @@ Run on its own or through scripts/run_tests.py.
 
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -33,6 +32,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ptest import *          # noqa: F401,F403
 from ptest import check, summary, no64
+from firmware import compile_asl
 
 DARK = theme("dark")
 
@@ -97,16 +97,6 @@ DefinitionBlock ("", "SSDT", 2, "THREAD", "BATTERY", 1)
     }
 }
 """
-
-
-def compile_ssdt(work, name, asl):
-    src = os.path.join(work, name + ".asl")
-    with open(src, "w") as fh:
-        fh.write(asl)
-    out = subprocess.run(["iasl", "-p", os.path.join(work, name), src],
-                         capture_output=True, text=True)
-    aml = os.path.join(work, name + ".aml")
-    return aml if out.returncode == 0 and os.path.exists(aml) else None
 
 
 def acpica_up(q):
@@ -242,8 +232,8 @@ def main():
         return summary()
     work = tempfile.mkdtemp()
     try:
-        bif = compile_ssdt(work, "bif", BIF_BATTERY)
-        bix = compile_ssdt(work, "bix", BIX_BATTERY)
+        bif = compile_asl(work, "bif", BIF_BATTERY)
+        bix = compile_asl(work, "bix", BIX_BATTERY)
         check("iasl compiles both batteries", bif and bix)
         if bif and bix:
             text_mode(work, bif)

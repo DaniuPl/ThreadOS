@@ -28,6 +28,7 @@
 #include "include/task.h"
 #include "include/pit.h"
 #include "include/fs.h"
+#include "include/ec.h"
 #include "include/i2cdev.h"
 
 void acpios_worker(void *arg);
@@ -107,6 +108,12 @@ static ACPI_OBJECT *evaluate(ACPI_HANDLE dev, const char *method,
     return buf->Pointer;
 }
 
+/* An embedded controller busy with something else can leave a question
+   without an answer. That is no battery pulled out: what was read last
+   stays, for a minute. */
+#define UNANSWERED 12
+static int unanswered;
+
 /* The battery read anew. ACPI's capacities: 0xFFFFFFFF is "unknown",
    and a last full charge that is unknown falls back on the design */
 static void read_battery(void)
@@ -119,9 +126,12 @@ static void read_battery(void)
     {
         ACPI_OBJECT out;
         ACPI_BUFFER ob = { sizeof(out), &out };
-        if (ACPI_SUCCESS(AcpiEvaluateObjectTyped(battery, "_STA", NULL, &ob,
-                                                 ACPI_TYPE_INTEGER)))
+        ACPI_STATUS s = AcpiEvaluateObjectTyped(battery, "_STA", NULL, &ob,
+                                                ACPI_TYPE_INTEGER);
+        if (ACPI_SUCCESS(s))
             sta = out.Integer.Value;
+        else if (s != AE_NOT_FOUND && ++unanswered < UNANSWERED)
+            return;
     }
     if (!(sta & 0x10))            /* the battery is not in its bay */
         goto done;
@@ -145,7 +155,10 @@ static void read_battery(void)
         full = design;
 
     ACPI_OBJECT *st = evaluate(battery, "_BST", &sbuf);
+    if (!st && ++unanswered < UNANSWERED)
+        return;
     if (st) {
+        unanswered = 0;
         uint32_t state = pkg_int(st, 0, 0);
         uint32_t left = pkg_int(st, 2, 0xFFFFFFFF);
         b.present = 1;
@@ -188,7 +201,7 @@ static void power_thread(void *arg)
         failed_at = "loading the AML";
     else if (ACPI_FAILURE(s = AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION)))
         failed_at = "enabling ACPI";
-    else if (ACPI_FAILURE(s = AcpiInitializeObjects(ACPI_FULL_INITIALIZATION)))
+    else if (ec_early(), ACPI_FAILURE(s = AcpiInitializeObjects(ACPI_FULL_INITIALIZATION)))
         failed_at = "initialising the devices";
     if (ACPI_FAILURE(s)) {
         printk("[ !! ] ACPI: ACPICA stopped at %s (%s)\n", failed_at,
@@ -201,6 +214,7 @@ static void power_thread(void *arg)
                       count_object, NULL, NULL, NULL);
     AcpiInstallFixedEventHandler(ACPI_EVENT_POWER_BUTTON, on_power_button,
                                  NULL);
+    int controller = ec_find();   /* the battery is behind it, mostly */
     AcpiGetDevices("PNP0C0A", found_battery, NULL, NULL);
     if (battery)
         AcpiInstallNotifyHandler(battery, ACPI_DEVICE_NOTIFY, on_notify, NULL);
@@ -208,9 +222,16 @@ static void power_thread(void *arg)
     failed_at = "";
     ready = 1;
     printk("[ OK ] ACPI: the firmware's AML runs (ACPICA %x), %u objects; "
-           "power button%s\n", (unsigned)ACPI_CA_VERSION, object_count,
+           "power button%s%s\n", (unsigned)ACPI_CA_VERSION, object_count,
+           controller ? ", an embedded controller" : "",
            bat.present ? ", a battery" : battery ? ", a battery bay (empty)"
                                                  : "");
+    /* Everybody who wants to be told is ready. The events of the chipset
+       (general purpose events) that the firmware has a method for, on
+       from here on: on many machines the lid and the keys are among them,
+       and not the controller's. */
+    AcpiUpdateAllGpes();
+    ec_listen();
     i2cdev_start();
 
     uint32_t last = pit_ticks();
@@ -253,10 +274,14 @@ void power_report(void)
                                         : "ACPICA has not started (yet)");
         return;
     }
+    ACPI_STATISTICS stats = { 0 };
+    AcpiGetStatistics(&stats);
     printk("acpi: ACPICA %x, %u objects in the namespace, %u SCIs, "
+           "%u of them the chipset's events, "
            "the power button pressed %u time(s)\n",
            (unsigned)ACPI_CA_VERSION, object_count, acpios_sci_count(),
-           button_count);
+           stats.GpeCount, button_count);
+    ec_report();
     struct power_battery b;
     if (!power_battery(&b)) {
         printk("battery: none\n");

@@ -37,6 +37,31 @@
 #define ACPI_SEMAPHORE              void *
 #define ACPI_MUTEX_TYPE             ACPI_BINARY_SEMAPHORE
 
+/* The lock shared with the firmware's own code, which runs behind the
+   system's back (SMM): a word in a table, by the protocol of ACPI's
+   chapter 5.2.10.1. Bit 1 = held, bit 0 = somebody waits. ACPICA takes a
+   system that defines nothing here for one where it is always free, and
+   then an embedded controller may be asked two things at once. */
+static inline int acpi_global_lock_take(volatile uint32_t *lock)
+{
+    uint32_t old = *lock, now;
+    do {
+        now = (old & ~3u) | 2 | (old >> 1 & 1);
+    } while (!__atomic_compare_exchange_n(lock, &old, now, 0,
+                                          __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+    return !(now & 1);
+}
+
+static inline int acpi_global_lock_give(volatile uint32_t *lock)
+{
+    return __atomic_fetch_and(lock, ~3u, __ATOMIC_SEQ_CST) & 1;
+}
+
+#define ACPI_ACQUIRE_GLOBAL_LOCK(facs, acquired) \
+    ((acquired) = !(facs) || acpi_global_lock_take(&(facs)->GlobalLock))
+#define ACPI_RELEASE_GLOBAL_LOCK(facs, pending) \
+    ((pending) = (facs) && acpi_global_lock_give(&(facs)->GlobalLock))
+
 #define ACPI_FLUSH_CPU_CACHE()      __asm__ volatile("wbinvd" ::: "memory")
 
 #endif

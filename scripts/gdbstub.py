@@ -17,6 +17,13 @@ chip's documentation.
 A read is told of when it is over, too, so the model puts there what the
 NEXT read is to find.
 
+What a driver does through ports cannot be watched. It can be stopped at a
+function of its own that reads or writes one, and be given the answer
+without the function having run:
+
+    stub.stop_at(symbol(kernel, "ec_port_in"), called_there)
+    ... stub.reg(RDI), and stub.leave(0x21) returns that
+
 A key or a movement of the mouse sent to a machine that stands still is
 lost (QEMU drops it), so a model lets go of its watchpoints while it has
 nothing to say, and takes them up again through interrupt().
@@ -24,8 +31,25 @@ nothing to say, and takes them up again through interrupt().
 
 import re
 import socket
+import subprocess
 import threading
 import time
+
+# The registers by the debugger's numbers: a function's first two
+# arguments, its result, the stack, where it is
+RAX, RSI, RDI, RSP, RIP = 0, 4, 5, 7, 16
+
+
+def symbol(kernel, name):
+    """Where the kernel has a function, a static one too"""
+    out = subprocess.run(["nm", kernel], capture_output=True, text=True,
+                         check=True).stdout
+    found = [ln.split()[0] for ln in out.splitlines()
+             if ln.split()[-1] == name]
+    if len(found) != 1:
+        raise RuntimeError("the kernel has %d functions %s"
+                           % (len(found), name))
+    return int(found[0], 16)
 
 
 class GdbStub:
@@ -86,6 +110,36 @@ class GdbStub:
             raise RuntimeError("QEMU lost a watchpoint: %r" % got)
         del self.calls[{"w": "watch", "r": "rwatch"}[kind], addr]
 
+    def stop_at(self, addr, call):
+        """call() when the machine is about to run what is at addr; it has
+        to leave() from there"""
+        if self.ask("Z0,%x,1" % addr) != "OK":
+            raise RuntimeError("QEMU takes no breakpoint")
+        self.calls["break", addr] = call
+
+    def pass_by(self, addr):
+        """No more of stop_at"""
+        if self.ask("z0,%x,1" % addr) != "OK":
+            raise RuntimeError("QEMU lost a breakpoint")
+        del self.calls["break", addr]
+
+    def reg(self, n):
+        return int.from_bytes(bytes.fromhex(self.ask("p%x" % n)), "little")
+
+    def set_reg(self, n, value):
+        if self.ask("P%x=%s" % (n, value.to_bytes(8, "little").hex())) != "OK":
+            raise RuntimeError("QEMU does not write a register")
+
+    def leave(self, value=None):
+        """Out of the function the machine stopped at the start of, as if
+        it had returned"""
+        sp = self.reg(RSP)
+        back = int.from_bytes(self.read(sp, 8), "little")
+        if value is not None:
+            self.set_reg(RAX, value)
+        self.set_reg(RSP, sp + 8)
+        self.set_reg(RIP, back)
+
     def interrupt(self, call):
         """From another thread: stops the machine for a moment, wherever it
         is, for call(). Only while nothing is watched."""
@@ -122,7 +176,9 @@ class GdbStub:
                 if stop is None or stop[:1] in "WX":
                     return
                 m = re.search(r"(r?watch):([0-9a-f]+);", stop)
-                call = m and self.calls.get((m.group(1), int(m.group(2), 16)))
+                call = self.calls.get(
+                    (m.group(1), int(m.group(2), 16)) if m else
+                    ("break", self.reg(RIP)))
                 if call:
                     self.stops += 1
                     call()

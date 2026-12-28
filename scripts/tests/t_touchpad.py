@@ -46,6 +46,7 @@ from gdbstub import GdbStub
 from hidpad import Pad, INCH, item, PAGE, USAGE, COLLECTION, END, ID, UMIN, \
     UMAX, LMIN, LMAX, SIZE, COUNT, INPUT
 import i2cmodel
+from firmware import compile_asl, line_with
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -397,19 +398,6 @@ DefinitionBlock ("", "SSDT", 2, "THREAD", "TOUCHPAD", 1)
 """ % SLOT
 
 
-def compile_ssdt(work, name, asl):
-    src = os.path.join(work, name + ".asl")
-    with open(src, "w") as fh:
-        fh.write(asl)
-    out = subprocess.run(["iasl", "-p", os.path.join(work, name), src],
-                         capture_output=True, text=True)
-    aml = os.path.join(work, name + ".aml")
-    if out.returncode or not os.path.exists(aml):
-        print(out.stdout + out.stderr)
-        return None
-    return aml
-
-
 def bar_of(q, slot, n, timeout=60):
     """Where the machine's BIOS put a device's memory"""
     end = time.time() + timeout
@@ -423,17 +411,6 @@ def bar_of(q, slot, n, timeout=60):
                         return r["address"]
         time.sleep(0.1)
     raise RuntimeError("the BIOS gave the device no address")
-
-
-def line_with(q, text, timeout=60):
-    """The whole line of the log with 'text' in it, '' if it never came"""
-    end = time.time() + timeout
-    while time.time() < end:
-        for ln in q.serial().replace("\r", "").split("\n")[:-1]:
-            if text in ln:
-                return ln.replace("thread64> ", "").strip()
-        time.sleep(0.2)
-    return ""
 
 
 def where(q):
@@ -478,7 +455,7 @@ def frames(start, step, n, others=()):
 
 def precision(work):
     print("--- a precision touchpad, by the firmware's word alone ---")
-    aml = compile_ssdt(work, "acpi", ACPI_SSDT)
+    aml = compile_asl(work, "acpi", ACPI_SSDT)
     check("iasl compiles the firmware's description", aml is not None)
     if not aml:
         return
@@ -660,7 +637,7 @@ MOUSE = (item(PAGE, 1) + item(USAGE, 2) + item(COLLECTION, 1) +
 
 def on_pci(work):
     print("--- a touchpad that is a mouse, on a controller on PCI ---")
-    aml = compile_ssdt(work, "pci", PCI_SSDT)
+    aml = compile_asl(work, "pci", PCI_SSDT)
     check("iasl compiles the firmware's description", aml is not None)
     if not aml:
         return
