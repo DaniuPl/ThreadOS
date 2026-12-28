@@ -2435,14 +2435,13 @@ static void handle(struct regs *r)
             }
             memcpy((void *)(uintptr_t)cf->buf, f, len);
             const struct uvc_desc *d = uvc_desc();
-            struct cam_info ci;
-            uvc_info(&ci);
+            int mode = uvc_mode();
             cf->seq = seq;
             cf->bytes = len;
-            if (d && ci.streaming >= 0) {
-                cf->fourcc = d->modes[ci.streaming].fourcc;
-                cf->w = d->modes[ci.streaming].w;
-                cf->h = d->modes[ci.streaming].h;
+            if (d && mode >= 0) {
+                cf->fourcc = d->modes[mode].fourcc;
+                cf->w = d->modes[mode].w;
+                cf->h = d->modes[mode].h;
             }
             r->rax = len;
         } else if (a1 == CAM_CLOSE) {

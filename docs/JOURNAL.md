@@ -17085,3 +17085,26 @@ works and is checked by `make test`.
       fill the room. t_winroom does all of it with the mouse and reads
       the windows' last rows off the screen; the kernel from before
       fails 13 of its checks.
+- [x] **The Camera takes its photos in Full HD** (user64/gcamera.c,
+      user/ujpegtab.h, user/ujpeg.h, kernel/uvc.c, kernel/include/uvc.h,
+      kernel/include/cam_info.h, user/ucam.h, scripts/usbcam.py)
+      The program knew no mode over 640x480: its preview was made from
+      all of a frame, by a decoder that takes a JPEG's codes a bit at a
+      time, and a photo is the frame that is on the screen. Now it starts
+      with 1920x1080, or with the largest the camera has below it, and
+      the preview is libjpeg-turbo's, which makes a picture at so many
+      eighths of its size without working out the rest - two eighths of
+      1920x1080 for the window as it opens. So a photo is the camera's
+      own frame, as large as that, with no other mode to wait for. YUY2
+      is turned into colours only where the window shows it, and whole
+      for a photo; its PNG is written in pieces as it is packed.
+      The kernel kept a camera's first sixteen modes. The ones sold as
+      1080p list some twenty raw sizes before the first MJPEG, and only
+      MJPEG fits 1920x1080 through USB 2, so there it would have had
+      none: now sixty-four. A mode that does not start, or sends nothing
+      for five seconds, gives way to the next one down.
+      A camera that has no 1920x1080 - many a laptop's is 1280x720 -
+      gives photos as large as it has: nothing is made larger than it
+      was taken. t_camera has a camera with twenty modes, the 1920x1080
+      last: the photo is 1920x1080 and its pixels are the camera's; and
+      one that refuses that mode and is silent in the next.

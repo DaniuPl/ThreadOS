@@ -777,21 +777,11 @@ $(BUILD)/user64/zlibtest.elf: libc/tests/zlibtest.c $(ZLIB_A) $(LIBC64) \
 	    -o $(BUILD)/libc64/zlibtest.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/zlibtest.o $(ZLIB_A)) -o $@
 
-# The Camera: zlib for the PNGs it saves, and memory given back (here,
-# under zlib, because a prerequisite takes a variable's value where it
-# is read)
-$(BUILD)/user64/gcamera.elf: user64/gcamera.c user/uapi.h user/udraw.h \
-                             user/ucam.h user/ujpeg.h user64/usys64.h \
-                             user64/compat64.h $(ZLIB_A) $(LIBC64) \
-                             libc/libc64.ld | $(BUILD)/user64 $(BUILD)/libc64
-	$(CC) $(LIBC64_CFLAGS) -Iuser -I$(ZLIB_TREE) -D_GNU_SOURCE \
-	    -DTHREADOS_LIBC -Wall -Wextra -c $< -o $(BUILD)/libc64/gcamera.o
-	$(call LIBC64_LINK,$(BUILD)/libc64/gcamera.o $(ZLIB_A)) -o $@
-
 # pkg: packages of files - an interpreter and its library - put into
 # /usr (user/upkg.h); musl for its files, zlib to unpack them (here,
-# under zlib, for the reason the Camera's rule gives: above, $(ZLIB_A)
-# was still empty, and a fresh build linked pkg before libz.a was made)
+# under zlib, because a prerequisite takes a variable's value where it is
+# read: above, $(ZLIB_A) was still empty, and a fresh build linked pkg
+# before libz.a was made)
 $(BUILD)/user64/pkg.elf: user64/pkg.c user/upkg.h user/uhttp.h user/utls.h \
                          user/ucert.h user/usignkey.h user/uecdsa.h \
                          user/usha256.h user/uapi.h user64/usys64.h \
@@ -1395,6 +1385,19 @@ $(BUILD)/user64/ggallery.elf: user64/ggallery.c user/uapi.h user/udraw.h \
 	    -Wall -Wextra -c $< -o $(BUILD)/libc64/ggallery.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/ggallery.o $(LIBJPEG_A) \
 	    $(MUSL_ROOT)/lib/libm.a) -o $@
+
+# The Camera: libjpeg-turbo for its preview, zlib for the PNGs it saves,
+# and memory given back (here, under both, for the reason pkg's rule
+# gives)
+$(BUILD)/user64/gcamera.elf: user64/gcamera.c user/uapi.h user/udraw.h \
+                             user/ucam.h user/ujpegtab.h user64/usys64.h \
+                             user64/compat64.h $(ZLIB_A) $(LIBJPEG_A) \
+                             $(LIBC64) libc/libc64.ld \
+                             | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Iuser -I$(ZLIB_TREE) -I$(LIBS64)/include \
+	    -D_GNU_SOURCE -DTHREADOS_LIBC -Wall -Wextra -c $< \
+	    -o $(BUILD)/libc64/gcamera.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/gcamera.o $(LIBJPEG_A) $(ZLIB_A)) -o $@
 
 # libxml2: XML, for the engine's XHTML, SVG and XML documents. Only the
 # library is built and installed: its default targets include a module

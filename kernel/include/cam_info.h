@@ -13,7 +13,7 @@
 #define CAM_FRAME 2             /* a2 = struct cam_frame *: bytes, 0 none newer */
 #define CAM_CLOSE 3
 
-#define CAM_MODES 16
+#define CAM_MODES 64
 
 struct cam_mode_info {
     uint32_t fourcc;            /* 'MJPG', 'YUY2' */

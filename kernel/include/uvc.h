@@ -24,7 +24,9 @@
  * are in descriptor order: formats as listed, frames within each.
  */
 
-#define UVC_MODES_MAX 16
+/* A webcam lists every size twice, raw and as MJPEG, and may have twenty
+   of each; the largest are not always the first */
+#define UVC_MODES_MAX 64
 #define UVC_ALTS_MAX  16
 #define UVC_CFG_MAX   4096      /* a configuration descriptor, read whole */
 
@@ -84,6 +86,7 @@ void uvc_print(void);
 int uvc_start(int mode, int owner);
 void uvc_stop(void);
 int uvc_streaming(void);
+int uvc_mode(void);                /* the mode streaming, or -1 */
 /* The program streaming (its tgid), -1 for none - or for the shell's
    'camera grab' - and, for the end of a program, a stop that does not
    wait: the stream's own thread stops it */

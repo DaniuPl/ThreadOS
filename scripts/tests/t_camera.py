@@ -35,24 +35,31 @@ and a second camera that streams over a bulk endpoint, with no
 alternates, is listed with 'bulk' for every mode (and says it streams
 in a later stage).
 
-Then the Camera app on the desktop, with a camera whose MJPEG frames
-leave their Huffman tables out, as a webcam's do:
+Then the Camera app on the desktop, with a camera sold as 1080p, whose
+MJPEG frames leave their Huffman tables out, as a webcam's do. It lists
+twenty modes, the 1920x1080 MJPEG last:
 
   while it is open the bar has a green dot, and only then
 
-  its preview of the MJPEG mode shows the four quarters of the picture
-  as Pillow decodes the JPEG - which needed the standard tables
+  it starts with 1920x1080, and its preview shows the four quarters of
+  that picture as Pillow decodes the JPEG - which needed the standard
+  tables - a quarter as large, the most that fits the window
 
-  the shutter keeps a photo in the home's Gallery folder: the frame the
-  camera sent with the standard tables put back, which Pillow opens to
-  the very same pixels as the original
+  the shutter keeps a photo in the home's Gallery folder: 1920x1080, the
+  frame the camera sent with the standard tables put back, which Pillow
+  opens to the very same pixels as the original
 
-  the mode button goes to YUY2 176x144, shown at its own size in the
-  BT.601 colours of its bars, and a photo of it is a PNG of exactly
-  those colours
+  the mode button goes on to YUY2 640x480 - noise, of which a photo is a
+  PNG too large for one piece, every pixel of it as BT.601 has it - and
+  to YUY2 176x144, shown at its own size in the colours of its bars, and
+  a photo of it is a PNG of exactly those
 
   closing the window turns the camera off - the dot goes, the stream
   stops - and so does killing the program
+
+A camera that has 1920x1080 and does not give it: refused when it is
+chosen, and at 1280x720 nothing in the packets. The Camera goes down to
+640x480 on its own, and shows that.
 
 And a camera whose every frame differs, with the Camera open while
 other programs come and go in front of it, for some forty seconds:
@@ -90,7 +97,7 @@ DOT_RGB = (0x30, 0xD1, 0x58)            # CAM_DOT_RGB, kernel/include/look.h
 
 from usbredir import Redir   # noqa: E402
 from usbcam import (UvcCamera, MODES, BARS, quarters_jpeg,  # noqa: E402
-                    strip_dht, yuy2_rgb)
+                    strip_dht, yuy2_noise, yuy2_rgb)
 
 
 def machine(bulk):
@@ -215,7 +222,7 @@ def grab(q, cam, mode, n):
 def app_machine():
     print("--- the Camera app: the dot, the preview, photos ---")
     from PIL import Image
-    cam = UvcCamera(still=True, strip_dht=True)
+    cam = UvcCamera(still=True, strip_dht=True, fullhd=True)
     r = Redir(cam)
     disk = tempfile.mktemp(suffix=".img")
     with open(disk, "wb") as fh:
@@ -263,14 +270,15 @@ def app_machine():
             check("and the green dot is on the bar while it is open",
                   wait_dot(True))
 
-            # MJPEG 640x480, shown at half size in the middle
+            # MJPEG 1920x1080, shown at two eighths in the middle; a
+            # point near each corner of it, so that it is that large
             ph = CAM_H0 - STRIP_H
-            ox, oy = cx + (CAM_W0 - 320) // 2, cy + (ph - 240) // 2
-            ref = Image.open(io.BytesIO(quarters_jpeg(640, 480))) \
+            ox, oy = cx + (CAM_W0 - 480) // 2, cy + (ph - 270) // 2
+            ref = Image.open(io.BytesIO(quarters_jpeg(1920, 1080))) \
                 .convert("RGB")
-            pts = [(80 + (i % 2) * 160, 60 + (i // 2) * 120)
+            pts = [(4 + (i % 2) * 471, 4 + (i // 2) * 261)
                    for i in range(4)]
-            want = [ref.getpixel((2 * x, 2 * y)) for x, y in pts]
+            want = [ref.getpixel((4 * x, 4 * y)) for x, y in pts]
             got = []
             end = time.time() + 15
             while time.time() < end:
@@ -280,6 +288,8 @@ def app_machine():
                        for g, w in zip(got, want)):
                     break
                 time.sleep(0.5)
+            check("it starts with the camera's twentieth mode, 1920x1080 "
+                  "(%s)" % (cam.committed,), cam.committed == (2, 3))
             check("the MJPEG preview, which has no Huffman tables of its "
                   "own: the quarters as Pillow decodes them (%s / %s)"
                   % (got, want),
@@ -307,16 +317,18 @@ def app_machine():
                 return name in listing, body
 
             listed, body = shutter_and_fetch("Photo-1.jpg")
-            frame = cam.jpegs.get((1, 640, 480))
-            ok = False
+            frame = cam.jpegs.get((2, 1920, 1080))
+            ok, size = False, None
             if body and frame:
                 try:
                     saved = Image.open(io.BytesIO(body)).convert("RGB")
+                    size = saved.size
                     ok = saved.tobytes() == ref.tobytes()
                 except Exception:
                     ok = False
             check("the shutter keeps Photo-1.jpg in the Gallery folder (%s)"
                   % listed, listed)
+            check("in Full HD: %s" % (size,), size == (1920, 1080))
             check("the frame itself with the standard tables put back: "
                   "without them it is the camera's bytes (%s), and Pillow "
                   "opens it to the original's pixels (%s)"
@@ -324,11 +336,44 @@ def app_machine():
                   body is not None and strip_dht(body) == frame and
                   b"\xff\xc4" in body and ok)
 
-            # The mode button, four times: YUY2 176x144
-            q.mouse_goto(cx + CAM_W0 // 2, cy + 40)
-            for _ in range(4):
+            # The mode button: MJPEG 1280x720 and 640x480, then YUY2
+            # 640x480 and 176x144. (Until the camera sends the next one)
+            def next_mode(want):
                 q.click(cx + 8 + MODE_W // 2, cy + CAM_H0 - STRIP_H // 2)
-                time.sleep(1.5)
+                end = time.time() + 10
+                while cam.committed != want and time.time() < end:
+                    time.sleep(0.2)
+                sent, end = len(cam.sent_crcs), time.time() + 10
+                while len(cam.sent_crcs) < sent + 3 and time.time() < end:
+                    time.sleep(0.2)
+                return cam.committed
+
+            q.mouse_goto(cx + CAM_W0 // 2, cy + 40)
+            went = [next_mode(m) for m in ((2, 2), (2, 1), (1, 17))]
+            check("the mode button: the next one down each time, MJPEG "
+                  "before YUY2 (%s)" % went,
+                  went == [(2, 2), (2, 1), (1, 17)])
+            listed, body = shutter_and_fetch("Photo-2.png")
+            raw, exact, size = yuy2_noise(640, 480), False, None
+            if body:
+                try:
+                    pic = Image.open(io.BytesIO(body)).convert("RGB")
+                    size = pic.size
+                    rgb = b"".join(
+                        bytes(yuy2_rgb(raw[k], raw[k + 1], raw[k + 3]) +
+                              yuy2_rgb(raw[k + 2], raw[k + 1], raw[k + 3]))
+                        for k in range(0, len(raw), 4))
+                    exact = pic.tobytes() == rgb
+                except Exception:
+                    exact = False
+            pieces = (body or b"").count(b"IDAT")
+            check("a photo of YUY2 640x480, Photo-2.png: %s, %d bytes in %d "
+                  "pieces, every pixel as the noise it was sent (%s)"
+                  % (size, len(body or b""), pieces, exact),
+                  listed and exact and pieces > 1)
+            q.click(wx + CAM_W0 // 2, wy + TITLE_H // 2)
+            q.mouse_goto(cx + CAM_W0 // 2, cy + 40)
+            next_mode((1, 16))
             ox, oy = cx + (CAM_W0 - 176) // 2, cy + (ph - 144) // 2
             want = [yuy2_rgb(*b) for b in BARS]
             xs = [k * 176 // 8 + 11 for k in range(8)]
@@ -340,9 +385,9 @@ def app_machine():
                 if got == want:
                     break
                 time.sleep(0.5)
-            check("the mode button: YUY2 176x144 at its own size, its bars "
+            check("and YUY2 176x144 at its own size, its bars "
                   "in their BT.601 colours (%s)" % (got == want,), got == want)
-            listed, body = shutter_and_fetch("Photo-2.png")
+            listed, body = shutter_and_fetch("Photo-3.png")
             exact = False
             if body:
                 try:
@@ -353,7 +398,7 @@ def app_machine():
                         for y in (0, 71, 143) for x in range(176))
                 except Exception:
                     exact = False
-            check("its photo, Photo-2.png, those very colours, every pixel "
+            check("its photo, Photo-3.png, those very colours, every pixel "
                   "(%s, %s)" % (listed, exact), listed and exact)
 
             # Closing turns it off
@@ -391,6 +436,54 @@ def app_machine():
         for f in (disk, slog):
             if os.path.exists(f):
                 os.unlink(f)
+
+
+def stubborn_machine():
+    print("--- a camera that does not give its largest pictures ---")
+    from PIL import Image
+    cam = UvcCamera(still=True, fullhd=True, refuse=((2, 3),),
+                    silent=((2, 2),))
+    r = Redir(cam)
+    try:
+        q = Qemu(KERNEL, INITRD,
+                 devices=["-device", "qemu-xhci,id=xhci", *r.qemu_args(0)])
+        try:
+            check("the desktop came up", q.wait_desktop())
+            W, H = q.size()
+            q.mouse_home()
+            q.launch_menu("gcamera")
+            q.mouse_goto(W - 10, H // 2)
+            # 640x480 at five eighths, 400x300 in the middle
+            ref = Image.open(io.BytesIO(quarters_jpeg(640, 480))) \
+                .convert("RGB")
+            want = [ref.getpixel((160 + (i % 2) * 320, 120 + (i // 2) * 240))
+                    for i in range(4)]
+
+            def shown():
+                _, _, at = q.screen_raw()
+                for slot in range(4):
+                    x, y = cascade(slot, CAM_W0 + 2, CAM_H0 + TITLE_H + 2,
+                                   w=W, h=H)
+                    ox = x + 1 + (CAM_W0 - 400) // 2
+                    oy = y + CONTENT_DY + (CAM_H0 - STRIP_H - 300) // 2
+                    got = [at(ox + 100 + (i % 2) * 200,
+                              oy + 75 + (i // 2) * 150) for i in range(4)]
+                    if all(near(g, w, 6) for g, w in zip(got, want)):
+                        return True
+                return False
+            end = time.time() + 40
+            while time.time() < end and not shown():
+                time.sleep(0.5)
+            tried = [(c[2][2], c[2][3]) for c in cam.requests
+                     if c[0] == "set_commit"]
+            check("asked for 1920x1080, which it refuses, then for 1280x720, "
+                  "of which nothing comes, then for 640x480 (%s)" % tried,
+                  tried == [(2, 3), (2, 2), (2, 1)])
+            check("and that picture is shown", shown())
+        finally:
+            q.close()
+    finally:
+        r.close()
 
 
 def moving_machine():
@@ -494,6 +587,7 @@ def main():
     machine(bulk=False)
     machine(bulk=True)
     app_machine()
+    stubborn_machine()
     moving_machine()
     return summary()
 

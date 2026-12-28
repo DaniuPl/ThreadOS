@@ -237,7 +237,7 @@ static int try_port(int port)
         total = UVC_CFG_MAX;
     if (total < 9 || usbhc_descriptor(d, 0x02, 0, cfg_buf, total) < total)
         return 0;
-    struct uvc_desc found;
+    static struct uvc_desc found;     /* (too large for a stack) */
     if (uvc_parse(cfg_buf, total, &found) < 0)
         return 0;
 
@@ -624,7 +624,7 @@ void uvc_info(struct cam_info *out)
 {
     memset(out, 0, sizeof(*out));
     out->present = present;
-    out->streaming = streaming ? stream_mode : -1;
+    out->streaming = uvc_mode();
     out->owner = uvc_owner();
     out->frames = n_frames;
     out->dropped = n_dropped;
@@ -652,6 +652,11 @@ void uvc_info(struct cam_info *out)
 int uvc_streaming(void)
 {
     return streaming;
+}
+
+int uvc_mode(void)
+{
+    return streaming ? stream_mode : -1;
 }
 
 const uint8_t *uvc_frame(uint32_t *len, uint32_t *seq)

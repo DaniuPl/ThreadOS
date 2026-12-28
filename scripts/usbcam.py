@@ -32,6 +32,12 @@ still=True sends the same picture every frame - YUY2 colour bars, an
 MJPEG of four coloured quarters - for a test that compares what is on
 the screen with it; strip_dht=True leaves the Huffman tables out of the
 JPEGs, as a webcam does (the standard ones are meant).
+
+fullhd=True makes it one of the cameras sold as 1080p: FULLHD_MODES,
+which begin with seventeen raw sizes, most of them more than USB 2
+carries, and have the 1920x1080 MJPEG last of all. refuse and silent
+name modes (format, frame) that such a camera has and does not give:
+the COMMIT is stalled, or the packets come with nothing in them.
 """
 
 import struct
@@ -53,6 +59,20 @@ MODES = [
     (2, 2, 320, 240, 666666, 1100),
     (2, 3, 176, 144, 666666, 100),
     (2, 4, 160, 120, 666666, 3500),     # more than any alternate carries
+]
+# The same for a camera with 1920x1080 (raw first, as format 1)
+FULLHD_MODES = [
+    (1, k + 1, w, h, 666666, 3500)
+    for k, (w, h) in enumerate([
+        (160, 90), (160, 120), (320, 180), (320, 240), (352, 288),
+        (432, 240), (640, 360), (800, 448), (800, 600), (864, 480),
+        (960, 720), (1024, 576), (1280, 720), (1600, 896), (1920, 1080)])
+] + [
+    (1, 16, 176, 144, 666666, 100),
+    (1, 17, 640, 480, 666666, 2048),
+    (2, 1, 640, 480, 333333, 2400),
+    (2, 2, 1280, 720, 333333, 3000),
+    (2, 3, 1920, 1080, 333333, 3060),
 ]
 # wMaxPacketSize of alternates 1..8: 192, 384, 640, 1024, 800x2,
 # 1024x2, 896x3 and 1024x3 bytes a microframe
@@ -76,8 +96,12 @@ class UvcCamera:
     ep0_size = 64
 
     def __init__(self, bulk=False, vendor=0x0C45, product=0x6366,
-                 name="ThreadOS test camera", still=False, strip_dht=False):
+                 name="ThreadOS test camera", still=False, strip_dht=False,
+                 fullhd=False, refuse=(), silent=()):
         self.bulk = bulk
+        self.modes = FULLHD_MODES if fullhd else MODES
+        self.mjpeg = 2 if fullhd else 1          # which format it is
+        self.refuse, self.silent = refuse, silent
         self.still, self.strip_dht = still, strip_dht
         self.redir = None
         self.committed = None          # (format, frame) of the COMMIT
@@ -109,20 +133,19 @@ class UvcCamera:
               struct.pack("<BBBH", 5, 0x25, 0x03, 16))
 
         # VideoStreaming, alternate 0: the formats and frames
-        n_mjpeg = sum(1 for m in MODES if m[0] == 1)
-        n_yuy2 = sum(1 for m in MODES if m[0] == 2)
-        mjpeg = struct.pack("<BBBBBBBBBBB", 11, 0x24, 0x06, 1, n_mjpeg, 1, 1,
-                            0, 0, 0, 0)
-        yuy2 = struct.pack("<BBBBB16sBBBBBB", 27, 0x24, 0x04, 2, n_yuy2,
-                           YUY2_GUID, 16, 1, 0, 0, 0, 0)
-        formats = mjpeg
-        for f, fr, w, h, iv, _ in MODES:
-            if f == 1:
-                formats += frame_desc(0x07, fr, w, h, iv)
-        formats += yuy2
-        for f, fr, w, h, iv, _ in MODES:
-            if f == 2:
-                formats += frame_desc(0x05, fr, w, h, iv)
+        formats = b""
+        for form in (1, 2):
+            sizes = [m for m in self.modes if m[0] == form]
+            if form == self.mjpeg:
+                formats += struct.pack("<BBBBBBBBBBB", 11, 0x24, 0x06, form,
+                                       len(sizes), 1, 1, 0, 0, 0, 0)
+            else:
+                formats += struct.pack("<BBBBB16sBBBBBB", 27, 0x24, 0x04,
+                                       form, len(sizes), YUY2_GUID, 16, 1, 0,
+                                       0, 0, 0)
+            for _, fr, w, h, iv, _ in sizes:
+                formats += frame_desc(0x07 if form == self.mjpeg else 0x05,
+                                      fr, w, h, iv)
         formats += struct.pack("<BBBBBB", 6, 0x24, 0x0D, 1, 1, 4)
         ep_addr = 0x82 if self.bulk else 0x81
         in_header = struct.pack("<BBBBHBBBBBBBBB", 15, 0x24, 0x01, 2,
@@ -185,13 +208,15 @@ class UvcCamera:
                 if which == "probe":
                     self.probe[:len(data)] = data[:34]
                 elif len(data) >= 4:
+                    if (data[2], data[3]) in self.refuse:
+                        return STALL, b""
                     self.committed = (data[2], data[3])
                 return SUCCESS, b""
             if rtype == 0xA1 and req in (0x81, 0x82, 0x83, 0x87):  # GET_*
                 self.requests.append(("get_" + which, length))
                 ans = bytearray(self.probe)
                 f, fr = ans[2], ans[3]
-                mode = next((m for m in MODES if m[:2] == (f, fr)), None)
+                mode = next((m for m in self.modes if m[:2] == (f, fr)), None)
                 if mode:
                     w, h, payload = mode[2], mode[3], mode[5]
                     struct.pack_into("<II", ans, 18, w * h * 2, payload)
@@ -209,7 +234,7 @@ class UvcCamera:
         return 1000                   # bInterval 4 at high speed: 1 ms
 
     def _frame(self):
-        mode = next((m for m in MODES if m[:2] == self.committed), None)
+        mode = next((m for m in self.modes if m[:2] == self.committed), None)
         if not mode:
             return b""
         f, _, w, h, _, _ = mode
@@ -218,10 +243,12 @@ class UvcCamera:
         if self.still:
             key = (f, w, h)
             if key not in self.jpegs:
-                self.jpegs[key] = yuy2_bars(w, h) if f == 2 else \
-                    self.jpeg_quarters(w, h)
+                self.jpegs[key] = \
+                    self.jpeg_quarters(w, h) if f == self.mjpeg else \
+                    yuy2_noise(w, h) if (w, h) == (640, 480) else \
+                    yuy2_bars(w, h)
             return self.jpegs[key]
-        if f == 2:                    # YUY2: a pattern of its own each time
+        if f != self.mjpeg:           # YUY2: a pattern of its own each time
             return bytes((x * 7 + (x >> 9) * 3 + n * 29) & 0xFF
                          for x in range(w * h * 2))
         key = (w, h, n % 6)
@@ -243,6 +270,8 @@ class UvcCamera:
         alt = self.redir.alts.get(1, 0) if self.redir else 0
         if not alt or not self.committed:
             return b""
+        if self.committed in self.silent:
+            return bytes([2, 0x80])
         room = alt_bytes(ALTS[alt - 1]) - 2
         if self.cur is None:
             self.cur, self.off = self._frame(), 0
@@ -274,8 +303,8 @@ class UvcCamera:
         these descriptors by the rule: the smallest alternate whose
         packets carry the PROBE's payload"""
         lines = []
-        for k, (f, fr, w, h, iv, payload) in enumerate(MODES):
-            cc = "MJPG" if f == 1 else "YUY2"
+        for k, (f, fr, w, h, iv, payload) in enumerate(self.modes):
+            cc = "MJPG" if f == self.mjpeg else "YUY2"
             hundredths = 10 ** 9 // iv
             head = "  mode %d: %s %dx%d %d.%02d fps, payload %d B" % (
                 k, cc, w, h, hundredths // 100, hundredths % 100, payload)
@@ -332,6 +361,13 @@ def yuy2_bars(w, h):
         y_, u, v = BARS[x * 8 // w]
         row += bytes([y_, u, y_, v])
     return bytes(row) * h
+
+
+def yuy2_noise(w, h):
+    """A picture no two pixels of which are alike: what is made of it
+    cannot be packed small"""
+    import random
+    return random.Random(w * h).randbytes(w * h * 2)
 
 
 def yuy2_rgb(yy, u, v):
