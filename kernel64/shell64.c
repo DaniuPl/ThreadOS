@@ -50,6 +50,7 @@
 #include "../kernel/include/io.h"
 #include "../kernel/include/fs.h"
 #include "../kernel/include/bcache.h"
+#include "../kernel/include/journal.h"
 #include "../kernel/include/fatcmd.h"
 #include "../kernel/include/fat.h"
 #include "../kernel/include/install.h"
@@ -1134,6 +1135,11 @@ static void cmd_sync(void)
            "and went to the disk for %u\n",
            r < 0 ? "A WRITE FAILED" : "on the disk", cached, cap, written,
            barriers, hits, misses);
+    uint32_t transactions, logged;
+    jnl_stats(&transactions, &logged);
+    if (transactions)
+        printk("journal: %u transactions, %u blocks in all\n", transactions,
+               logged);
 }
 
 /* Installing onto the machine's own disk.

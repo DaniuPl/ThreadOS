@@ -19,7 +19,7 @@ partition), with garbage where every group's inode table goes:
   inode tables' blocks, where one block a command is all of them; and
   the format's own commands, counted from its first line on the serial
   port to its last, are one a run for each group's bitmaps and inode
-  table together, as the kernel's FORMAT_ZERO_RUN cuts them - the
+  table together, as the kernel's ZERO_RUN cuts them - the
   bitmaps written apart, two commands and a seek a group, held a
   laptop at 99% for minutes after the tables were done
   the format took longer than the stalled-start report waits
@@ -52,7 +52,7 @@ TEXT_DY = _kernel_define(SPLASH, "SPLASH_TEXT_DY")
 GREY = _kernel_define(SPLASH, "SPLASH_TEXT_GREY")
 REPORT = "[boot] Nothing has moved"
 SAYS = re.compile(r"Moving this disk to TFS4 - (\d+)%")
-RUN = _kernel_define("kernel/tfs4.c", "FORMAT_ZERO_RUN")
+RUN = _kernel_define("kernel/tfs4.c", "ZERO_RUN")
 
 ESP_MIB = 100
 ESP_START = 2048
@@ -98,7 +98,7 @@ def has_backup(g):
 
 def format_commands(sectors, apart):
     """The write commands tfs4_format gives the disk: a run of up to
-    FORMAT_ZERO_RUN blocks at a time over each group's bitmaps and
+    ZERO_RUN blocks at a time over each group's bitmaps and
     inode table, which lie one after another (or, apart, the tables in
     runs and the two bitmaps a command each, as before), then the root
     and lost+found, their inodes, and the superblock with the group

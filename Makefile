@@ -156,7 +156,7 @@ LDFLAGS64 := -m64 -ffreestanding -nostdlib -static -no-pie -T kernel64/linker64.
              -Wl,--build-id=none -Wl,--no-warn-rwx-segments
 
 SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pmm heap initrd \
-            kbdmap pci ata ahci nvme blk bcache fs tfs3 tfs4 tfs3to4 rtl8139 net dhcp tcp video \
+            kbdmap pci ata ahci nvme blk bcache journal fs tfs3 tfs4 tfs3to4 rtl8139 net dhcp tcp video \
             mouse desktop welcome acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
             e1000 rtl8168 virtio_net netdev smp random hid hidin gatt btkind sbc a2dp sound iwlwifi acpios power \
@@ -626,6 +626,12 @@ $(BUILD)/user64/fssync.elf: libc/tests/fssync.c $(LIBC64) libc/libc64.ld \
 	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/fssync.o
 	$(call LIBC64_LINK,$(BUILD)/libc64/fssync.o) -o $@
 
+# Files changed until the machine goes off (t_tfs4crash)
+$(BUILD)/user64/fscrash.elf: libc/tests/fscrash.c $(LIBC64) libc/libc64.ld \
+                             | $(BUILD)/user64 $(BUILD)/libc64
+	$(CC) $(LIBC64_CFLAGS) -Wall -Wextra -c $< -o $(BUILD)/libc64/fscrash.o
+	$(call LIBC64_LINK,$(BUILD)/libc64/fscrash.o) -o $@
+
 # Sticks and cards under /media, through the calls any program makes
 # (t_media)
 $(BUILD)/user64/mediatst.elf: libc/tests/mediatst.c $(LIBC64) libc/libc64.ld \
@@ -987,6 +993,7 @@ USER64_ELFS += $(BUILD)/user64/libctest.elf $(BUILD)/user64/js.elf \
                $(BUILD)/user64/pathtest.elf $(BUILD)/user64/fswalk.elf \
                $(BUILD)/user64/fswrite.elf $(BUILD)/user64/permtest.elf \
                $(BUILD)/user64/fssync.elf $(BUILD)/user64/mediatst.elf \
+               $(BUILD)/user64/fscrash.elf \
                $(BUILD)/user64/bigmap.elf \
                $(BUILD)/user64/ipctest.elf $(BUILD)/user64/sigtest.elf \
                $(BUILD)/user64/abortwhere.elf $(BUILD)/user64/jitmem.elf \
@@ -3552,6 +3559,7 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    fswalk=$(BUILD)/user64/fswalk.elf \
 	    fswrite=$(BUILD)/user64/fswrite.elf \
 	    fssync=$(BUILD)/user64/fssync.elf \
+	    fscrash=$(BUILD)/user64/fscrash.elf \
 	    mediatst=$(BUILD)/user64/mediatst.elf \
 	    permtest=$(BUILD)/user64/permtest.elf \
 	    longpath64=$(BUILD)/user64/longpath64.elf \
@@ -3604,7 +3612,7 @@ TESTS64 := aestest certtest cores cryptotest deep64 dynlib execsys64 fileio64 \
            shmwrite64 shuttledemo sigtest64 sndtone spin spin64 swaptest64 \
            syscalls tlbtest64 udtest unet64 wininput wpatest \
            abortwhere bigmap bigram cxxeh execthr fctest fonttest forkrace \
-           fssync fswalk fswrite glibtest imgtest ipctest jitmem libctest \
+           fscrash fssync fswalk fswrite glibtest imgtest ipctest jitmem libctest \
            longpath64 mbedtest mediatst memprot nettest pathtest permtest \
            preadrace pthreadtest randtest sigtest souptest straddle swaprace \
            tcpbench wpedeps xmltest zlibtest

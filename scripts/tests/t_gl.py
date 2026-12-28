@@ -50,7 +50,10 @@ def llvm_version():
 
 
 def run(q, driver):
-    out = q.command(f"run gltest {driver}", "[gltest] done", timeout=600)
+    # To the end of the shell's own line about it, which comes after
+    # gltest's last: what is left of one run is not to be the next one's
+    out = q.command(f"run gltest {driver}", "exit code", timeout=600,
+                    line=True)
     return out.replace("\r", "")
 
 

@@ -60,6 +60,27 @@ uint32_t bc_dirty(void);
 uint32_t bc_idle_ticks(void);
 uint32_t bc_age_ticks(void);
 
+/* --- for a journal (kernel/journal.c) ---
+   From bc_hold_start on, a block handed to bc_hold stays in memory -
+   bc_sync_some passes it by, and so does whoever looks for room - until
+   bc_held_done says that a transaction in the journal has it. Orders
+   (bc_order) are not kept from then on: whoever holds blocks also says
+   when all of them, as they stand, may go.
+   bc_hold_start takes up to 'want' frames at once and says how many the
+   cache has; the blocks held must stay well below that. 0 when it
+   cannot begin: no cache, or changes in it already. */
+uint32_t bc_hold_start(uint32_t want);
+void bc_hold_stop(void);
+/* The whole block replaced (buf 0: with zeros), and held */
+int bc_hold(uint32_t b, const void *buf);
+uint32_t bc_held(void);
+uint32_t bc_frames(void);
+/* The held blocks one after another, *at from 0; 0 after the last */
+const void *bc_held_next(uint32_t *at, uint32_t *b);
+void bc_held_done(void);
+/* Whether anything was written since the disk's own cache was emptied */
+int bc_unflushed(void);
+
 /* Straight to the cache's disk, past the cache: the superblock, and
    blocks the cache must never hold (the swap file's) */
 int bc_raw_read(uint32_t lba, uint32_t count, void *buf);

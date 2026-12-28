@@ -32,6 +32,16 @@
  * disk has been told to empty that cache (a flush) since its
  * predecessor went - once per run of ordered writes, not per block.
  *
+ * With a journal (kernel/journal.c) the order is kept another way.
+ * What the journal is to carry - everything but the files' own bytes -
+ * is held: changed here, and written to its place on the disk by nobody
+ * until a transaction with it is in the journal (bc_hold). From then
+ * on it is an ordinary dirty block, written when it suits, and it must
+ * be written before the transaction after it takes the journal over;
+ * so a block changed again before it went is written first, as the
+ * journal has it, and only then changed. Edges have nothing left to
+ * say, and none are made.
+ *
  * Every block has a page frame of its own from the low, device-reach
  * memory (pmm_alloc_frame), so a frame is a buffer the disk can be
  * given as it is. How many is a thirty-second of the RAM, between 32
@@ -66,7 +76,11 @@ struct ent {
     uint32_t wgen;               /* the disk flush its last write came before */
     uint8_t used;
     uint8_t ordered;             /* follows a write the disk may not have kept */
+    uint8_t hold;                /* what a journal has to do with it */
 };
+
+#define HELD   1                 /* changed since the last transaction */
+#define LOGGED 2                 /* in the journal, and not in its place yet */
 
 struct edge {
     uint32_t to;                 /* the block it must follow */
@@ -84,6 +98,9 @@ static uint32_t lru_head = NONE, lru_tail = NONE, free_ents = NONE;
 static uint32_t spell, ndirty, stamp;
 static uint32_t last_write, first_dirty;
 static int ready, disk = -1;
+static int holding;              /* a journal keeps the order */
+static uint32_t nheld;
+static int lost;                 /* a write failed that nobody was told of */
 static uint32_t base, spb, bs, nblocks;
 static uint32_t n_written, n_hits, n_misses, n_errors, n_barriers;
 /* Disk flushes so far, and whether anything was written since the last */
@@ -261,6 +278,9 @@ static uint32_t edge_new(void)
 
 static void make_clean(uint32_t i)
 {
+    if (ents[i].hold == HELD)
+        nheld--;
+    ents[i].hold = 0;
     if (ents[i].seq) {
         ents[i].seq = 0;
         ndirty--;
@@ -396,13 +416,24 @@ static uint32_t room(void)
             return i;
         }
     }
-    uint32_t v = lru_tail, look = 0;
-    for (uint32_t i = lru_tail; i != NONE && look < CLEAN_LOOK;
-         i = ents[i].prev, look++) {
+    uint32_t v = NONE, look = 0;
+    for (uint32_t i = lru_tail, n = nents, before; i != NONE && n &&
+         look < CLEAN_LOOK; i = before, n--) {
+        before = ents[i].prev;
+        if (ents[i].hold == HELD) {
+            /* not to be taken; to the front, so the next look for room
+               does not walk past it again */
+            lru_unlink(i);
+            lru_front(i);
+            continue;
+        }
+        if (v == NONE)
+            v = i;                       /* the oldest that may go */
         if (!ents[i].seq && !has_edges(i)) {
             v = i;
             break;
         }
+        look++;
     }
     if (v == NONE)
         return NONE;
@@ -436,6 +467,7 @@ static uint32_t get(uint32_t b, int fill)
     }
     ents[i].used = 1;
     ents[i].seq = 0;
+    ents[i].hold = 0;
     ents[i].ordered = 0;
     ents[i].wgen = 0;
     ents[i].edges = NONE;
@@ -494,6 +526,7 @@ void bc_drop(void)
     for (uint32_t i = 0; i < nents; i++) {
         ents[i].used = 0;
         ents[i].seq = 0;
+        ents[i].hold = 0;
         ents[i].edges = NONE;
         ents[i].prev = ents[i].next = NONE;
         ents[i].hnext = free_ents;
@@ -502,7 +535,8 @@ void bc_drop(void)
     efree = NONE;
     for (uint32_t e = ecap; e-- > 0;)
         edge_free(e);
-    ndirty = 0;
+    ndirty = nheld = 0;
+    holding = 0;
 }
 
 int bc_start(int on, uint32_t from, uint32_t sectors_per_block,
@@ -560,6 +594,97 @@ int bc_zero(uint32_t b)
     return 0;
 }
 
+/* --- held for a journal --------------------------------------------------- */
+
+uint32_t bc_hold_start(uint32_t want)
+{
+    if (!ready || ndirty)
+        return 0;
+    if (want > cap)
+        want = cap;
+    /* the frames now, while there is memory: a cache that could not grow
+       with all it has held would have no room to read a block into */
+    while (nents < want) {
+        uint32_t f = pmm_alloc_frame();
+        if (!f)
+            break;
+        uint32_t i = nents++;
+        memset(&ents[i], 0, sizeof(ents[i]));
+        ents[i].data = (uint8_t *)(uintptr_t)f;
+        ents[i].prev = ents[i].next = NONE;
+        ents[i].edges = NONE;
+        ents[i].hnext = free_ents;
+        free_ents = i;
+    }
+    holding = 1;
+    return nents;
+}
+
+void bc_hold_stop(void)
+{
+    holding = 0;
+}
+
+int bc_hold(uint32_t b, const void *buf)
+{
+    if (!holding)
+        return buf ? bc_write(b, buf) : bc_zero(b);
+    uint32_t i = get(b, 0);
+    if (i == NONE)
+        return -1;
+    /* the last transaction's block is still to reach its place, and
+       after this only the journal would have it. Whether that went well
+       is not this caller's business: the next sync says it */
+    if (ents[i].hold == LOGGED && ents[i].seq && flush(i) < 0)
+        lost = 1;
+    if (buf)
+        memcpy(ents[i].data, buf, bs);
+    else
+        memset(ents[i].data, 0, bs);
+    make_dirty(i);
+    if (ents[i].hold != HELD) {
+        ents[i].hold = HELD;
+        nheld++;
+    }
+    return 0;
+}
+
+uint32_t bc_held(void)
+{
+    return nheld;
+}
+
+uint32_t bc_frames(void)
+{
+    return nents;
+}
+
+const void *bc_held_next(uint32_t *at, uint32_t *b)
+{
+    while (*at < nents) {
+        uint32_t i = (*at)++;
+        if (ents[i].used && ents[i].hold == HELD) {
+            *b = ents[i].block;
+            return ents[i].data;
+        }
+    }
+    return 0;
+}
+
+void bc_held_done(void)
+{
+    for (uint32_t i = 0; i < nents && nheld; i++)
+        if (ents[i].used && ents[i].hold == HELD) {
+            ents[i].hold = LOGGED;
+            nheld--;
+        }
+}
+
+int bc_unflushed(void)
+{
+    return unflushed;
+}
+
 /* 'first' is written, but perhaps only into the disk's cache: whatever
    follows it waits for the disk to be flushed. Not knowing when a block
    no longer cached was written, any write since the last flush counts.
@@ -581,7 +706,7 @@ static void follows_write(uint32_t first, uint32_t later)
 
 void bc_order(uint32_t later, uint32_t first)
 {
-    if (!ready || !nents || later == first)
+    if (!ready || !nents || holding || later == first)
         return;
     uint32_t d = lookup(first);
     if (d == NONE || !ents[d].seq) {
@@ -645,7 +770,8 @@ int bc_flush(uint32_t b)
     if (!ready)
         return 0;
     uint32_t i = lookup(b);
-    if (i == NONE || (!ents[i].seq && !has_edges(i)))
+    if (i == NONE || ents[i].hold == HELD ||
+        (!ents[i].seq && !has_edges(i)))
         return 0;
     return flush(i);
 }
@@ -657,6 +783,11 @@ void bc_forget(uint32_t b)
     uint32_t i = lookup(b);
     if (i == NONE)
         return;
+    /* one the journal still answers for goes to its place all the same:
+       until the next transaction is whole, the last one is what a crash
+       comes back to, and there this block is somebody's */
+    if (ents[i].hold == LOGGED && ents[i].seq && flush(i) < 0)
+        lost = 1;
     retire(i);
     ents[i].hnext = free_ents;
     free_ents = i;
@@ -667,9 +798,13 @@ uint32_t bc_sync_some(uint32_t max, uint32_t upto, int *err)
     uint32_t before = n_written;
     if (!ready)
         return 0;
+    if (lost && err)
+        *err = -1;
+    if (err)
+        lost = 0;
     uint32_t budget = max;
     for (uint32_t i = 0; i < nents && budget; i++) {
-        if (!ents[i].used || !ents[i].seq ||
+        if (!ents[i].used || !ents[i].seq || ents[i].hold == HELD ||
             (upto && ents[i].seq > upto))
             continue;
         if (flush_some(i, &budget) < 0 && err)
@@ -716,7 +851,7 @@ int bc_store(uint32_t b, const void *src)
         return on_disk(1, base + b * spb, spb, (void *)src);
     memcpy(ents[i].data, src, bs);
     make_dirty(i);
-    return flush(i);
+    return ents[i].hold == HELD ? 0 : flush(i);
 }
 
 void bc_stats(uint32_t *written, uint32_t *hits, uint32_t *misses,

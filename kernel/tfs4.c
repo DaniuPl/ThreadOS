@@ -20,23 +20,38 @@
  * against the file system's bounds before it is used: a disk is input
  * like any other, and t_fsbounds and the fuzz harness hold this to it.
  *
- * Writing (stage 3) has no journal yet (stage 7), so the order of the
- * writes is what keeps a crash from corrupting: a new file's inode is
+ * What keeps a crash from corrupting is the journal (stage 7,
+ * kernel/journal.c): everything a call changes but the files' own bytes
+ * is held in the block cache (kernel/bcache.c) and goes to the disk as
+ * one transaction, whole or not at all. Every volume with room for one
+ * gets a journal, at its first mount if it was made without (
+ * journal_make).
+ *
+ * A small one, and one whose journal cannot be used, is written as all
+ * were before it, by the order of the writes: a new file's inode is
  * written before the entry that names it, an entry goes before the
  * inode it named is freed - a crash leaks space rather than leaving a
- * name pointing at nothing. Since stage 6 a change lands in the block
- * cache (kernel/bcache.c) and reaches the disk later, so that order is
- * no longer the order of this code: it is declared to the cache
- * (bc_order) at each place it matters, and the cache writes nothing
- * before what it must follow. Freeing is the one order the cache is
- * not asked to keep - a block is marked free only after the pointer to
- * it is gone from the disk (cut_from), so a crash can never leave a
- * pointer to a block somebody else has been given.
+ * name pointing at nothing. A change lands in the block cache and
+ * reaches the disk later, so that order is not the order of this code:
+ * it is declared to the cache (bc_order) at each place it matters, and
+ * the cache writes nothing before what it must follow. Freeing is the
+ * one order the cache is not asked to keep - a block is marked free
+ * only after the pointer to it is gone from the disk (cut_from), so a
+ * crash can never leave a pointer to a block somebody else has been
+ * given.
+ *
+ * The code is the same for both, and each needs the other's care: a
+ * call too big for one transaction (a file cut whose blocks lie in
+ * hundreds of groups) is written in several, each the state of things
+ * at one moment of it - and since the orders above are the order in
+ * which this code changes things in memory, any such moment is one a
+ * crash may stop at without harm.
  */
 
 #include "include/tfs4.h"
 #include "include/blk.h"
 #include "include/bcache.h"
+#include "include/journal.h"
 #include "include/part.h"
 #include "include/heap.h"
 #include "include/string.h"
@@ -49,6 +64,7 @@
 
 #define EXT2_MAGIC       0xEF53
 #define ROOT_INO         2
+#define JOURNAL_INO      8
 #define LOST_FOUND_INO   11
 #define FIRST_INO        11
 
@@ -56,7 +72,8 @@
 #define COMPAT_EXT_ATTR      0x0008
 #define COMPAT_HAS_JOURNAL   0x0004
 #define INCOMPAT_FILETYPE    0x0002
-#define INCOMPAT_KNOWN       INCOMPAT_FILETYPE
+#define INCOMPAT_RECOVER     0x0004      /* its journal may hold something */
+#define INCOMPAT_KNOWN       (INCOMPAT_FILETYPE | INCOMPAT_RECOVER)
 #define RO_SPARSE_SUPER      0x0001
 #define RO_LARGE_FILE        0x0002
 #define RO_WRITABLE          (RO_SPARSE_SUPER | RO_LARGE_FILE)
@@ -94,12 +111,21 @@ static struct {
     int clean_on_disk;           /* the superblock says unmounted cleanly */
     int was_clean;               /* ... and did so at mount */
     uint32_t swap_ino;           /* the swap file, whose blocks are swap's */
+    int journal;                 /* metadata goes through one */
+    uint32_t cut_in;             /* the transaction a file was last cut in
+                                    the middle of a block in */
 } fs;
+
+/* Counts the journal's transactions, from the start and through every
+   mount, so that what is noted with one (gdesc.freed) is never taken for
+   a later one's */
+static uint32_t txn = 1;
 
 struct gdesc {
     uint32_t block_bitmap, inode_bitmap, inode_table;
     uint32_t free_blocks, free_inodes, used_dirs;
     int dirty;
+    uint32_t freed;              /* the transaction a block was last freed in */
 };
 static struct gdesc *gd;
 
@@ -160,6 +186,7 @@ static uint32_t now(void)
 /* --- blocks ---------------------------------------------------------- */
 
 static int write_super(int clean);
+static int commit(void);
 
 /* A file system the last shutdown left marked clean is in use again
    from its first change on: the mark goes, on the disk, before any
@@ -181,7 +208,43 @@ static int read_block(uint32_t b, void *buf)
     return bc_read(b, buf);
 }
 
+/* How many blocks a transaction may have before it is time to end it,
+   and how many before it must end, in the middle of a call or not: what
+   the journal takes, less the counts that join it at the end, and at
+   most half of the cache's frames, so the other half can still be read
+   into */
+static uint32_t gdt_blocks(void)
+{
+    return (fs.groups * 32 + fs.bs - 1) / fs.bs;
+}
+
+static uint32_t most_held(void)
+{
+    uint32_t room = jnl_room() - gdt_blocks() - 2, half = bc_frames() / 2;
+    return room < half ? room : half;
+}
+
+/* A block of the file system's own - an inode table's, a directory's, a
+   bitmap: 0 for zeros. With a journal it is held for the transaction. */
+static int own_block(uint32_t b, const void *buf)
+{
+    if (!fs.writable || !b || b >= fs.blocks)
+        return -1;
+    in_use();
+    /* before this change, which may go with the next ones */
+    if (fs.journal && bc_held() >= most_held())
+        commit();
+    return bc_hold(b, buf);
+}
+
 static int write_block(uint32_t b, const void *buf)
+{
+    return own_block(b, buf);
+}
+
+/* A block of a file's bytes: straight to its place, before the
+   transaction that makes it the file's */
+static int write_data(uint32_t b, const void *buf)
 {
     if (!fs.writable || !b || b >= fs.blocks)
         return -1;
@@ -189,7 +252,7 @@ static int write_block(uint32_t b, const void *buf)
     return bc_write(b, buf);
 }
 
-static int zero_block(uint32_t b)
+static int zero_data(uint32_t b)
 {
     if (!fs.writable || !b || b >= fs.blocks)
         return -1;
@@ -303,9 +366,13 @@ static void bitmap_dirty(int inodes)
 }
 
 /* The counts in the group descriptors into the cache, after every call
-   that changed them. The superblock's are written when the cache is
+   that changed them - or, with a journal, at the end of each
+   transaction. The superblock's are written when the cache is
    (tfs4_sync), after every block: what it says of the orphans is then
    never ahead of the inodes it names. */
+static uint8_t cbuf[4096];       /* theirs: a commit comes in the middle of
+                                    calls that are using the others */
+
 static int meta_flush(void)
 {
     int r = 0;
@@ -315,20 +382,20 @@ static int meta_flush(void)
         if (!gd[g].dirty)
             continue;
         uint32_t blk = gdt + g / per;
-        if (read_block(blk, bbuf) < 0) {
+        if (read_block(blk, cbuf) < 0) {
             r = -1;
             continue;
         }
         /* every group this block describes, in one write */
         for (uint32_t h = (g / per) * per; h < fs.groups &&
                                            h < (g / per + 1) * per; h++) {
-            uint8_t *d = bbuf + (h % per) * 32;
+            uint8_t *d = cbuf + (h % per) * 32;
             wr16(d + 12, gd[h].free_blocks);
             wr16(d + 14, gd[h].free_inodes);
             wr16(d + 16, gd[h].used_dirs);
             gd[h].dirty = 0;
         }
-        if (write_block(blk, bbuf) < 0)
+        if (!fs.writable || bc_hold(blk, cbuf) < 0)
             r = -1;
     }
     return r;
@@ -338,24 +405,107 @@ static int meta_flush(void)
    the file system is unmounted cleanly - straight to the disk, past the
    cache, which holds whole blocks and this shares one with the boot
    sector when blocks are larger than 1 KiB */
+static void put_counts(uint8_t *sb)
+{
+    wr32(sb + 12, fs.free_blocks);
+    wr32(sb + 16, fs.free_inodes);
+    wr32(sb + 48, now());
+    wr32(sb + 232, fs.last_orphan);
+}
+
+/* With a journal, what says "in use" is that it may hold something:
+   the file system is as good as unmounted once that is seen to, so the
+   mark of a clean one stays, as ext3 has it. The counts are the last
+   transaction's business. */
 static int write_super(int clean)
 {
     static uint8_t sb[1024];
     if (bc_raw_read(fs.base + 2, 2, sb) < 0)
         return -1;
-    wr32(sb + 12, fs.free_blocks);
-    wr32(sb + 16, fs.free_inodes);
-    wr32(sb + 48, now());
-    wr32(sb + 232, fs.last_orphan);
-    uint32_t state = rd16(sb + 58);
-    wr16(sb + 58, clean ? state | STATE_VALID : state & ~STATE_VALID);
+    uint32_t state = rd16(sb + 58), has = rd32(sb + 96);
+    if (fs.journal) {
+        wr32(sb + 96, clean ? has & ~INCOMPAT_RECOVER
+                            : has | INCOMPAT_RECOVER);
+        if (clean)
+            wr16(sb + 58, state | STATE_VALID);
+    } else {
+        put_counts(sb);
+        wr16(sb + 58, clean ? state | STATE_VALID : state & ~STATE_VALID);
+    }
     if (bc_raw_write(fs.base + 2, 2, sb) < 0)
         return -1;
-    fs.sb_dirty = 0;
+    if (!fs.journal)
+        fs.sb_dirty = 0;
     return 0;
 }
 
-/* A free block, near 'goal' when it can be: 0 when the disk is full */
+/* The superblock's counts and the head of its list of orphans into the
+   transaction. It shares its block with the boot sector when blocks
+   are larger than 1 KiB. */
+static int super_flush(void)
+{
+    uint32_t b = fs.bs == 1024 ? 1 : 0;
+    if (bc_read(b, cbuf) < 0)
+        return -1;
+    uint8_t *sb = cbuf + (fs.bs == 1024 ? 0 : 1024);
+    put_counts(sb);
+    wr32(sb + 96, rd32(sb + 96) | INCOMPAT_RECOVER);
+    fs.sb_dirty = 0;
+    return bc_hold(b, cbuf);
+}
+
+/* Everything changed so far onto the disk, as one transaction */
+static int commit(void)
+{
+    int r = meta_flush();
+    if (fs.sb_dirty && super_flush() < 0)
+        r = -1;
+    if (jnl_commit() < 0)
+        r = -1;
+    txn++;
+    return r;
+}
+
+/* The end of a call that changed something: with a journal, the moment
+   to end a transaction that has grown - between two calls, so that each
+   of them is in it whole */
+static void call_done(void)
+{
+    if (!fs.journal)
+        meta_flush();
+    else if (bc_held() >= most_held() / 2)
+        commit();
+}
+
+/* The block bitmap of a group a block of which was freed in the
+   transaction being gathered, as the last transaction left it - which is
+   as it is on the disk, since a held block's place has what went before
+   it (bc_hold). 0 when no block of the group was; *bad when it could
+   not be read. */
+static const uint8_t *bits_before(uint32_t g, int *bad)
+{
+    static uint8_t bits[4096];
+    static uint32_t of, in;
+    *bad = 0;
+    if (!fs.journal || gd[g].freed != txn)
+        return 0;
+    if (in != txn || of != g) {
+        in = 0;
+        if (bc_raw_read(fs.base + gd[g].block_bitmap * fs.spb, fs.spb,
+                        bits) < 0) {
+            *bad = 1;
+            return 0;
+        }
+        of = g;
+        in = txn;
+    }
+    return bits;
+}
+
+/* A free block, near 'goal' when it can be: 0 when the disk is full.
+   With a journal, not one freed since the last transaction: a file's
+   bytes go straight to their place, and until the next transaction is
+   whole a crash comes back to the file that block was taken from. */
 static uint32_t alloc_block(uint32_t goal)
 {
     if (!fs.free_blocks)
@@ -363,6 +513,8 @@ static uint32_t alloc_block(uint32_t goal)
     if (goal < fs.first_data || goal >= fs.blocks)
         goal = fs.first_data;
     uint32_t g0 = (goal - fs.first_data) / fs.bpg;
+    int kept_back = 0;
+again:
     for (uint32_t k = 0; k < fs.groups; k++) {
         uint32_t g = (g0 + k) % fs.groups;
         if (!gd[g].free_blocks)
@@ -370,12 +522,20 @@ static uint32_t alloc_block(uint32_t goal)
         uint8_t *bits = bitmap_of(0, g);
         if (!bits)
             continue;
+        int bad;
+        const uint8_t *before = bits_before(g, &bad);
+        if (bad)
+            continue;
         uint32_t n = group_blocks(g);
         uint32_t start = k == 0 ? (goal - fs.first_data) % fs.bpg : 0;
         for (uint32_t s = 0; s < n; s++) {
             uint32_t i = (start + s) % n;
             if (bits[i / 8] & (1u << (i % 8)))
                 continue;
+            if (before && (before[i / 8] & (1u << (i % 8)))) {
+                kept_back = 1;
+                continue;
+            }
             bits[i / 8] |= (uint8_t)(1u << (i % 8));
             bitmap_dirty(0);
             gd[g].free_blocks--;
@@ -384,6 +544,12 @@ static uint32_t alloc_block(uint32_t goal)
             fs.sb_dirty = 1;
             return fs.first_data + g * fs.bpg + i;
         }
+    }
+    if (kept_back) {
+        /* all that is free was freed just now */
+        commit();
+        kept_back = 0;
+        goto again;
     }
     return 0;
 }
@@ -407,6 +573,7 @@ static void free_block(uint32_t b)
     bitmap_dirty(0);
     gd[g].free_blocks++;
     gd[g].dirty = 1;
+    gd[g].freed = txn;
     fs.free_blocks++;
     fs.sb_dirty = 1;
     pcache_forget(b);
@@ -566,6 +733,8 @@ static struct {
 
 static void pend_add(uint32_t ino, uint32_t b)
 {
+    if (fs.journal)
+        return;                          /* one transaction, no order in it */
     int at = -1;
     for (int i = 0; i < PEND_INODES; i++) {
         if (pend[i].ino == ino) {
@@ -708,8 +877,10 @@ static int fresh_block(const struct inode *in, uint32_t b, int pointer)
         bc_forget(b);
         return bc_raw_write(fs.base + b * fs.spb, fs.spb, zeros);
     }
-    if (pointer || !is_dir_mode(in))
-        return zero_block(b);
+    if (pointer)
+        return own_block(b, 0);
+    if (!is_dir_mode(in))
+        return zero_data(b);
     static uint8_t empty[4096];
     memset(empty, 0, fs.bs);
     wr16(empty + 4, fs.bs);
@@ -918,6 +1089,8 @@ static void cut_settle(struct inode *in)
     write_inode(in, 0);
     for (uint32_t g = 0; g < ngone; g++)
         bc_unorder(gone[g].holder ? gone[g].holder : ib, gone[g].block);
+    if (fs.journal)
+        return;
     bc_flush(ib);
     for (uint32_t h = 0; h < nheld; h++)
         bc_flush(held[h]);
@@ -1000,7 +1173,7 @@ static int write_bytes(struct inode *in, uint64_t off, const void *buf,
                 return done ? (int)done : -1;
         }
         memcpy(bbuf + boff, src + done, chunk);
-        if (write_block(b, bbuf) < 0)
+        if (write_data(b, bbuf) < 0)
             return done ? (int)done : -1;
         done += chunk;
     }
@@ -1749,7 +1922,7 @@ static int t4_open_mode(int cwd, const char *path, int create,
         uint32_t made = dir ? make(dir, base, K_FILE, mode, 0) : 0;
         if (made)
             r = slot_of_ino(made);
-        meta_flush();
+        call_done();
     }
     return r;
 }
@@ -1770,7 +1943,7 @@ static int t4_mkdir_mode(int cwd, const char *path, uint32_t mode)
         uint32_t dir = resolve_parent(cwd, path, base);
         if (dir && make(dir, base, K_DIR, mode, 0))
             r = 0;
-        meta_flush();
+        call_done();
     }
     return r;
 }
@@ -1853,7 +2026,7 @@ static int t4_unlink(int cwd, const char *path)
     }
     r = 0;
 done:
-    meta_flush();
+    call_done();
     return r;
 }
 
@@ -1873,7 +2046,7 @@ static void t4_slot_closed(int slot)
         in.mode && inode_in_use(ino) && !fs_slot_busy(slot)) {
         orphan_remove(ino);
         release(&in);
-        meta_flush();
+        call_done();
     }
 }
 
@@ -2054,7 +2227,7 @@ static int t4_rename(int cwd, const char *from, const char *to)
     write_inode(&pb, 0);
     r = 0;
 done:
-    meta_flush();
+    call_done();
     return r;
 }
 
@@ -2289,7 +2462,10 @@ static int t4_truncate_to(int slot, uint64_t size)
             uint32_t b = bmap(&in, size / fs.bs);
             if (b && read_block(b, bbuf) == 0) {
                 memset(bbuf + size % fs.bs, 0, fs.bs - size % fs.bs);
+                /* a file's bytes, but with the inode in its transaction:
+                   a crash must not find the old size with zeros in it */
                 write_block(b, bbuf);
+                fs.cut_in = txn;
             }
         }
     }
@@ -2297,7 +2473,7 @@ static int t4_truncate_to(int slot, uint64_t size)
     in.mtime = in.ctime = now();
     r = write_inode(&in, 0);
 done:
-    meta_flush();
+    call_done();
     return r;
 }
 
@@ -2330,7 +2506,7 @@ static int t4_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
         if (r == 0 && len)
             r = -1;                    /* nothing written: the disk is full */
     }
-    meta_flush();
+    call_done();
     return r;
 }
 
@@ -2352,13 +2528,17 @@ static uint32_t t4_file_block(int slot, uint32_t index, int alloc)
             for_swap = 1;
             b = bmap_alloc(&in, index, &fresh);
             for_swap = 0;
+            /* a file as long as its blocks at every moment of this:
+               swap asks for one block at a time and says the size last */
+            if (b && in.size < ((uint64_t)index + 1) * fs.bs)
+                in.size = ((uint64_t)index + 1) * fs.bs;
             /* an inode that could not be written does not count the
                block: swap is not to take it, and stops there rather
                than build on a count the disk does not have (the cached
                inode stays the one on the disk) */
             if (write_inode(&in, 0) < 0)
                 b = 0;
-            meta_flush();
+            call_done();
         }
     }
     return b;
@@ -2393,6 +2573,14 @@ static int t4_block_store(uint32_t block, const void *src)
     if (fs.writable && block && block < fs.blocks) {
         in_use();
         r = bc_store(block, src);
+        /* The transaction at hand, or the last one, may hold this very
+           block (t4_truncate_to), and a crash would bring that back over
+           what is to be on the disk from now on: one more settles it */
+        if (fs.journal && txn - fs.cut_in <= 1) {
+            fs.sb_dirty = 1;
+            if (commit() < 0)
+                r = -1;
+        }
     }
     return r;
 }
@@ -2412,23 +2600,46 @@ static int sync_due(void)
    left to the next. Whatever remains at the end, and the superblock -
    after every block, so its list of orphans never names an inode the
    disk does not have as one - goes in one step. */
+static void write_back(int how, int *err)
+{
+    uint32_t upto = bc_now();
+    while (bc_sync_some(32, upto, err)) {
+        /* a program waiting for the file system goes now, before the
+           next batch, and then the sync goes on - except the last one
+           before the power goes, which nobody is to step into */
+        if (how != FS_SYNC_DOWN)
+            fs_let_others_in();
+    }
+}
+
 int tfs4_sync(int how)
 {
     if (!fs.mounted || !fs.writable)
         return 0;
     if (how == FS_SYNC_IDLE && !sync_due())
         return 0;
-    uint32_t upto = bc_now();
     int err = 0;
-    for (;;) {
-        uint32_t n = bc_sync_some(32, upto, &err);
-        if (!n)
-            break;
-        /* a program waiting for the file system goes now, before the
-           next batch, and then the sync goes on - except the last one
-           before the power goes, which nobody is to step into */
-        if (how != FS_SYNC_DOWN)
-            fs_let_others_in();
+    write_back(how, &err);
+    if (fs.journal) {
+        /* The files' bytes are in their places, but for what came in
+           between; the rest is one transaction, and once it is in the
+           journal the sync is done as far as a crash goes. What it
+           holds goes to its places as well: a disk read by something
+           that knows nothing of journals is then up to date too. */
+        if (commit() < 0)
+            err = -1;
+        if (how != FS_SYNC_IDLE && bc_unflushed() && bc_disk_flush() < 0)
+            err = -1;
+        write_back(how, &err);
+        if (how == FS_SYNC_DOWN) {
+            if (bc_disk_flush() < 0 || jnl_wipe() < 0 ||
+                bc_disk_flush() < 0 || write_super(1) < 0)
+                err = -1;
+            else
+                fs.clean_on_disk = 1;
+            bc_disk_flush();
+        }
+        return err;
     }
     meta_flush();
     bc_sync_some(0xFFFFFFFFu, 0, &err);
@@ -2584,7 +2795,7 @@ static int t4_link(int cwd, const char *from, const char *to)
     write_inode(&parent, 0);
     r = 0;
 done:
-    meta_flush();
+    call_done();
     return r;
 }
 
@@ -2599,7 +2810,7 @@ static int t4_symlink(int cwd, const char *target, const char *path)
         uint32_t dir = resolve_parent(cwd, path, base);
         if (dir && make(dir, base, K_LINK, 0777, target))
             r = 0;
-        meta_flush();
+        call_done();
     }
     return r;
 }
@@ -2699,7 +2910,7 @@ const struct fs_backend tfs4_backend = {
    at most 'sectors' sectors: 1 when it is one this reader takes, with
    fs filled in; 0 when it is not ext2 at all or not ours to read
    (*why says which) */
-static int take(uint32_t base, uint32_t sectors, const char **why)
+static int take_it(uint32_t base, uint32_t sectors, const char **why)
 {
     static uint8_t sb[1024];
     *why = "";
@@ -2733,8 +2944,7 @@ static int take(uint32_t base, uint32_t sectors, const char **why)
     fs.bs = 1024u << log;
     fs.spb = fs.bs / 512;
     if (fs.incompat & ~INCOMPAT_KNOWN) {
-        *why = "a feature this reader does not know (ext3's journal or "
-               "ext4's extents?)";
+        *why = "a feature this reader does not know (ext4's extents?)";
         return 0;
     }
     if (!fs.blocks || !fs.inodes || !fs.bpg || !fs.ipg ||
@@ -2780,6 +2990,7 @@ static int take(uint32_t base, uint32_t sectors, const char **why)
         gd[g].free_inodes = rd16(d + 14);
         gd[g].used_dirs = rd16(d + 16);
         gd[g].dirty = 0;
+        gd[g].freed = 0;
         uint32_t table_blocks = (fs.ipg * fs.isize + fs.bs - 1) / fs.bs;
         if (gd[g].block_bitmap >= fs.blocks ||
             gd[g].inode_bitmap >= fs.blocks || !gd[g].inode_table ||
@@ -2796,6 +3007,81 @@ static int take(uint32_t base, uint32_t sectors, const char **why)
     pcache_drop();
     dblk_no = 0;
     fs.mounted = 1;
+    return 1;
+}
+
+/* --- the journal ------------------------------------------------------------- */
+
+static uint32_t *jmap;           /* the journal's blocks, in their order */
+
+/* The journal of the file system just read, opened: 1 when it can be
+   used, 0 with *why when not. What it says of itself is input like the
+   rest of the disk. */
+static int journal_open(const char **why)
+{
+    static uint8_t sb[1024];
+    static struct inode in;
+    jnl_close();
+    kfree(jmap);
+    jmap = 0;
+    *why = "is not to be found";
+    if (bc_raw_read(fs.base + 2, 2, sb) < 0)
+        return 0;
+    uint32_t ino = rd32(sb + 224);
+    if (!ino || load_inode(ino, &in) < 0 || !is_reg_mode(&in) ||
+        in.size / fs.bs < 1024 || in.size / fs.bs > fs.blocks ||
+        in.size / fs.bs > (1u << 20))
+        return 0;
+    uint32_t len = (uint32_t)(in.size / fs.bs);
+    jmap = kmalloc(len * sizeof(*jmap));
+    if (!jmap) {
+        *why = "has no memory to work in";
+        return 0;
+    }
+    for (uint32_t i = 0; i < len; i++) {
+        jmap[i] = bmap(&in, i);
+        if (!jmap[i]) {
+            *why = "has a hole in it";
+            return 0;
+        }
+    }
+    return jnl_open(fs.base, fs.bs, fs.blocks, jmap, len, why) == 0;
+}
+
+/* The superblock of an ext2 or ext3 file system starting at sector
+   'base', as take_it - and what its journal holds put into its places
+   first, when it was not unmounted cleanly: everything read before
+   that may be old, and is read again. */
+static int take(uint32_t base, uint32_t sectors, const char **why)
+{
+    if (!take_it(base, sectors, why))
+        return 0;
+    const char *trouble = "";
+    int whole = !(fs.ro_compat & ~RO_WRITABLE);
+    int journal = 0;
+    if ((fs.compat & COMPAT_HAS_JOURNAL) && whole) {
+        journal = journal_open(&trouble);
+        if (journal && (fs.incompat & INCOMPAT_RECOVER)) {
+            uint32_t blocks;
+            int n = jnl_replay(&blocks);
+            if (n < 0) {
+                journal = 0;
+                trouble = "could not be replayed";
+            } else {
+                if (n)
+                    printk("[ OK ] TFS4: not unmounted cleanly; %u "
+                           "transaction(s) of its journal replayed (%u "
+                           "blocks)\n", (uint32_t)n, blocks);
+                if (!take_it(base, sectors, why))
+                    return 0;
+            }
+        } else if (journal && jnl_wipe() < 0) {
+            journal = 0;
+            trouble = "could not be emptied";
+        }
+        if (!journal)
+            printk("[ !! ] TFS4: its journal %s: only read\n", trouble);
+    }
     static struct inode root;
     if (load_inode(ROOT_INO, &root) < 0 || !is_dir_mode(&root)) {
         fs.mounted = 0;
@@ -2803,22 +3089,211 @@ static int take(uint32_t base, uint32_t sectors, const char **why)
         return 0;
     }
     /* written only where every feature it uses is one this writes too:
-       no journal (ext3's, stage 7), nothing in ro_compat past sparse
-       superblocks and large files */
-    fs.writable = !(fs.compat & COMPAT_HAS_JOURNAL) &&
-                  !(fs.ro_compat & ~RO_WRITABLE);
-    if (fs.writable) {
-        /* mounted, so not cleanly unmounted until it is: whoever finds
-           the disk after a crash checks it (and this mount recounts
-           what is free) */
-        if (bc_raw_read(base + 2, 2, sb) == 0) {
+       nothing in ro_compat past sparse superblocks and large files, and
+       a journal only if it can be used */
+    fs.writable = whole && (journal || !(fs.compat & COMPAT_HAS_JOURNAL));
+    if (!fs.writable)
+        return 1;
+    if (journal) {
+        /* a megabyte to begin with, and more where the counts alone, all
+           of them changed, would fill that: a disk over a terabyte. A
+           cache too small to hold a transaction in: by the order of the
+           writes, then, as without one, the journal left empty */
+        uint32_t want = 4 * gdt_blocks();
+        uint32_t frames = bc_hold_start(want > 256 ? want : 256);
+        fs.journal = frames >= 8 && frames / 4 >= gdt_blocks() &&
+                     jnl_room() > 2 * gdt_blocks() + 16;
+        if (!fs.journal)
+            bc_hold_stop();
+    }
+    /* mounted, so not cleanly unmounted until it is: whoever finds the
+       disk after a crash has the journal to replay - or, without one,
+       checks the disk, and this mount recounts what is free */
+    static uint8_t sb[1024];
+    if (bc_raw_read(base + 2, 2, sb) == 0) {
+        if (fs.journal)
+            wr32(sb + 96, rd32(sb + 96) | INCOMPAT_RECOVER);
+        else
             wr16(sb + 58, rd16(sb + 58) & ~STATE_VALID);
-            wr32(sb + 44, now());
-            wr16(sb + 52, rd16(sb + 52) + 1);
-            bc_raw_write(base + 2, 2, sb);
-            bc_disk_flush();
+        wr32(sb + 44, now());
+        wr16(sb + 52, rd16(sb + 52) + 1);
+        bc_raw_write(base + 2, 2, sb);
+        bc_disk_flush();
+    }
+    return 1;
+}
+
+static int has_backup(uint32_t g);
+
+/* Blocks of zeros a command, at most: a megabyte, which every driver
+   takes (AHCI's one PRD reaches 4 MiB, NVMe and USB cut it themselves) */
+#define ZERO_RUN 256
+
+/* 'n' free blocks in a row in one group, the middle ones first: a disk
+   with a head has it come by there most often. 0 when there are none. */
+static uint32_t free_run(uint32_t n)
+{
+    uint32_t mid = fs.groups / 2;
+    for (uint32_t k = 0; k <= fs.groups; k++) {
+        /* mid, mid + 1, mid - 1, mid + 2, ... */
+        uint32_t g = k % 2 ? mid + (k + 1) / 2 : mid - k / 2;
+        if (g >= fs.groups || gd[g].free_blocks < n)
+            continue;
+        const uint8_t *bits = bitmap_of(0, g);
+        if (!bits)
+            continue;
+        uint32_t all = group_blocks(g), run = 0;
+        for (uint32_t i = 0; i < all; i++) {
+            run = bits[i / 8] & (1u << (i % 8)) ? 0 : run + 1;
+            if (run == n)
+                return fs.first_data + g * fs.bpg + i + 1 - n;
         }
     }
+    return 0;
+}
+
+static int raw_block(uint32_t b, const void *buf)
+{
+    return bc_raw_write(fs.base + b * fs.spb, fs.spb, buf);
+}
+
+/* A journal for a file system that has none - one just formatted, or
+ * one from before TFS4 had journals - as 'tune2fs -j' makes it: inode
+ * 8's, a 32nd of the disk between 4 and 32 MiB, all in one run. While
+ * it is made the file system is written by the order of its writes: the
+ * journal's own blocks first, nothing pointing at them yet, then what
+ * says they are taken and the inode, and the word that there is a
+ * journal last of all. Cut short before that, it is begun again at the
+ * next mount. 1 when there is one now. */
+static int journal_make(void)
+{
+    static struct inode in;
+    static uint8_t sb[1024];
+    /* below 64 MiB a journal of the format's least size is more than a
+       sixteenth of the disk; other block sizes are other systems' */
+    if (fs.bs != 4096 || fs.blocks < 16384 || JOURNAL_INO >= fs.first_ino ||
+        bc_raw_read(fs.base + 2, 2, sb) < 0 ||
+        load_inode(JOURNAL_INO, &in) < 0)
+        return 0;
+    const uint32_t per = fs.bs / 4;
+    const char *why;
+    if (in.mode || in.size || in.blocks512) {
+        /* made, and not said so any more: by us, a moment before the
+           power went - else it is not ours to use */
+        wr32(sb + 224, JOURNAL_INO);
+        if (bc_raw_write(fs.base + 2, 2, sb) < 0 || !journal_open(&why) ||
+            jnl_wipe() < 0) {
+            printk("[ -- ] TFS4: no journal: inode %u is taken\n",
+                   (uint32_t)JOURNAL_INO);
+            return 0;
+        }
+    } else {
+        uint32_t len = fs.blocks / 32, more = 0, at = 0;
+        len = len < 1024 ? 1024 : len > 8192 ? 8192 : len & ~1023u;
+        for (; len >= 1024; len /= 2) {
+            /* the pointer blocks go behind it: one, and past what that
+               reaches a block of pointers to more of them */
+            more = len <= 12 + per ? 1
+                                   : 2 + (len - 12 - per + per - 1) / per;
+            if (fs.free_blocks / 4 > len && (at = free_run(len + more)))
+                break;
+        }
+        uint32_t zn = ZERO_RUN;
+        uint8_t *raw = 0;
+        while (at && zn > 1 && !(raw = kmalloc((zn + 1) * fs.bs)))
+            zn /= 2;
+        if (!raw) {
+            printk("[ -- ] TFS4: no journal: no room for one\n");
+            return 0;
+        }
+        /* Zeros: what an older file system's journal left here could
+           else be taken for a part of this one's */
+        uint8_t *buf = (uint8_t *)(((uintptr_t)raw + fs.bs - 1) &
+                                   ~(uintptr_t)(fs.bs - 1));
+        memset(buf, 0, zn * fs.bs);
+        int bad = 0;
+        for (uint32_t k = 0; k < len && !bad; k += zn) {
+            uint32_t n = len - k < zn ? len - k : zn;
+            bad |= bc_raw_write(fs.base + (at + k) * fs.spb, n * fs.spb,
+                                buf) < 0;
+        }
+        jnl_format(buf, fs.bs, len, sb + 104);
+        bad |= raw_block(at, buf) < 0;
+        for (uint32_t m = 0; m < more; m++) {
+            /* the first lists blocks 12 on; the second, the others; each
+               of those, 'per' blocks more */
+            memset(buf, 0, fs.bs);
+            for (uint32_t i = 0; i < per; i++) {
+                uint32_t n = m == 0 ? 12 + i : 12 + per + (m - 2) * per + i;
+                if (m == 1)
+                    wr32(buf + 4 * i, i < more - 2 ? at + len + 2 + i : 0);
+                else
+                    wr32(buf + 4 * i, n < len ? at + n : 0);
+            }
+            bad |= raw_block(at + len + m, buf) < 0;
+        }
+        kfree(raw);
+        if (bad || bc_disk_flush() < 0) {
+            printk("[ !! ] TFS4: no journal: the disk refused it\n");
+            return 0;
+        }
+        uint32_t g = (at - fs.first_data) / fs.bpg;
+        uint8_t *bits = bitmap_of(0, g);
+        if (!bits)
+            return 0;
+        for (uint32_t k = 0; k < len + more; k++) {
+            uint32_t i = (at - fs.first_data) % fs.bpg + k;
+            bits[i / 8] |= (uint8_t)(1u << (i % 8));
+        }
+        bitmap_dirty(0);
+        gd[g].free_blocks -= len + more;
+        gd[g].dirty = 1;
+        fs.free_blocks -= len + more;
+        fs.sb_dirty = 1;
+        memset(&in, 0, sizeof(in));
+        in.num = JOURNAL_INO;
+        in.mode = S_IFREG | 0600;
+        in.links = 1;
+        in.size = (uint64_t)len * fs.bs;
+        in.atime = in.ctime = in.mtime = now();
+        in.blocks512 = (len + more) * fs.spb;
+        for (uint32_t i = 0; i < 12; i++)
+            in.block[i] = at + i;
+        in.block[12] = at + len;
+        in.block[13] = more > 1 ? at + len + 1 : 0;
+        pend_add(JOURNAL_INO, gd[g].block_bitmap);
+        write_inode(&in, 1);
+        /* in one go: nobody is let in while the disk is being mounted */
+        int err = meta_flush();
+        bc_sync_some(0xFFFFFFFFu, 0, &err);
+        if (err < 0 || bc_disk_flush() < 0 || write_super(0) < 0)
+            return 0;
+    }
+    /* and now there is a journal; every copy of the superblock says so,
+       and where its blocks are, for an e2fsck that cannot read its
+       inode */
+    for (uint32_t g = fs.groups; g-- > 0;) {
+        if (!has_backup(g))
+            continue;
+        uint32_t lba = fs.base + (g ? (fs.first_data + g * fs.bpg) * fs.spb
+                                    : 2);
+        if (bc_raw_read(lba, 2, sb) < 0 || rd16(sb + 56) != EXT2_MAGIC)
+            continue;
+        wr32(sb + 92, rd32(sb + 92) | COMPAT_HAS_JOURNAL);
+        wr32(sb + 224, JOURNAL_INO);
+        sb[253] = 1;
+        for (int i = 0; i < 15; i++)
+            wr32(sb + 268 + 4 * i, in.block[i]);
+        wr32(sb + 268 + 60, (uint32_t)(in.size >> 32));
+        wr32(sb + 268 + 64, (uint32_t)in.size);
+        if (!g)
+            bc_disk_flush();
+        if (bc_raw_write(lba, 2, sb) < 0)
+            return 0;
+    }
+    bc_disk_flush();
+    printk("[ OK ] TFS4: a journal made, of %u blocks\n",
+           (uint32_t)(in.size / fs.bs));
     return 1;
 }
 
@@ -2873,7 +3348,10 @@ static void recount(void)
         changed++;
     }
     if (changed) {
-        meta_flush();
+        if (fs.journal)
+            commit();
+        else
+            meta_flush();
         printk("[ OK ] TFS4: not unmounted cleanly; free counts taken "
                "from the bitmaps (%u blocks, %u inodes free)\n",
                fb, fi);
@@ -2898,7 +3376,7 @@ static void orphans_release(void)
         release(&in);
         n++;
     }
-    meta_flush();
+    call_done();
     if (n)
         printk("[ OK ] TFS4: %u file(s) unlinked while open let go\n",
                (uint32_t)n);
@@ -2946,6 +3424,14 @@ int tfs4_mount(void)
         recount();
     if (fs.writable)
         orphans_release();
+    /* what follows is written through a journal, if there is one to be
+       had: read again with it, as a disk that came with one is */
+    uint32_t sectors = fs.blocks * fs.spb;
+    if (fs.writable && !(fs.compat & COMPAT_HAS_JOURNAL) &&
+        journal_make() && !take(fs.base, sectors, &why)) {
+        printk("[ !! ] TFS4: with its journal, %s\n", why);
+        return 0;
+    }
     return 1;
 }
 
@@ -2970,10 +3456,6 @@ static int has_backup(uint32_t g)
     }
     return 0;
 }
-
-/* Blocks of zeros a command, at most: a megabyte, which every driver
-   takes (AHCI's one PRD reaches 4 MiB, NVMe and USB cut it themselves) */
-#define FORMAT_ZERO_RUN 256
 
 void (*tfs4_format_progress)(uint32_t done, uint32_t total);
 
@@ -3068,7 +3550,7 @@ int tfs4_format(uint32_t base, uint32_t sectors)
        run's buffer is page-aligned: a USB disk's transfer is cut at
        every 64 KiB of memory (kernel/xhci.c), and a piece that is not
        whole packets ends it. */
-    uint32_t zn = FORMAT_ZERO_RUN;
+    uint32_t zn = ZERO_RUN;
     uint8_t *zraw = 0;
     while (zn > 2 && !(zraw = kmalloc((zn + 1) * bs)))
         zn /= 2;

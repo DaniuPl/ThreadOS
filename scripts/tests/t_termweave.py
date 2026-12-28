@@ -185,7 +185,15 @@ def run(q):
     typed("cd /tmp\n")
     time.sleep(1)
     typed("pwd\n")
-    rows = until_row("/tmp# pwd")
+    until_row("/tmp# pwd")
+    # the prompt after the answer: before it, the answer may be missing
+    # for no other reason than that it is still on its way
+    end = time.time() + 20
+    while True:
+        rows = screen_rows()
+        if any(r.endswith("/tmp#") for r in rows) or time.time() > end:
+            break
+        time.sleep(0.5)
     at = max((i for i, r in enumerate(rows) if r.endswith("/tmp# pwd")),
              default=-1)
     gone = not any("the linen, folded" in r for r in rows)

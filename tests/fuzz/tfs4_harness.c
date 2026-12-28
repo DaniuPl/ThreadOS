@@ -55,7 +55,7 @@ int blk_flush(void)
    addresses in 32 bits */
 static unsigned char *arena;
 static uint32_t arena_used;
-#define ARENA_FRAMES 64
+#define ARENA_FRAMES 1024
 
 uint32_t pmm_alloc_frame(void)
 {
@@ -221,11 +221,19 @@ static int format_case(long mib)
     return 0;
 }
 
+/* --mount <image>: only mounted, and put away properly - what a start
+   after a crash does before anything else */
+static int only_mount;
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
         return 2;
-    bc_limit(8);
+    bc_limit(getenv("TFS4_CACHE") ? atoi(getenv("TFS4_CACHE")) : 8);
+    if (!strcmp(argv[1], "--mount") && argc > 2) {
+        only_mount = 1;
+        argv++;
+    }
     if (!strcmp(argv[1], "--format") && argc > 2) {
         if (format_case(atol(argv[2])))
             return 1;
@@ -246,9 +254,19 @@ int main(int argc, char **argv)
     disk = malloc((size_t)n);
     disk_len = fread(disk, 1, (size_t)n, fh);
     fclose(fh);
-    if (tfs4_mount()) {
-mounted:
+    if (getenv("TFS4_CRASH_MOUNT"))
         crash_start();
+    int up = tfs4_mount();
+    if (up && only_mount) {
+        tfs4_sync(FS_SYNC_DOWN);
+        if (crash_log) {
+            fclose(crash_log);
+            crash_log = 0;
+        }
+    } else if (up) {
+mounted:
+        if (!crash_log)
+            crash_start();
         walk(FS_ROOT, 0);
         /* for whoever wants to see that the cases reach the files */
         if (getenv("TFS4_SAY"))
@@ -297,6 +315,12 @@ mounted:
             b->rename(FS_ROOT, first_file, "/renamed-first");
             b->unlink(FS_ROOT, "/renamed-first");
         }
+        /* and at once a file that would have the blocks of those just
+           gone, whose going is not on the disk yet - other bytes than
+           theirs */
+        int fc = b->open(FS_ROOT, "/fuzz-c", 1);
+        if (fc >= 0)
+            b->write_at(fc, 0, data + 11, sizeof(data) - 11);
         b->unlink(FS_ROOT, "/lost+found");
 
         /* a directory moved between directories and within one; a file

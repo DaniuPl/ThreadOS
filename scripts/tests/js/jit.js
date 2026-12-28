@@ -260,8 +260,13 @@ for (const [name, f] of tests) {
     // Each one twice: the second time the code is compiled already
     const first = f(), second = f();
     out(name + ": " + first + (second === first ? "" : " / " + second));
-    if (jsc && watched[name])
+    if (jsc && watched[name]) {
+        // The compiler has a thread of its own, and on a busy machine
+        // two runs are over before it is: some more, until it is done
+        for (let k = 0; k < 200 && !numberOfDFGCompiles(watched[name]); k++)
+            f();
         compiles.push([watched[name].name, numberOfDFGCompiles(watched[name])]);
+    }
 }
 
 if (jsc) {

@@ -88,8 +88,12 @@ def host_pcm(path):
 
 def said(q, cmd, timeout):
     """What gsttest printed for 'cmd', its lines as the console ends them
-    (\\n\\r) made plain"""
-    return q.command(cmd, "[gsttest] done", timeout=timeout).replace("\r", "")
+    (\\n\\r) made plain, and without the colours FFmpeg gives its own: the
+    end of one stands at the start of the next line"""
+    # (to the end of the shell's line about it: the next command is to be
+    # typed at a shell that reads it)
+    out = q.command(cmd, "exit code", timeout=timeout, line=True)
+    return re.sub(r"\x1b\[[0-9;]*m", "", out.replace("\r", ""))
 
 
 def main():

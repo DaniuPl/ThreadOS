@@ -28,7 +28,9 @@ shell's 'lowmem' (kernel64/shell64.c) to put memory in pieces:
   gives eight back, and a program fills them (and the swap file with
   what does not fit). A run of 256 is then made out of one of them:
   found, and with no more of the program's pages written out than
-  that run holds.
+  that run holds - and one batch for each of them that the program
+  was just using and asked for back, as for any page it asks for with
+  memory full.
 
 Run on its own or through scripts/run_tests.py.
 """
@@ -45,13 +47,16 @@ from ptest import check, summary, no64, TEXT_MODE
 
 PROMPT = "thread64>"
 RUN = 256                    # frames in each run the shell holds
+BATCH = 32                   # pages task64_reclaim_page sends out at a time
+HOT = 2                      # pages 'hog' uses all the time: code and stack
 
 
 def swap(q):
-    """(pages in the swap file, its size, pages ever evicted), or None"""
+    """(pages in the swap file, its size, pages ever evicted, pages ever
+    fetched back), or None"""
     out = q.command("mem", "Shared memory:", timeout=20, line=True)
     m = re.search(r"Swap: (\d+)/(\d+) pages on disk \(evicted (\d+), "
-                  r"fetched \d+\)", out)
+                  r"fetched (\d+)\)", out)
     return tuple(int(g) for g in m.groups()) if m else None
 
 
@@ -137,9 +142,12 @@ def low(work):
         check("a run of %d frames is made out of the program's pages "
               "(%s)" % (RUN, said),
               "found a run of %d pages" % RUN in out)
-        check("writing out no more of them than one run holds: %s pages "
-              "(%s before, %s after)" % (took, before, after),
-              took is not None and 0 < took <= RUN)
+        back = None if not (before and after) else after[3] - before[3]
+        check("writing out no more of them than one run holds, and a batch "
+              "for each it had in use: %s pages, %s asked for back "
+              "(%s before, %s after)" % (took, back, before, after),
+              took is not None and back <= HOT and
+              0 < took <= RUN + BATCH * back)
         out = q.command("lowmem free", "lowmem: gave back", timeout=60,
                         line=True)
         listed = q.ps()

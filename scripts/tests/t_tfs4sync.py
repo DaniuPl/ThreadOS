@@ -8,7 +8,9 @@ leaves the disk one e2fsck finds whole wherever the power goes (the
 orders themselves are proved by scripts/fuzz_parsers.py, which stops a
 run after every write). What only a whole machine shows is checked
 here, the disk counted by QEMU (query-blockstats) and read by Linux's
-e2fsck and debugfs on the host:
+e2fsck and debugfs on the host - all of it twice, on a disk of 64 MiB,
+which has a journal (t_tfs4crash is about that), and on one of 32, too
+small for it, which is kept whole by the order of its writes alone:
 
   3000 appends of 14 bytes (libc/tests/fssync) reach a SATA disk as a
   few dozen writes, not thousands; fsync sends the disk a FLUSH CACHE
@@ -17,8 +19,9 @@ e2fsck and debugfs on the host:
   the shell's 'sync' sends a flush too, and the disk cut off right
   after it (QEMU killed) holds everything, whole by e2fsck - and
   marked as in use, as it was when the power went
-  the next start says so and takes the free counts, made wrong on the
-  host, from the bitmaps again; a file written and left alone
+  the next start says so and puts the free counts, made wrong on the
+  host, right again - out of the journal, or, without one, from the
+  bitmaps; a file written and left alone
   reaches the disk within seconds, no sync asked; the power button
   writes everything back, marks the volume clean and switches off, and
   the start after that has nothing to recount
@@ -117,15 +120,31 @@ def format_disk(q):
     return "TFS4: formatted" in out and "is a ThreadOS TFS4 now" in out
 
 
-def written_back(work):
+def in_use(img, journal):
+    """Whether the superblock says the volume was not put away: with a
+    journal, that there may be something in it (needs_recovery), else
+    that it is not clean"""
+    with open(img, "rb") as f:
+        f.seek(1024 + 96)
+        recover = struct.unpack("<I", f.read(4))[0] & 4
+    return bool(recover) if journal else clean_flag(img) == 0
+
+
+def written_back(work, journal):
     """Part one: the cache, fsync and sync on a SATA disk, then the
     power cut off"""
-    img = os.path.join(work, "sata.img")
-    slog = os.path.join(work, "a.log")
-    subprocess.run(["truncate", "-s", "64M", img], check=True)
+    mib = 64 if journal else 32
+    print("  - a disk of %d MiB, %s a journal"
+          % (mib, "with" if journal else "without"))
+    img = os.path.join(work, "sata%d.img" % mib)
+    slog = os.path.join(work, "a%d.log" % mib)
+    subprocess.run(["truncate", "-s", "%dM" % mib, img], check=True)
     q = boot(img, slog, sata=True)
     try:
         check("'format' makes the SATA disk TFS4", format_disk(q))
+        check("which %s a journal" % ("gets" if journal
+                                      else "is too small for"),
+              ("TFS4: a journal made" in q.serial()) == journal)
         before = stats(q, "sata0")
         out = q.command("run fssync append /log.txt %d" % APPENDS,
                         "exit code", timeout=120)
@@ -186,11 +205,11 @@ def written_back(work):
     check("the appended file is there, record by record (%d bytes of %d)"
           % (len(log), len(want)), log == want)
     check("and the volume is marked in use, as the power found it",
-          clean_flag(img) == 0)
+          in_use(img, journal))
     return img
 
 
-def started_again(img, work):
+def started_again(img, work, journal):
     """Part two: the start after the cut, the flusher, the power
     button"""
     miscount(img)
@@ -198,15 +217,17 @@ def started_again(img, work):
     check("the free counts made wrong on the host: e2fsck says so",
           "Free blocks count wrong" in report and
           "Free inodes count wrong" in report)
-    slog = os.path.join(work, "b.log")
+    slog = os.path.join(work, "b%d.log" % journal)
     q = boot(img, slog, sata=True)
     try:
         said = q.serial()
         line = next((l.strip() for l in said.splitlines()
                      if UNCLEAN in l), "")
-        check("the start sees it was not unmounted cleanly and takes the "
-              "counts from the bitmaps ('%s')" % line,
-              "free counts taken from the bitmaps" in line)
+        check("the start sees it was not unmounted cleanly and %s ('%s')"
+              % ("replays the journal" if journal else
+                 "takes the counts from the bitmaps", line),
+              ("of its journal replayed" if journal else
+               "free counts taken from the bitmaps") in line)
         out = q.command("cat /note.txt", PROMPT)
         check("the note reads back", NOTE in out)
 
@@ -231,14 +252,15 @@ def started_again(img, work):
     finally:
         q.close(settle=False)
     fsck_clean(img, work, "the disk after the power button")
-    check("the volume is marked clean", clean_flag(img) == 1)
+    check("the volume is marked clean",
+          clean_flag(img) == 1 and not in_use(img, journal))
     check("and the file left alone is there",
           debugfs_cat(img, "/idle.txt").strip() == IDLE.encode())
 
-    slog = os.path.join(work, "c.log")
+    slog = os.path.join(work, "c%d.log" % journal)
     q = boot(img, slog, sata=True)
     try:
-        check("the start after a clean stop has nothing to recount",
+        check("the start after a clean stop has nothing to put right",
               "TFS4:" in q.serial() and UNCLEAN not in q.serial())
     finally:
         q.close()
@@ -288,8 +310,9 @@ def main():
             return summary()
     work = tempfile.mkdtemp()
     try:
-        img = written_back(work)
-        started_again(img, work)
+        for journal in (True, False):
+            img = written_back(work, journal)
+            started_again(img, work, journal)
         nvme(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

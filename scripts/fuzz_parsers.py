@@ -839,9 +839,9 @@ def build_tfs4(workdir):
     os.makedirs(inc)
     os.makedirs(os.path.join(tree, "kernel64"))
     for name in ("tfs4.h", "fsbackend.h", "fs.h", "part.h", "rtc.h",
-                 "bcache.h"):
+                 "bcache.h", "journal.h"):
         shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
-    for name in ("tfs4.c", "bcache.c"):
+    for name in ("tfs4.c", "bcache.c", "journal.c"):
         shutil.copy(os.path.join(ROOT, "kernel", name),
                     os.path.join(tree, "kernel"))
     stubs = {
@@ -882,7 +882,8 @@ def build_tfs4(workdir):
     must(["gcc", *SAN, "-w", "-I", os.path.join(tree, "kernel"), "-o", binary,
           os.path.join(FUZZ, "tfs4_harness.c"),
           os.path.join(tree, "kernel", "tfs4.c"),
-          os.path.join(tree, "kernel", "bcache.c")], "the TFS4 harness")
+          os.path.join(tree, "kernel", "bcache.c"),
+          os.path.join(tree, "kernel", "journal.c")], "the TFS4 harness")
     return binary
 
 
@@ -1743,6 +1744,290 @@ def tfs4_crash_points(binary, workdir, seeds):
         for name in (pre + ".base", pre + ".log", state, final):
             if os.path.exists(name):
                 os.unlink(name)
+    return wrong
+
+
+# What the harness's writing puts into the files it makes, at the end of
+# any one of its calls: whatever a crash leaves of them is one of these
+def tfs4_versions():
+    d = bytes((i * 7) & 0xFF for i in range(20000))
+    grown = d + bytes((5 << 20) - 20000) + d[:4096]
+    new = {b"", d, grown, d[:3000]}
+    a = {b"", d[:5000]}
+    return {"fuzz-new": new, "fuzz-second": new, "fuzz-dir/moved": new,
+            "fuzz-c": {b"", d[11:]}, "fuzz-a": a, "fuzz-b": a | {d[7:3007]}, "fuzz-d2/b": a,
+            "fuzz-short": {"->fuzz-new"}}
+
+
+def tfs4_ext3(workdir):
+    """An image with a journal, made by Linux: ext3 with 1 KiB blocks,
+    and the least journal there is (1024 blocks), a tree of files in it"""
+    tree = os.path.join(workdir, "tfs4-tree")
+    img = os.path.join(workdir, "ext3-1024.img")
+    subprocess.run(["truncate", "-s", "3M", img], check=True)
+    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext3", "-b", "1024", "-J",
+                    "size=1", "-N", "64", "-O", "^resize_inode,^dir_index,"
+                    "^ext_attr", "-L", "ThreadOS", "-d", tree, img],
+                   check=True)
+    with open(img, "rb") as f:
+        return f.read()
+
+
+def tfs4_log(pre):
+    """The base image and the writes the harness logged, a block each
+    (what a disk was given as one command it may do in any order, but for
+    long runs of zeros, which are taken in eight pieces); None is a
+    flush"""
+    with open(pre + ".base", "rb") as f:
+        base = f.read()
+    with open(pre + ".log", "rb") as f:
+        log = f.read()
+    ops, i = [], 0
+    while i < len(log):
+        if log[i:i + 1] == b"F":
+            ops.append(None)
+            i += 1
+            continue
+        lba, n = struct.unpack("<II", log[i + 1:i + 9])
+        data = log[i + 9:i + 9 + 512 * n]
+        i += 9 + 512 * n
+        step = 4096 if data.strip(b"\0") else max(4096, len(data) // 8)
+        for o in range(0, len(data), step):
+            ops.append((lba * 512 + o, data[o:o + step]))
+    return base, ops
+
+
+def tfs4_crash_images(ops, rng, few):
+    """The writes on the disk at the moments a machine may go off: after
+    each write; in each stretch between two flushes the last writes
+    before the first; and some of a stretch's writes, picked at random.
+    Yields (what, the writes there), 'few' of a stretch's at most."""
+    done, stretch, k = [], [], 0
+    for op in ops + [None]:
+        if op:
+            stretch.append(op)
+            continue
+        k += 1
+        n = len(stretch)
+        cases = [("the first %d" % (j + 1), stretch[:j + 1])
+                 for j in range(n)]
+        cases += [("the last %d first" % j, stretch[n - j:])
+                  for j in range(1, n)]
+        for _ in range(4 if n > 2 else 0):
+            some = [w for w in stretch if rng.random() < 0.5]
+            cases.append(("%d at random" % len(some), some))
+        if len(cases) > few:
+            cases = rng.sample(cases, few)
+        for what, ws in cases:
+            yield "%s of the %d writes before flush %d" % (what, n, k), \
+                done + ws
+        done += stretch
+        stretch = []
+
+
+def tfs4_judge(*args):
+    """e2fsck's exit code and report. On a disk that is wrong enough it
+    can go round and round: that is a disk to be fixed, too."""
+    try:
+        run = subprocess.run(["e2fsck"] + list(args), capture_output=True,
+                             timeout=60)
+    except subprocess.TimeoutExpired:
+        return -1, "e2fsck does not come to an end with it\nFix? no\n"
+    return run.returncode, run.stdout.decode(errors="replace")
+
+
+def tfs4_journal_points(binary, workdir):
+    """A file system with a journal, stopped at any write. Every crash
+    image is brought back twice - by e2fsck, which replays the journal
+    Linux's way, and by the kernel's own mount - and both must come to
+    the same files, each as one of the harness's calls left it, on a disk
+    e2fsck then finds nothing wrong with: not a block leaked. (With a
+    cache of eight blocks a call is written in several transactions: there
+    space may leak, as without a journal, and nothing else.)
+
+    The same for the making of a journal, on a file system without one:
+    stopped anywhere, what was on the disk is there after, and so is a
+    journal once it is mounted again."""
+    wrong = []
+    if not shutil.which("e2fsck") or not shutil.which("debugfs"):
+        return [("e2fsck", "e2fsprogs is not installed")]
+    pre = os.path.join(workdir, "tfs4-crash")
+    state = os.path.join(workdir, "tfs4-state.img")
+    ours = os.path.join(workdir, "tfs4-ours.img")
+    final = os.path.join(workdir, "tfs4-final.img")
+    ext3 = os.path.join(workdir, "tfs4-ext3.img")
+    with open(ext3, "wb") as f:
+        f.write(tfs4_ext3(workdir))
+    plain = os.path.join(workdir, "tfs4-plain.img")
+    subprocess.run(["truncate", "-s", "64M", plain], check=True)
+    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext2", "-b", "4096", "-O",
+                    "^resize_inode,^dir_index,^ext_attr", "-L", "ThreadOS",
+                    "-d", os.path.join(workdir, "tfs4-tree"), plain],
+                   check=True)
+    rng = random.Random(7)
+    versions = tfs4_versions()
+    cases = [
+        ("ext3, a cache of 256 blocks", [ext3], {"TFS4_CACHE": "256"}, 0, 400),
+        ("ext3, a cache of 24 blocks", [ext3], {"TFS4_CACHE": "24"}, 1, 60),
+        ("ext3, a cache of 8 blocks", [ext3], {}, 1, 8),
+        ("mkfs of 64 MiB", ["--format", "64"], {"TFS4_CACHE": "256"}, 0, 24),
+        ("a journal made", ["--mount", plain],
+         {"TFS4_CACHE": "256", "TFS4_CRASH_MOUNT": "1"}, 1, 12)]
+    for what, args, env, leaks, few in cases:
+        run = subprocess.run([binary] + args, capture_output=True, timeout=300,
+                             env=dict(env, TFS4_CRASH=pre, TFS4_OUT=final))
+        if run.returncode or not os.path.exists(pre + ".log"):
+            wrong.append((what, "the harness: %d %s" % (
+                run.returncode, run.stderr.decode(errors="replace")[-800:])))
+            continue
+        base, ops = tfs4_log(pre)
+        making = "TFS4_CRASH_MOUNT" in env
+        before = tfs4_files(plain if making else pre + ".base", workdir)
+        after = tfs4_files(final, workdir)
+        kept = {k: v for k, v in before.items() if after.get(k) == v}
+        if len([o for o in ops if o]) < 20 or (before and len(kept) < 3):
+            wrong.append((what, "the case does not exercise the journal"))
+            continue
+        # nobody writes into a file that was there before: one that is
+        # there, or there by its new name, is what it was
+        was = dict({k: {v} for k, v in before.items()}, **versions)
+        was["renamed-first"] = set(before.values())
+        replayed = points = 0
+        seen = set()
+        for where, writes in tfs4_crash_images(ops, rng, few):
+            img = bytearray(base)
+            for at, data in writes:
+                img[at:at + len(data)] = data
+            for path in (state, ours):
+                with open(path, "wb") as f:
+                    f.write(img)
+            points += 1
+            _, said = tfs4_judge("-y", "-E", "journal_only", state)
+            replayed += "recovering journal" in said
+            run = subprocess.run([binary, "--mount", ours], timeout=120,
+                                 capture_output=True,
+                                 env={"TFS4_OUT": ours, "TFS4_CACHE": "64"})
+            bad, have = [], {}
+            if run.returncode:
+                bad.append("the mount: " + run.stderr.decode(
+                    errors="replace")[-600:])
+            for who, path in (("e2fsck", state), ("the mount", ours)):
+                code, said = tfs4_judge("-fn", path)
+                if leaks:
+                    # the journal's inode is there a moment before the
+                    # word that there is a journal
+                    bad += ["%s: %s" % (who, ln)
+                            for ln in tfs4_harm(said)
+                            if not (making and who == "e2fsck" and
+                                    "Journal inode is not in use" in ln)]
+                elif code or "? no" in said:
+                    bad.append("%s left:\n%s" % (who, said[-600:]))
+                have[who] = got = tfs4_files(path, workdir)
+                bad += ["%s: %s is %s" % (who, k, "gone" if k not in got
+                                          else "changed")
+                        for k, v in kept.items() if got.get(k) != v]
+                bad += ["%s: %s holds what no call left in it (%d bytes)"
+                        % (who, k, len(got[k]))
+                        for k, v in was.items()
+                        if k in got and got[k] not in v]
+            if have["e2fsck"] != have["the mount"]:
+                bad.append("e2fsck and the mount come to different files")
+            seen.add(tuple(sorted(have["e2fsck"])))
+            if making and b"has_journal" not in subprocess.run(
+                    ["dumpe2fs", "-h", ours], capture_output=True).stdout:
+                bad.append("no journal after the mount")
+            if bad:
+                wrong.append(("%s: %s" % (what, where), "\n".join(bad)))
+                break
+        # nothing was judged if no point had a journal to replay, or if
+        # all of them came to one state
+        if not wrong and not making and (replayed < 10 or len(seen) < 3):
+            wrong.append((what, "%d of %d points had a journal to replay, "
+                          "%d different trees" % (replayed, points,
+                                                  len(seen))))
+        print("    %s: %d points, %d replayed, %d different trees"
+              % (what, points, replayed, len(seen)))
+    for name in (pre + ".base", pre + ".log", state, ours, final, plain):
+        if os.path.exists(name):
+            os.unlink(name)
+    return wrong
+
+
+def tfs4_dirty(workdir):
+    """A journal Linux wrote and never got to replay: four transactions by
+    debugfs, in blocks nobody uses. The first writes blocks A, B, C and D,
+    the second A again, the third revokes B - it belongs to somebody else
+    now, and is not to be written - and the last writes C with contents
+    that begin as the journal's own blocks do, which a journal has to
+    take out and put back. A fifth, of block E, is not whole. The image,
+    the five blocks and what debugfs said."""
+    img = os.path.join(workdir, "tfs4-linux.img")
+    with open(img, "wb") as f:
+        f.write(tfs4_ext3(workdir))
+
+    def dbg(*cmds):
+        script = os.path.join(workdir, "tfs4-cmds")
+        with open(script, "w") as f:
+            f.write("\n".join(cmds) + "\n")
+        return subprocess.run(["debugfs", "-w", "-f", script, img],
+                              capture_output=True, text=True).stdout
+    free = [int(x) for x in re.findall(
+        r"\d+", dbg("ffb 5 2000").split("ffb 5 2000")[1])][-5:]
+    a, b, c, d, e = free
+
+    def data(name, *blocks):
+        path = os.path.join(workdir, "tfs4-" + name)
+        with open(path, "wb") as f:
+            f.write(b"".join(blocks))
+        return path
+    one = data("j1", *(bytes([k]) * 1024 for k in (1, 2, 3, 4)))
+    two = data("j2", b"\x11" * 1024)
+    last = data("j3", b"\xC0\x3B\x39\x98" + b"\x33" * 1020)
+    half = data("j4", b"\x44" * 1024)
+    said = dbg("jo", "jw -b %d,%d,%d,%d %s" % (a, b, c, d, one),
+               "jw -b %d %s" % (a, two), "jw -r %d" % b,
+               "jw -b %d %s" % (c, last), "jw -c -b %d %s" % (e, half), "jc")
+    return img, free, said
+
+
+def tfs4_linux_journal(binary, workdir):
+    """Linux's journal (tfs4_dirty) replayed by the mount and by e2fsck:
+    the same bytes everywhere but in the superblock and the journal
+    itself"""
+    wrong = []
+    if not shutil.which("debugfs"):
+        return [("debugfs", "e2fsprogs is not installed")]
+    ours = os.path.join(workdir, "tfs4-ours.img")
+    img, free, said = tfs4_dirty(workdir)
+    a, b, c, d, e = free
+    shutil.copy(img, ours)
+    _, linux = tfs4_judge("-y", "-E", "journal_only", img)
+    run = subprocess.run([binary, "--mount", ours], capture_output=True,
+                         env={"TFS4_OUT": ours, "TFS4_CACHE": "64"})
+    with open(img, "rb") as f:
+        want = f.read()
+    with open(ours, "rb") as f:
+        got = f.read()
+    journal = set(int(x) for x in re.findall(r"\d+", subprocess.run(
+        ["debugfs", "-R", "blocks <8>", img], capture_output=True,
+        text=True).stdout))
+    at = {n: want[n * 1024:n * 1024 + 1024] for n in free}
+    if "recovering journal" not in linux or \
+            at[a] != b"\x11" * 1024 or at[b] == b"\x02" * 1024 or \
+            at[c][:5] != b"\xC0\x3B\x39\x98\x33" or \
+            at[d] != b"\x04" * 1024 or at[e] == b"\x44" * 1024:
+        wrong.append(("a journal of Linux's", "e2fsck did not replay what "
+                      "debugfs wrote: %s %s" % (said, linux)))
+    differ = [n for n in range(len(want) // 1024)
+              if n != 1 and n not in journal and
+              want[n * 1024:n * 1024 + 1024] != got[n * 1024:n * 1024 + 1024]]
+    if run.returncode or differ or len(journal) < 1024:
+        wrong.append(("a journal of Linux's", "after the mount blocks %s "
+                      "differ from e2fsck's %s" % (
+                          differ[:8], run.stderr.decode(errors="replace"))))
+    code, report = tfs4_judge("-fn", ours)
+    if code or "? no" in report:
+        wrong.append(("a journal of Linux's", report[-600:]))
     return wrong
 
 
@@ -4232,6 +4517,35 @@ def mutate_disk(data, rng):
     return bytes(b)
 
 
+def mutate_journal(data, rng):
+    """Damage where a journal says something: its superblock, the first
+    bytes of its first blocks - descriptors, revoke and commit blocks -
+    its inode, and what the file system's superblock has about it. The
+    numbers are ones that mean something there more often than not."""
+    b = bytearray(data)
+    bs = 1024 << struct.unpack_from("<I", b, 1024 + 24)[0]
+    first = struct.unpack_from("<I", b, 1024 + 20)[0]
+    isize = struct.unpack_from("<H", b, 1024 + 88)[0]
+    table = struct.unpack_from("<I", b, (first + 1) * bs + 8)[0]
+    inode = table * bs + 7 * isize
+    log = [n * bs for n in struct.unpack_from("<12I", b, inode + 40)]
+    for _ in range(rng.randint(1, 4)):
+        kind = rng.randrange(8)
+        if kind < 3:
+            at = log[0] + 4 * rng.randrange(20)
+        elif kind < 6:
+            at = rng.choice(log[1:]) + 4 * rng.randrange(20)
+        elif kind == 6:
+            at = inode + rng.choice([0, 4, 28, 40, 44, 88, 92, 108])
+        else:
+            at = 1024 + rng.choice([92, 96, 100, 224, 232, 4, 24])
+        value = rng.choice([0, 1, 2, 5, 12, 1023, 1024, 1025, 0xFFFFFFFF,
+                            0x7FFFFFFF, rng.randrange(4096),
+                            rng.getrandbits(32), 1 << rng.randrange(32)])
+        struct.pack_into(rng.choice([">I", "<I"]), b, at, value)
+    return bytes(b)
+
+
 def mutate(data, rng):
     """Corrupting the data: truncation, byte changes, insertions, extreme
     lengths."""
@@ -4297,6 +4611,10 @@ def main():
         corpus["wpa"] = wpa_seeds()
         corpus["wlan"] = wlan_seeds()
         corpus["tfs4"] = tfs4_seeds(workdir)
+        if corpus["tfs4"]:
+            mbinaries["journal"] = mbinaries["tfs4"]
+            with open(tfs4_dirty(workdir)[0], "rb") as f:
+                corpus["journal"] = [f.read()]
         corpus["fat"] = fat_seeds(workdir)
         corpus["exfat"] = exfat_seeds(workdir)
         corpus["ntfs"] = ntfs_seeds(workdir)
@@ -4351,6 +4669,12 @@ def main():
               % len(wrong))
         for what, why in wrong:
             failures.append(("tfs4crash", what, why))
+        wrong = tfs4_linux_journal(mbinaries["tfs4"], workdir)
+        wrong += tfs4_journal_points(mbinaries["tfs4"], workdir)
+        print("  TFS4's journal against e2fsck and debugfs: %d wrong"
+              % len(wrong))
+        for what, why in wrong:
+            failures.append(("tfs4journal", what, why))
         bad = gif_pixels(binary)
         print("  GIFs against Pillow's reading of them: %d wrong" % len(bad))
         for b in bad:
@@ -4421,7 +4745,7 @@ def main():
             crashes = 0
             for i in range(CASES):
                 data = {"fat": mutate_disk, "exfat": mutate_exfat,
-                        "ntfs": mutate_ntfs}.get(
+                        "ntfs": mutate_ntfs, "journal": mutate_journal}.get(
                     parser, mutate)(rng.choice(base), rng)
                 path = os.path.join(workdir, "case.bin")
                 with open(path, "wb") as f:

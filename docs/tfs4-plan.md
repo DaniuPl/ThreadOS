@@ -362,6 +362,16 @@ it, and to README's prerequisites.
 
 ### Stage 7 - the journal (ext3, JBD2, ordered mode) - 2 to 3 days
 
+- **Done** (journal: "TFS4 stage 7: the journal"). kernel/journal.c, in
+  ext3's own format (JBD; what JBD2 adds, checksums above all, comes
+  with Part II). One transaction matters at a time, so a block freed can
+  be given to a file without a revoke record - those are read, not
+  written. Disks of 64 MiB and more get a journal when they are made,
+  or at their first mount if they had none; a smaller one keeps the
+  ordered writes of stage 6a. `scripts/fuzz_parsers.py` stops the writes
+  everywhere a disk may have got to and holds the mount to e2fsck's
+  replay; `t_tfs4crash` is the test below.
+
 - Metadata through the journal, data written before the commit, the
   journal replayed at mount; `has_journal` accepted.
 - **Test `t_tfs4crash`:** the system writes in a loop and the host kills

@@ -40,7 +40,7 @@ DRIVERS = ("xhci.c", "usbhc.c", "bt.c", "gatt.c", "hid.c", "hidin.c",
 HEADERS = ("xhci.h", "usbhc.h", "bt.h", "bt_info.h", "uhci.h", "ehci.h",
            "pci.h", "devices.h", "device_info.h", "gatt.h", "hid.h",
            "hidin.h", "mouse.h", "keyboard.h", "kbdmap.h", "a2dp.h",
-           "sbc.h", "btkind.h", "locale.h")
+           "sbc.h", "btkind.h", "locale.h", "backlight.h")
 
 
 STUBS = r"""
@@ -89,6 +89,7 @@ void keyboard_inject(char c) { (void)c; }
 void keyboard_inject_fkey(int fkey) { (void)fkey; }
 void keyboard_raw(int usage, int down) { (void)usage; (void)down; }
 void kbdmap_usb_mods(uint8_t m) { (void)m; }
+void backlight_step(int up) { (void)up; }
 int kbdmap_polish(char l, int s, char o[2]) { (void)l; (void)s; (void)o; return 0; }
 /* The system in English, as it starts: what a device with no name is,
    in its words */

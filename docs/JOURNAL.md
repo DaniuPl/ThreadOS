@@ -17164,3 +17164,57 @@ works and is checked by `make test`.
       The tests that are laid out for the bar and the dock ask for that
       style (ptest's drive_welcome); t_weave, t_welcome and t_winstyle
       have the default itself.
+- [x] **TFS4 stage 7: the journal** (kernel/journal.c, kernel/bcache.c,
+      kernel/tfs4.c, kernel64/shell64.c)
+      A crash was harmless by the order of the writes: what it left was
+      space nobody owned and counts that were wrong, for e2fsck to mend
+      and the next start to recount, and a file renamed over another
+      could be found half written. Now everything a call changes in the
+      file system's own blocks - an inode, a directory, bitmaps, counts -
+      reaches the disk together or not at all: into the journal first,
+      with a block at the end that says it is whole, and to its places
+      after. A start after a crash copies what is whole from there and is
+      done; nothing is counted. Files' own bytes go to their places
+      before the transaction that makes them part of a file (ext3's
+      "ordered" mode), so what a file has after a crash is always
+      something that was written to it.
+      The format is ext3's, inode 8 and all, written here from its
+      description: e2fsck replays our journal and we replay Linux's. In
+      one thing it is simpler: only the last transaction in it matters,
+      and the next is written after it, once all of the last is in its
+      place. So a block freed can be given to a file without the "revoke"
+      records Linux needs; those are read and never written.
+      The cache holds a block changed by a call back until its
+      transaction is written, and a transaction is written a second after
+      the last change, at a sync, or when half of what fits has gathered.
+      A disk of 64 MiB or more gets a journal of 4 to 32 MiB when it is
+      made, and one from before at its first mount, its files as they
+      were - after which a ThreadOS older than this no longer writes to
+      it or mounts it while a replay is due. A smaller disk goes on as
+      before.
+      It costs nothing: 5000 files made and half of them removed (fswrite)
+      were 11,600 writes and 3035 flushes of the disk's own cache, one
+      between any two writes that had an order, and are 6150 and 21.
+      Tested on the host by stopping the writes everywhere a disk may
+      have got to with them - in order, the last ones first, some of them
+      at random, with caches of 256, 24 and 8 blocks, 1500 states in all:
+      e2fsck's replay and the mount's have to come to the same files,
+      each as one of the calls left it, on a disk nothing is wrong with
+      (scripts/fuzz_parsers.py). Eleven faults put into it one at a time
+      are all found that way; the first of them was not at first, as
+      nobody looked at what a removed file had held. The same found one
+      in the swap file's making, which left blocks past a file's end.
+      Damaged journals are part of the fuzzing. On the whole machine
+      t_tfs4crash kills QEMU a dozen times under a program that never
+      stops writing, and has both replays judged; the kernel from before
+      leaves e2fsck something to fix every time, and six times a file
+      that is not whole. t_tfs4sync does its checks with and without a
+      journal.
+      On the way, tests that were wrong themselves: t_intelusb had not
+      built since the brightness keys (a header it did not copy);
+      t_swapruns did not count the batch of pages that goes out when the
+      program asks back for the one it was using; and t_jsc, t_gl,
+      t_gstreamer and t_termweave each looked once for something that on
+      a busy machine comes a moment later, and wait for it now.
+      t_gstreamer also took the end of a colour FFmpeg printed for part
+      of the line after it.

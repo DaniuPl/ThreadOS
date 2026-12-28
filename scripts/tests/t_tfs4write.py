@@ -142,10 +142,13 @@ def main():
                               text=True).stdout
         feats = next((l.split(":", 1)[1].split() for l in dump.splitlines()
                       if l.startswith("Filesystem features:")), [])
-        check("dumpe2fs: revision 1 with the features mkfs promises (%s)"
-              % " ".join(feats),
+        # (needs_recovery among them would say the journal was not put
+        # away with the power button)
+        check("dumpe2fs: revision 1 with the features mkfs promises, and "
+              "the journal the mount gives it (%s)" % " ".join(feats),
               "1 (dynamic)" in dump and
-              sorted(feats) == ["filetype", "large_file", "sparse_super"])
+              sorted(feats) == ["filetype", "has_journal", "large_file",
+                                "sparse_super"])
         check("and the label ThreadOS",
               any(l.startswith("Filesystem volume name:") and
                   l.split(":", 1)[1].strip() == "ThreadOS"
