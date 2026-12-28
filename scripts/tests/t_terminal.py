@@ -164,12 +164,29 @@ def session(q, tag, bits, ram_re):
           after(seen, "date")[0].startswith(RTC_DATE))
 
     # --- processes, and settings ----------------------------------------
-    # (to the prompt after the list, not to its first row: "core" is at
-    # the top, and the terminal may not have drawn the rest yet)
-    seen = run(q, "ps")
-    out = " ".join(after(seen, "ps"))
-    check("%s ps lists the terminal and itself" % tag,
-          "gterm" in out and "core" in out)
+    # The list is as long as the window, and the line that asked for it
+    # goes off the top. So its beginning is read by itself, and what the
+    # window shows of all of it is held against the kernel's own list
+    seen = run(q, "ps | head -n 3")
+    top = [r.split() for r in after(seen, "ps | head -n 3")]
+    check("%s ps lists itself, under its heading (%s)" % (tag, top[:2]),
+          top[:1] == [["PID", "PARENT", "STATE", "NAME"]] and
+          any(t[3:4] == ["core"] for t in top))
+    shown = [m.groups() for m in (re.match(
+        r"\s*(\d+)\s+\d+\s+(?:ready|running|sleeping|zombie)\s+(\S+)", r)
+        for r in run(q, "ps", " gterm")) if m]
+    shown = [t for t in shown if t[1] != "core"]     # (ended since)
+    q.click_desktop()
+    time.sleep(0.5)
+    kernel = re.findall(r"^\s*(\d+)\s+(?:ready|running|sleeping|zombie)\s+"
+                        r"(\S+)", q.ps(), re.M)
+    q.click(CX + 200, CY + 150)        # the keys back to the terminal
+    time.sleep(0.5)
+    q.mouse_goto(600, 440)
+    check("%s and the terminal, among %d tasks the kernel lists as well "
+          "(%s)" % (tag, len(shown), " ".join(n for _, n in shown)),
+          "gterm" in [n for _, n in shown] and len(shown) >= 10 and
+          set(shown) <= set(kernel))
     seen = run(q, "set theme", "theme =")
     check("%s set reads a setting (%s)" % (tag, after(seen, "set theme")[:1]),
           after(seen, "set theme")[:1] == ["theme = dark"])
