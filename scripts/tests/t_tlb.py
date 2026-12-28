@@ -155,6 +155,13 @@ def main():
                  qemu="qemu-system-x86_64")
         try:
             wait_shell(q)
+            # The firmware's AML looks at registers of its own (the HPET's,
+            # to say whether there is one), and the page they are on is
+            # mapped then, for every core: told to the others, and rightly.
+            # What is measured below is what the program costs, so from
+            # after that
+            check("the firmware's AML has run",
+                  "AML runs" in q.wait_serial_line("AML runs", timeout=60))
             before = counters(q, last)
             check("the kernel counts mapping changes",
                   before is not None and before[0] > 0)
@@ -171,7 +178,7 @@ def main():
                       False)
                 return summary()
             check("and it costs not one interrupt (%d -> %d)"
-                  % (before[1], mid[1]), mid[1] == before[1] == 0)
+                  % (before[1], mid[1]), mid[1] == before[1])
             # ...though mappings did change - they were simply nobody
             # else's business
             check("even though there were many mapping changes "
