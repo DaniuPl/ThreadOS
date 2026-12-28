@@ -385,6 +385,7 @@ static const struct translation translations[] = {
     { "stopped - part of it is removed",
       "Zatrzymano — część elementów została usunięta." },
     { "that disk was taken out", "Ten dysk został wyjęty." },
+    { "this disk can only be read", "Ten dysk można tylko czytać." },
     { "copied here, but for links that lead nowhere",
       "Skopiowano tutaj, oprócz dowiązań, które donikąd nie prowadzą." },
     { "copied here, but the original could not be removed",

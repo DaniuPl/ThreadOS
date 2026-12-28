@@ -39,107 +39,22 @@
 //! had). Making a volume is in mkexfat.rs.
 
 use core::ffi::{c_char, c_int, c_void, CStr};
-use core::mem::{offset_of, size_of};
 
 use crate::kernel::{self, KMutex, Pages};
+use crate::medfs::{
+    get16, get32, get64, plain, put16, put32, put64, sum16, text_of, units_of, Entry, File, INVALID, IO,
+    NAME_MAX, NOT_THERE, NO_ENTRY, NO_SPACE, R, SECTOR, TOO_BIG, UNITS_MAX,
+};
 
-// --- the shapes shared with C (kernel/include/medfs.h) ------------------
+// --- sums ---------------------------------------------------------------
 
-const NAME_MAX: usize = 256;
-
-/// struct med_entry
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Entry {
-    name: [u8; NAME_MAX],
-    size: u64,
-    valid: u64,
-    clus: u32,
-    at: [u32; 3],
-    at_off: u32,
-    pos: u32,
-    date: u16,
-    time: u16,
-    cs: u8,
-    is_dir: u8,
-    read_only: u8,
-    whole: u8,
-    root: u8,
-}
-
-const _: () = assert!(size_of::<Entry>() == 312);
-const _: () = assert!(offset_of!(Entry, clus) == 272);
-const _: () = assert!(offset_of!(Entry, date) == 296);
-const _: () = assert!(offset_of!(Entry, root) == 304);
-
-/// struct med_file
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct File {
-    size: u64,
-    valid: u64,
-    next: u64,
-    at: [u32; 3],
-    at_off: u32,
-    clus: u32,
-    have: u32,
-    n: u32,
-    c: u32,
-    dirty: i32,
-    whole: u32,
-}
-
-const _: () = assert!(size_of::<File>() == 64);
-const _: () = assert!(offset_of!(File, at) == 24);
-const _: () = assert!(offset_of!(File, dirty) == 56);
-
-// --- what can go wrong (kernel/include/fs.h) ----------------------------
-
-const NOT_THERE: c_int = 2;
-const IO: c_int = 5;
-const INVALID: c_int = 22;
-const TOO_BIG: c_int = 27;
-const NO_SPACE: c_int = 28;
-
-type R<T> = Result<T, c_int>;
-
-// --- numbers in a sector ------------------------------------------------
-
-const SECTOR: usize = 512;
 const ENTRY: usize = 32;
 const PER_SECTOR: u32 = (SECTOR / ENTRY) as u32;
 
-fn get16(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
-}
-
-fn get32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-
-fn get64(b: &[u8], at: usize) -> u64 {
-    u64::from(get32(b, at)) | u64::from(get32(b, at + 4)) << 32
-}
-
-fn put16(b: &mut [u8], at: usize, v: u16) {
-    b[at..at + 2].copy_from_slice(&v.to_le_bytes());
-}
-
-fn put32(b: &mut [u8], at: usize, v: u32) {
-    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-}
-
-fn put64(b: &mut [u8], at: usize, v: u64) {
-    b[at..at + 8].copy_from_slice(&v.to_le_bytes());
-}
-
-/// The three checksums of the format are one, in two widths
+/// The three checksums of the format are one, in two widths (the other
+/// is medfs::sum16)
 fn sum32(sum: u32, bytes: &[u8]) -> u32 {
     bytes.iter().fold(sum, |s, b| s.rotate_right(1).wrapping_add(u32::from(*b)))
-}
-
-fn sum16(sum: u16, bytes: &[u8]) -> u16 {
-    bytes.iter().fold(sum, |s, b| s.rotate_right(1).wrapping_add(u16::from(*b)))
 }
 
 // --- the entries of a directory -----------------------------------------
@@ -158,7 +73,6 @@ const ADDITION: u8 = 0xE0;
 const SET_MAX: usize = 19;
 /// Characters of a name in one entry
 const PIECE: usize = 15;
-const UNITS_MAX: usize = 255;
 /// 256 MB is all a directory may be
 const DIR_MAX: u64 = 256 << 20;
 
@@ -232,80 +146,9 @@ impl Set {
         for (i, u) in to[..n].iter_mut().enumerate() {
             *u = get16(&self.raw, (2 + i / PIECE) * ENTRY + 2 + i % PIECE * 2);
         }
-        let dots = to[..n].iter().all(|u| *u == u16::from(b'.')) && n <= 2;
-        for i in 0..n {
-            let u = to[i];
-            let half = match u {
-                0xD800..=0xDBFF => i + 1 == n || !(0xDC00..0xE000).contains(&to[i + 1]),
-                0xDC00..=0xDFFF => i == 0 || !(0xD800..0xDC00).contains(&to[i - 1]),
-                _ => false,
-            };
-            if half {
-                to[i] = 0xFFFD;
-            } else if u < 0x20 || u == 0x7F || u == 0x2F || u == 0x5C || dots {
-                to[i] = u16::from(b'_');
-            }
-        }
+        plain(&mut to[..n]);
         n
     }
-}
-
-/// UTF-16 as UTF-8, zero-terminated. One too long for 'out' - a hundred
-/// Chinese characters are - keeps its beginning and its extension, with a
-/// number made of the whole between them. True when it was cut so.
-fn text_of(units: &[u16], out: &mut [u8]) -> bool {
-    let letters = || char::decode_utf16(units.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
-    let bytes: usize = letters().map(char::len_utf8).sum();
-    let cut = bytes >= out.len();
-    let mut tail = [0u8; 5 + 12];
-    let mut tail_len = 0;
-    if cut {
-        let mut hash = 0;
-        for u in units {
-            hash = sum16(hash, &u.to_le_bytes());
-        }
-        tail[0] = b'~';
-        for i in 0..4 {
-            tail[1 + i] = b"0123456789ABCDEF"[usize::from(hash >> (12 - 4 * i) & 15)];
-        }
-        tail_len = 5;
-        if let Some(dot) = units.iter().rposition(|u| *u == u16::from(b'.')) {
-            let ext = &units[dot..];
-            if ext.len() <= 12 && ext.iter().all(|u| *u < 0x80) {
-                for u in ext {
-                    tail[tail_len] = *u as u8;
-                    tail_len += 1;
-                }
-            }
-        }
-    }
-    let room = out.len() - 1 - tail_len;
-    let mut n = 0;
-    for c in letters() {
-        if n + c.len_utf8() > room {
-            break;
-        }
-        n += c.encode_utf8(&mut out[n..]).len();
-    }
-    out[n..n + tail_len].copy_from_slice(&tail[..tail_len]);
-    out[n + tail_len..].fill(0);
-    cut
-}
-
-/// A name about to be written, or looked for: how many units it has, or
-/// None when it is no name for this file system. 'new' ones may not have
-/// a dot or a space at their end either, which Windows drops whenever it
-/// looks for the name and so would never find.
-fn units_of(name: &[u8], new: bool, to: &mut [u16; UNITS_MAX]) -> Option<usize> {
-    let text = core::str::from_utf8(name).ok()?;
-    let mut n = 0;
-    for u in text.encode_utf16() {
-        *to.get_mut(n)? = u;
-        n += 1;
-    }
-    let refused = |c: char| (c as u32) < 0x20 || c == '\x7F' || "\"*/:<>?\\|".contains(c);
-    let bad = n == 0 || (new && (text.contains(refused) || text.ends_with(['.', ' '])));
-    (!bad).then_some(n)
 }
 
 // --- a volume -----------------------------------------------------------
@@ -1746,23 +1589,6 @@ impl Volume {
         Ok(())
     }
 }
-
-const NO_ENTRY: Entry = Entry {
-    name: [0; NAME_MAX],
-    size: 0,
-    valid: 0,
-    clus: 0,
-    at: [0; 3],
-    at_off: 0,
-    pos: 0,
-    date: 0,
-    time: 0,
-    cs: 0,
-    is_dir: 1,
-    read_only: 0,
-    whole: 0,
-    root: 0,
-};
 
 /// Entry number 'i' of a file's own set: its sector, and where in it
 fn place(f: &File, i: usize) -> R<(u32, usize)> {

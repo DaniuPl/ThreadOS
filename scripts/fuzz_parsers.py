@@ -10,8 +10,8 @@ its reports and what is made of them, and its GATT client (gatt.c), which
 asks a Bluetooth keyboard where its reports are, the kernel's WPA2 handshake (wpa.c)
 and 802.11 frame reader (wlan.c), because their frames come from the air,
 TFS4 (tfs4.c, the ext2 format), because a disk is somebody else's too,
-FAT and exFAT (fat.c, rust/exfat.rs), because a stick is opened by being
-plugged in,
+FAT, exFAT and NTFS (fat.c, rust/exfat.rs, rust/ntfs.rs), because a stick
+is opened by being plugged in,
 Mbed TLS's certificate and key parsers, which curl hands whatever a
 server sends, and the ARM64 kernel's device tree reader (kernelarm64/fdt.c), because the tree is
 the firmware's and the firmware is somebody else's - and GLib, under
@@ -56,6 +56,7 @@ import time
 import zlib
 
 import exfatimg
+import ntfsimg
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FUZZ = os.path.join(ROOT, "tests", "fuzz")
@@ -886,9 +887,9 @@ def build_tfs4(workdir):
 
 
 def build_medfs(workdir):
-    """The two file systems of sticks and cards, the kernel's fat.c and
-    rust/exfat.rs behind its medfs.c, with stand-ins for the block layer,
-    the clock and the lock. The Rust half is the kernel's own source with
+    """The file systems of sticks and cards, the kernel's fat.c,
+    rust/exfat.rs and rust/ntfs.rs behind its medfs.c, with stand-ins for
+    the block layer, the clock and the lock. The Rust part is the kernel's own source with
     its own kernel.rs under it, built for this machine; a sum that
     overflows or an index past an array ends it as it would the kernel."""
     tree = os.path.join(workdir, "medfs")
@@ -896,13 +897,14 @@ def build_medfs(workdir):
     rust = os.path.join(tree, "rust")
     os.makedirs(inc)
     os.makedirs(rust)
-    for name in ("fat.h", "exfat.h", "medfs.h", "fs.h", "rtc.h",
+    for name in ("fat.h", "exfat.h", "ntfs.h", "medfs.h", "fs.h", "rtc.h",
                  "format.h", "random.h"):
         shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
     for name in ("fat.c", "medfs.c", "format.c"):
         shutil.copy(os.path.join(ROOT, "kernel", name),
                     os.path.join(tree, "kernel"))
-    for name in ("exfat.rs", "mkexfat.rs", "kernel.rs"):
+    for name in ("exfat.rs", "mkexfat.rs", "medfs.rs", "ntfs.rs",
+                 "kernel.rs"):
         shutil.copy(os.path.join(ROOT, "kernel", "rust", name), rust)
     stubs = {
         "blk.h": "#include <stdint.h>\nint blk_present(void);\n"
@@ -926,19 +928,20 @@ def build_medfs(workdir):
             f.write(text)
     with open(os.path.join(rust, "lib.rs"), "w") as f:
         f.write("#![no_std]\n#![allow(dead_code, unused_imports)]\n"
-                "mod exfat;\nmod kernel;\nmod mkexfat;\n")
+                "mod exfat;\nmod kernel;\nmod medfs;\nmod mkexfat;\n"
+                "mod ntfs;\n")
     lib = os.path.join(rust, "libexfat.a")
     must(["rustc", "--edition", "2021", "--crate-type", "staticlib",
           "-C", "panic=abort", "-C", "opt-level=1", "-C", "lto=fat", "-g",
           "-C", "overflow-checks=on", "-C", "debug-assertions=on",
-          os.path.join(rust, "lib.rs"), "-o", lib], "exFAT in Rust")
+          os.path.join(rust, "lib.rs"), "-o", lib], "exFAT and NTFS in Rust")
     binary = os.path.join(workdir, "medfsharness")
     must(["gcc", *SAN, "-w", "-I", os.path.join(tree, "kernel"), "-o", binary,
           os.path.join(FUZZ, "medfs_harness.c"),
           os.path.join(tree, "kernel", "fat.c"),
           os.path.join(tree, "kernel", "medfs.c"),
           os.path.join(tree, "kernel", "format.c"), lib],
-         "the harness of FAT and exFAT")
+         "the harness of FAT, exFAT and NTFS")
     return binary
 
 
@@ -1132,6 +1135,117 @@ def mutate_exfat(data, rng):
     return bytes(b)
 
 
+def ntfs_others(binary, workdir):
+    """What rust/ntfs.rs reads on volumes ntfs-3g made and filled, of
+    every shape there is: byte for byte what was written, and nothing
+    else; The Sleuth Kit, which has never met either, finds the same"""
+    if not ntfsimg.tools():
+        return [("ntfs", "ntfs-3g and sleuthkit are not installed")]
+    wrong = []
+    img = os.path.join(workdir, "ntfs-other.img")
+    for seed, (mib, cluster, sector, scale) in enumerate((
+            (48, 512, 512, 2), (24, 1024, 512, 0.5), (64, 4096, 512, 3),
+            (64, 4096, 4096, 1), (90, 65536, 512, 0.5),
+            (900, 2 << 20, 512, 0.2))):
+        rng = random.Random(seed)
+        what = "clusters of %d, sectors of %d" % (cluster, sector)
+        label = "Dysk g\u0142\u00f3wny" if seed else None
+        ntfsimg.make(img, mib, cluster, label, sector=sector)
+        v = ntfsimg.Volume(img)
+        want = ntfsimg.fill(v, rng, cluster, scale)
+        v.close()
+        run = subprocess.run([binary, "--list", img], capture_output=True,
+                             timeout=300)
+        if run.returncode:
+            wrong.append((what, run.stdout.decode(errors="replace")[-300:] +
+                          run.stderr.decode(errors="replace")[-1500:]))
+            continue
+        got = {}
+        for line in run.stdout.decode(errors="replace").splitlines():
+            kind, first, size, crc, path = line.split(" ", 4)
+            got[path] = None if kind == "dir" else \
+                int(first) if kind == "no" else (int(size), crc)
+        shown = {}
+        for path, b in want.items():
+            if "\u732b" in path:              # (it does not fit whole)
+                path = next((p for p in got if "\u732b" in p and
+                             re.search("~[0-9A-F]{4}[.]jpeg$", p)), path)
+            shown[path] = (len(b), "%08x" % zlib.crc32(b)) \
+                if isinstance(b, bytes) else b
+        bad = [p for p in sorted(set(got) | set(shown))
+               if p not in got or p not in shown or got[p] != shown[p]]
+        if bad:
+            wrong.append((what, "%d of %d differ: %s" % (
+                len(bad), len(shown), ["%s: %s, not %s" % (
+                    p, got.get(p, "missing"), shown.get(p, "none"))
+                    for p in bad[:4]])))
+        # (The Sleuth Kit reads neither larger sectors nor larger clusters)
+        if sector == 512 and cluster <= 65536:
+            theirs = ntfsimg.files(img)
+            bad = [p for p, b in want.items() if not isinstance(b, int) and
+                   theirs.get(p[1:], 0) != b]
+            if bad:
+                wrong.append((what, "The Sleuth Kit differs: %s" % bad[:4]))
+        os.remove(img)
+    return wrong
+
+
+def ntfs_seeds(workdir):
+    if not ntfsimg.tools():
+        return []
+    seeds = []
+    img = os.path.join(workdir, "ntfs-seed.img")
+    for i, (kib, cluster) in enumerate(((3000, 512), (5000, 4096))):
+        ntfsimg.make(img, 0, cluster, "Zdj\u0119cia", sectors=kib * 2)
+        v = ntfsimg.Volume(img)
+        v.mkdir("/dir")
+        for k in range(60):
+            v.add("/dir/a name of some length, %d" % k, b"%d" % k * 300)
+        v.mkdir("/packed", attributes=ntfsimg.A_COMPRESSED)
+        text = ntfsimg.text(random.Random(i), 150_000)
+        v.scatter([("/packed/a", text), ("/packed/b", text[::-1]),
+                   ("/plain", text[:90_000])], 3000)
+        v.add("/hole", b"end", at=70_000)
+        v.close()
+        with open(img, "rb") as f:
+            seeds.append(f.read())
+    return seeds
+
+
+def mutate_ntfs(data, rng):
+    """Damage in the records of files and the blocks of folders, where
+    every number is that everything else hangs from. (There are no sums
+    to put right.)"""
+    if not rng.randrange(6):
+        return mutate_disk(data, rng)
+    b = bytearray(data)
+    places = []                               # (where, bytes of it in use)
+    for m in re.finditer(b"FILE0|INDX", data):
+        at = m.start()
+        if at % 512 == 0 and data[at] == ord("I"):
+            places.append(
+                (at, 24 + struct.unpack_from("<I", data, at + 28)[0]))
+        elif at % 512 == 0 and data[at + 22] & 1:
+            places.append((at, struct.unpack_from("<I", data, at + 24)[0]))
+    # the volume's own files first, as they are asked for the most
+    for _ in range(rng.choice((1, 1, 2, 3, 8))):
+        at, used = rng.choice(places[:12] if rng.randrange(3) == 0 else places)
+        off = rng.randrange(4, min(used, 4088))
+        if rng.randrange(2):                  # a number, whole
+            off &= ~7
+            width = rng.choice((2, 4, 8))
+            old = int.from_bytes(b[at + off:at + off + width], "little")
+            new = rng.choice((0, 1, old + 1, old - 1, old * 2, old ^ 8,
+                              (1 << 8 * width) - 1, 1 << (8 * width - 1),
+                              rng.randrange(70), rng.randrange(1 << 20)))
+            b[at + off:at + off + width] = (new % (1 << 8 * width)).to_bytes(
+                width, "little")
+        else:
+            b[at + off] = rng.choice((0, 1, 2, 0x11, 0x7F, 0x80, 0xFF,
+                                      rng.randrange(256)))
+    return bytes(b)
+
+
 def exfat_model(binary, workdir):
     """What rust/exfat.rs writes, judged from outside: thousands of random
     operations on volumes of several shapes, up to three at a time and one
@@ -1244,7 +1358,7 @@ def formats(binary, workdir):
         the end, and a volume where the new one's middle will be"""
         with open(img, "wb") as f:
             f.truncate(sectors * 512)
-            f.write(b"\xEB\x52\x90NTFS    " + bytes(499) + b"\x55\xAA"
+            f.write(b"\xEB\x58\x90-FVE-FS-" + bytes(499) + b"\x55\xAA"
                     + b"EFI PART" + b"\xA5" * 60000)
             f.seek((sectors - 33) * 512)
             f.write(b"\xA5" * 32 * 512 + b"EFI PART" + bytes(504))
@@ -4170,7 +4284,8 @@ def main():
         mbinaries["wpa"] = build_wpa(workdir)
         mbinaries["wlan"] = build_wlan(workdir)
         mbinaries["tfs4"] = build_tfs4(workdir)
-        mbinaries["fat"] = mbinaries["exfat"] = build_medfs(workdir)
+        mbinaries["fat"] = mbinaries["exfat"] = mbinaries["ntfs"] = \
+            build_medfs(workdir)
         mbinaries["btkind"] = build_btkind(workdir)
         mbinaries["touchpad"] = build_touchpad(workdir)
         fbinary = build_fdt(workdir)
@@ -4184,6 +4299,7 @@ def main():
         corpus["tfs4"] = tfs4_seeds(workdir)
         corpus["fat"] = fat_seeds(workdir)
         corpus["exfat"] = exfat_seeds(workdir)
+        corpus["ntfs"] = ntfs_seeds(workdir)
         corpus["btkind"] = btkind_seeds()
         corpus["fdt"] = [t for _, t, want in FDT_TREES
                          if want.startswith("r=0")]
@@ -4219,6 +4335,11 @@ def main():
               "%d wrong" % len(wrong))
         for what, why in wrong:
             failures.append(("exfatmodel", what, why))
+        wrong = ntfs_others(mbinaries["ntfs"], workdir)
+        print("  NTFS read against what ntfs-3g wrote and The Sleuth Kit: "
+              "%d wrong" % len(wrong))
+        for what, why in wrong:
+            failures.append(("ntfs", what, why))
         wrong = formats(mbinaries["exfat"], workdir)
         print("  Media made empty against fsck.exfat, fsck.fat and The "
               "Sleuth Kit: %d wrong" % len(wrong))
@@ -4299,7 +4420,8 @@ def main():
         for parser, base in corpus.items():
             crashes = 0
             for i in range(CASES):
-                data = {"fat": mutate_disk, "exfat": mutate_exfat}.get(
+                data = {"fat": mutate_disk, "exfat": mutate_exfat,
+                        "ntfs": mutate_ntfs}.get(
                     parser, mutate)(rng.choice(base), rng)
                 path = os.path.join(workdir, "case.bin")
                 with open(path, "wb") as f:

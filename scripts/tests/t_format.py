@@ -167,8 +167,8 @@ def in_text(work):
     hole(p["small"], 20 << 20)
     hole(p["large"], 64 * GIB)
     with open(p["large"], "r+b") as fh:
-        # NTFS's boot sector, as far as anybody looks who cannot read it
-        fh.write(b"\xEB\x52\x90NTFS    " + bytes(499) + b"\x55\xAA")
+        # BitLocker's boot sector, as far as anybody looks who has no key
+        fh.write(b"\xEB\x58\x90-FVE-FS-" + bytes(499) + b"\x55\xAA")
     hole(p["locked"], 64 << 20)
     good = good and subprocess.run(
         ["mkfs.fat", "-F", "16", "-n", "LOCKED", p["locked"]],
@@ -327,8 +327,8 @@ def text_day(q, p):
         time.sleep(1)
         large = next((v[0] for v in media(q).values() if v[2] == 65536),
                      None)
-    check("a stick of 64 GiB is plugged in, with NTFS on it",
-          large is not None and "NTFS" in q.serial())
+    check("a stick of 64 GiB is plugged in, with BitLocker on it",
+          large is not None and "BitLocker" in q.serial())
     begun = len(q.serial())
     q.type_line("run fmttest %s exfat LARGE" % large)
     out = wait_new(q, begun, "erased, to be exFAT")

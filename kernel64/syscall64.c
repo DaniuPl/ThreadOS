@@ -1034,9 +1034,12 @@ static void handle(struct regs *r)
             int slot = fs_open_mode(cwd, name, (int)(a3 & OPEN64_CREATE),
                                     (uint32_t)a4);
             got = fs_answer(slot < 0 ? -1 : 0);
+            if (slot >= 0)
+                fs_set_errno(0);
             if (slot >= 0 && (a3 & (OPEN64_TRUNC | 8)) &&
-                !fs_can_write(slot)) {
-                fs_set_errno(FS_EACCES);   /* 8: opened for writing */
+                !fs_can_write(slot)) {     /* 8: opened for writing */
+                if (!fs_errno())           /* (or a volume only read) */
+                    fs_set_errno(FS_EACCES);
                 got = fs_answer(-1);
             } else if (slot >= 0 && (a3 & OPEN64_TRUNC) &&
                        fs_truncate(slot) < 0) {

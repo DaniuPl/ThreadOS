@@ -26,7 +26,8 @@ struct vol_entry {
    many. Leaves none mounted. */
 int vol_list(struct vol_info *out, int max);
 /* A file system there that these calls do not read, by its name -
-   "exFAT" (kernel/media.c does), "NTFS" - or 0 */
+   "exFAT", "NTFS" (kernel/media.c does), "BitLocker", which is one that
+   Windows encrypted - or 0 */
 const char *vol_foreign(int disk, uint32_t lba);
 /* 0 mounted, -1 not FAT (or the system's own disk) */
 int vol_mount(int disk, uint32_t lba);

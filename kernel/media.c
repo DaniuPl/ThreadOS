@@ -5,24 +5,27 @@
  * one (Mend). A photo on a card could be copied off it by somebody who
  * knew the commands, and opened by nothing.
  *
- * Here every FAT or exFAT volume on a disk that is not the system's
- * becomes a folder, /media/NAME, for as long as it is plugged in. The file
- * system's front (kernel/fs.c) hands over the calls whose path leads
- * there, or whose slot came from here, and so the viewer, the editor,
- * the terminal and a program's fopen() work on a card without knowing
+ * Here every FAT, exFAT or NTFS volume on a disk that is not the
+ * system's becomes a folder, /media/NAME, for as long as it is plugged
+ * in. NTFS is only read, and for that reason one on the system's own
+ * disk is here too: it is where Windows is, of somebody who has both,
+ * and no slip of the mouse can do it harm. The file system's front
+ * (kernel/fs.c) hands over the calls whose path leads there, or whose
+ * slot came from here, and so the viewer, the editor, the terminal and a
+ * program's fopen() work on a card without knowing
  * that they do.
  *
- * Which of the two a volume is, only its driver knows (medfs.h). What
- * stands in for inodes: neither has any, a file is known by where
- * its directory entry is. A slot is one of the nodes below - a file
- * held open, or a directory somebody stands in - and a node is found
- * again by its entry's place, so two programs with one file open share
- * its size and what is not written yet. A node nobody holds any more
- * stays until its place is needed, because opening the same file again
- * is what usually comes next.
+ * Which of the three a volume is, only its driver knows (medfs.h). What
+ * stands in for inodes: FAT and exFAT have none, a file is known by where
+ * its directory entry is (and on NTFS by its number). A slot is one of
+ * the nodes below - a file held open, or a directory somebody stands in -
+ * and a node is found again by its entry's place, so two programs with
+ * one file open share its size and what is not written yet. A node
+ * nobody holds any more stays until its place is needed, because opening
+ * the same file again is what usually comes next.
  *
- * Everything is done under FAT's lock (fat_hold), exFAT's work as well,
- * which a call here takes and lets go of. A stick answers in
+ * Everything is done under FAT's lock (fat_hold), the others' work as
+ * well, which a call here takes and lets go of. A stick answers in
  * milliseconds and the lock sleeps, so the rest of the system runs on.
  * The order is always this lock, then the file system's, never the
  * other way: the front calls here holding nothing.
@@ -34,9 +37,10 @@
  * and plugged in again it is a new volume: another machine may have
  * written it meanwhile.
  *
- * Neither keeps owners or permissions. What is on a stick belongs
- * to whoever has it in their hand, so the account asking owns it all;
- * a file marked read-only is one that is not written to.
+ * FAT and exFAT keep no owners or permissions, and those NTFS keeps are
+ * of accounts on another system. What is on a stick belongs to whoever
+ * has it in their hand, so the account asking owns it all; a file marked
+ * read-only is one that is not written to.
  */
 
 #include "include/media.h"
@@ -65,9 +69,10 @@ static struct volume {
     uint32_t lba, serial;
     uint32_t id;                 /* for inode numbers: never the same twice */
     int unflushed;               /* written since the device's cache was */
-    uint64_t bytes;
+    uint64_t bytes, free;        /* free = ~0 while not counted; kept here
+                                    only when it cannot change */
     char name[24];
-    char kind[8];
+    char kind[16];
 } vols[VOLS];
 
 static struct node {
@@ -88,6 +93,7 @@ static uint64_t touches;
 static uint32_t looked;          /* blk_changes() when the disks were looked at */
 static uint32_t written;         /* fat_changes(), the same */
 static uint32_t scanned[BLK_MAX];    /* each disk's turn that was looked at */
+static int scanned_as[BLK_MAX];      /* and whether it was the system's then */
 
 static int fail(int e)
 {
@@ -104,16 +110,28 @@ static int removable(int disk)
 
 /* The system's own disk is not a medium. Neither is the one it would
    be installed to: on a start to install, nothing is mounted, and
-   nothing of that computer is to be written to by a slip of the mouse. */
+   nothing of that computer is to be written to by a slip of the mouse.
+   (What can only be read is shown from there as well: add_volume.) */
 static int systems(int disk)
 {
     return disk == fs_disk() || (disk == blk_current() && !removable(disk));
 }
 
-/* What stands in for a name on a volume that was never given one */
-static const char *plain_name(int disk)
+static const struct med_entry top = { .is_dir = 1, .root = 1 };
+
+/* Whether the volume turned to has that in its root */
+static int has(const struct med_fs *fs, const char *name)
 {
-    return blk_is_card(disk) ? "SD" : blk_is_usb(disk) ? "USB" : "DISK";
+    struct med_entry e;
+    return fs->look(&top, name, &e) == 1;
+}
+
+/* What stands in for a name on a volume that was never given one, which
+   is what the disk Windows is on comes as */
+static const char *plain_name(const struct volume *v)
+{
+    return blk_is_card(v->disk) ? "SD" : blk_is_usb(v->disk) ? "USB" :
+           v->fs == &med_ntfs && has(v->fs, "Windows") ? "Windows" : "DISK";
 }
 
 static int name_taken(const char *name)
@@ -130,7 +148,7 @@ static void name_volume(struct volume *v, const char *label)
     uint32_t n = 0;
 
     if (!label[0] || !strcmp(label, ".") || !strcmp(label, ".."))
-        label = plain_name(v->disk);
+        label = plain_name(v);
     while (label[n] && n < sizeof(name) - 3) {
         name[n] = label[n];
         n++;
@@ -156,6 +174,9 @@ static void name_volume(struct volume *v, const char *label)
 static void add_volume(int disk, uint32_t lba, uint64_t sectors, int blank)
 {
     int i;
+    for (i = 0; i < VOLS; i++)
+        if (vols[i].used && vols[i].disk == disk && vols[i].lba == lba)
+            return;              /* (the disk is looked at again) */
     for (i = 0; i < VOLS && vols[i].used; i++)
         ;
     if (i == VOLS)
@@ -164,14 +185,27 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors, int blank)
     struct volume *v = &vols[i];
     char label[36] = "";
     const char *kind = blank ? "" : vol_foreign(disk, lba);
+    int locked = kind && !strcmp(kind, "BitLocker");
 
+    /* Of the system's own disk, what cannot be written to: NTFS, and
+       that there is one which is encrypted, or somebody would wonder
+       where their Windows is */
+    if (systems(disk) && !locked && !(kind && !strcmp(kind, "NTFS")))
+        return;
     memset(v, 0, sizeof(*v));
     v->disk = disk;
     v->turn = blk_turn(disk);
     v->lba = lba;
+    v->free = ~0ull;
     const struct med_fs *fs = !kind ? &med_fat :
-                              !strcmp(kind, "exFAT") ? &med_exfat : 0;
+                              !strcmp(kind, "exFAT") ? &med_exfat :
+                              !strcmp(kind, "NTFS") ? &med_ntfs : 0;
     if (fs && fs->turn_to(disk, lba)) {
+        /* What starts Windows, on a small volume of its own next to it,
+           is for nobody to look into - as with the EFI partition */
+        if (!removable(disk) && fs == &med_ntfs && has(fs, "bootmgr") &&
+            !has(fs, "Windows"))
+            return;
         v->fs = fs;
         v->serial = fs->serial();
         v->bytes = fs->bytes();
@@ -179,7 +213,7 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors, int blank)
         fs->name(label);
     } else {
         /* (one that is there and cannot be read is worth saying too) */
-        if (!kind || !removable(disk))
+        if (!kind || (!removable(disk) && !locked))
             return;
         v->bytes = sectors * 512;
     }
@@ -190,8 +224,9 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors, int blank)
     v->id = ++volume_ids;
     v->used = 1;
     if (v->fs)
-        printk("[ OK ] %s: %s, %u MB, is /media/%s\n", blk_name_of(disk),
-               v->kind, (uint32_t)(v->bytes >> 20), v->name);
+        printk("[ OK ] %s: %s, %u MB, is /media/%s%s\n", blk_name_of(disk),
+               v->kind, (uint32_t)(v->bytes >> 20), v->name,
+               v->fs->read_only ? ", to be read only" : "");
     else if (blank)
         printk("[ -- ] %s: %u MB, with no format known here\n",
                blk_name_of(disk), (uint32_t)(v->bytes >> 20));
@@ -227,7 +262,8 @@ static void scan(int disk)
         /* The partition a computer starts from is no place for
            anybody's files - on a disk of its own. A stick made to start
            computers often has no other. */
-        if (!removable(disk) && !strcmp(pt[i].kind, "EFI (ESP)"))
+        if (!removable(disk) && (!strcmp(pt[i].kind, "EFI (ESP)") ||
+                                 !strcmp(pt[i].kind, "Windows recovery")))
             continue;
         add_volume(disk, (uint32_t)pt[i].start, pt[i].sectors, 0);
     }
@@ -316,6 +352,13 @@ static void discard(struct node *n)
     kfree(n->path);
     n->path = 0;
     n->used = 0;
+}
+
+/* Why this may not be written to, or 0 */
+static int refused(int vol, const struct med_entry *e)
+{
+    return vols[vol].fs->read_only ? FS_EROFS :
+           e && e->read_only ? FS_EACCES : 0;
 }
 
 /* A node for the thing at 'path' - the one it has, or a new one in the
@@ -423,7 +466,8 @@ static void look(void)
         looked = now;
         for (int i = 0; i < VOLS; i++)
             if (vols[i].used && (blk_turn(vols[i].disk) != vols[i].turn ||
-                                 systems(vols[i].disk))) {
+                                 (systems(vols[i].disk) && vols[i].fs &&
+                                  !vols[i].fs->read_only))) {
                 int lost = vols[i].fs &&
                            vols[i].fs->let_go(vols[i].disk, vols[i].lba, 0);
                 printk("[ -- ] /media/%s is gone%s\n", vols[i].name,
@@ -432,9 +476,10 @@ static void look(void)
             }
         for (int d = 0; d < blk_count() && d < BLK_MAX; d++) {
             uint32_t turn = blk_turn(d);
-            if (!turn || turn == scanned[d] || systems(d))
+            if (!turn || (turn == scanned[d] && systems(d) == scanned_as[d]))
                 continue;
             scanned[d] = turn;
+            scanned_as[d] = systems(d);
             scan(d);
         }
     }
@@ -708,6 +753,8 @@ static void describe(int vol, int root, const struct med_entry *e,
         st->size = e->size;
         st->blocks512 = (e->size + 511) / 512;
     }
+    if (vol >= 0 && vols[vol].fs->read_only)
+        st->mode = 0555;
     if (vol >= 0 && !root)
         st->atime = st->mtime = st->ctime = when(e);
 }
@@ -752,10 +799,13 @@ int64_t media_size(int slot)
 
 int media_access(const char *path, int mode)
 {
-    struct fs_stat st;
-    if (media_stat_path(path, &st) < 0)
+    struct spot s;
+    if (!enter())
         return -1;
-    return (mode & 2) && !(st.mode & 0200) ? fail(FS_EACCES) : 0;
+    if (find(path, &s, 0) != 1)
+        return leave(-1);
+    int why = (mode & 2) && s.vol >= 0 ? refused(s.vol, &s.e) : 0;
+    return leave(why ? fail(why) : 0);
 }
 
 int media_getpath(int slot, char *buf, uint32_t cap)
@@ -791,6 +841,8 @@ int media_open(const char *path, int create)
     if (r == 1 && s.vol < 0)
         return leave(fail(FS_EISDIR));
     if (r == 0 && create) {
+        if (refused(s.vol, 0))
+            return leave(fail(refused(s.vol, 0)));
         fs_set_errno(0);
         r = vols[s.vol].fs->make(&s.dir, s.name, 0, &s.e);
         if (r < 0)
@@ -811,6 +863,8 @@ int media_mkdir(const char *path)
     if (r == 1)
         return leave(fail(FS_EEXIST));
     if (r == 0) {
+        if (refused(s.vol, 0))
+            return leave(fail(refused(s.vol, 0)));
         fs_set_errno(0);
         r = vols[s.vol].fs->make(&s.dir, s.name, 1, &s.e);
         if (r < 0)
@@ -881,6 +935,8 @@ int media_unlink(const char *path)
         return leave(-1);
     if (s.vol < 0 || s.root)
         return leave(fail(FS_EPERM));    /* it goes when it is pulled out */
+    if (refused(s.vol, 0))
+        return leave(fail(refused(s.vol, 0)));
     if (s.e.is_dir && !vols[s.vol].fs->empty(&s.e))
         return leave(fail(FS_ENOTEMPTY));
     return leave(take(&s));
@@ -923,6 +979,8 @@ int media_rename(const char *from, const char *to)
         return leave(-1);
     if (b.vol != a.vol)
         return leave(fail(FS_EXDEV));
+    if (refused(a.vol, 0))
+        return leave(fail(refused(a.vol, 0)));
     if (b.within)
         return leave(fail(FS_EINVAL));   /* into itself */
     int same = r == 1 && a.e.at[0] == b.e.at[0] && a.e.at_off == b.e.at_off;
@@ -1029,7 +1087,9 @@ int media_can_write(int slot)
     if (!enter())
         return 0;
     struct node *n = file_at(slot);
-    return leave(n && !n->e.read_only);
+    if (n && refused(n->vol, &n->e))
+        fail(refused(n->vol, &n->e));
+    return leave(n && !refused(n->vol, &n->e));
 }
 
 int media_read_at(int slot, uint64_t off, void *buf, uint32_t len)
@@ -1052,8 +1112,8 @@ int media_write_at(int slot, uint64_t off, const void *buf, uint32_t len)
     struct node *n = file_at(slot);
     if (!n)
         return leave(-1);
-    if (n->e.read_only)
-        return leave(fail(FS_EACCES));
+    if (refused(n->vol, &n->e))
+        return leave(fail(refused(n->vol, &n->e)));
     int r = fs_of(n)->write(&n->f, off, buf, len);
     wrote(n->vol);
     return leave(r < 0 ? fail(-r) : r);
@@ -1066,8 +1126,8 @@ int media_truncate_to(int slot, uint64_t size)
     struct node *n = file_at(slot);
     if (!n)
         return leave(-1);
-    if (n->e.read_only)
-        return leave(fail(FS_EACCES));
+    if (refused(n->vol, &n->e))
+        return leave(fail(refused(n->vol, &n->e)));
     int r = fs_of(n)->size(&n->f, size);
     n->e.clus = n->f.clus;       /* (its entry was changed there and then) */
     wrote(n->vol);
@@ -1080,6 +1140,8 @@ static int set_time(struct node *n, int64_t mtime)
     uint8_t cs;
     if (mtime == FS_TIME_OMIT)
         return 0;
+    if (refused(n->vol, 0))
+        return fail(refused(n->vol, 0));
     if (settle(n) < 0)           /* writing its entry later would stamp it */
         return -1;
     if (mtime == FS_TIME_NOW) {
@@ -1111,6 +1173,8 @@ int media_utimes(const char *path, int64_t mtime)
         return -1;
     if (find(path, &s, 0) != 1)
         return leave(-1);
+    if (s.vol >= 0 && refused(s.vol, 0))
+        return leave(fail(refused(s.vol, 0)));
     if (s.vol < 0 || s.e.is_dir)
         return leave(0);         /* taken, and kept nowhere */
     struct node *n = node_for(s.vol, 0, &s.e, path);
@@ -1268,8 +1332,16 @@ int media_info(int index, struct media_info *out, int count)
         now.medium_bytes = blk_sectors_of(v->disk) * 512ull;
         now.medium = removable(v->disk) ? v->turn : 0;
         now.is_card = blk_is_card(v->disk) != 0;
-        if (v->fs && on(i) && (count || v->fs->free_known()))
+        now.read_only = v->fs && v->fs->read_only;
+        if (now.read_only) {
+            /* Files asks twice a second about each, and the NTFS driver
+               knows one at a time: it is asked once */
+            if (count && v->free == ~0ull && on(i))
+                v->free = v->fs->free_bytes();
+            now.free = v->free;
+        } else if (v->fs && on(i) && (count || v->fs->free_known())) {
             now.free = v->fs->free_bytes();
+        }
         said[index] = now;
         nsaid = index + 1 > nsaid ? index + 1 : nsaid;
         leave(0);

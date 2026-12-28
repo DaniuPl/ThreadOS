@@ -430,9 +430,11 @@ what bringing one in involves.
   sticks, and SD cards in readers that follow the SD Host Controller
   standard. A stick or card with FAT or exFAT (what cards of 64 GB and
   more come with) that is plugged in is the folder `/media/NAME` for
-  every program and a place in Files; NTFS is named, but not read.
-  The right button on it there, or Format in the menu, makes it empty,
-  as FAT32 or exFAT.
+  every program and a place in Files. The right button on it there, or
+  Format in the menu, makes it empty, as FAT32 or exFAT. The disks of
+  Windows (NTFS) are there as well, to be read and never written, also
+  when Windows is on the same disk as the system; one that BitLocker
+  encrypted is named, but not opened.
 - **Network and security:**
   - ARP, IPv4, ICMP, UDP, TCP, DHCP and DNS
   - TLS 1.3 with X.509 validation

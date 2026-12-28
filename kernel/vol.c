@@ -83,7 +83,8 @@ const char *vol_foreign(int disk, uint32_t lba)
         sect[511] != 0xAA)
         return 0;
     return !memcmp(sect + 3, "EXFAT   ", 8) ? "exFAT" :
-           !memcmp(sect + 3, "NTFS    ", 8) ? "NTFS" : 0;
+           !memcmp(sect + 3, "NTFS    ", 8) ? "NTFS" :
+           !memcmp(sect + 3, "-FVE-FS-", 8) ? "BitLocker" : 0;
 }
 
 int vol_mount(int disk, uint32_t lba)

@@ -1,6 +1,6 @@
-/* The file systems of sticks and cards - kernel/fat.c and
- * kernel/rust/exfat.rs, both behind kernel/medfs.c - against damaged
- * volumes, and against a model
+/* The file systems of sticks and cards - kernel/fat.c,
+ * kernel/rust/exfat.rs and ntfs.rs, all behind kernel/medfs.c - against
+ * damaged volumes, and against a model
  *
  * A stick or a memory card is somebody else's writing, and since such a
  * volume is opened by nothing more than being plugged in (/media,
@@ -13,7 +13,9 @@
  * there is walked - directories, long names, files at their start, in
  * their middle and at their end - and then it is written: files and
  * folders made, filled, cut, moved and removed, on tables and
- * directories that are as damaged as the rest. The sanitizers watch
+ * directories that are as damaged as the rest (except NTFS, on which
+ * nothing may be written: then a write is what ends it). The sanitizers
+ * watch
  * every read and write of the C part, and Rust's own checks end the
  * program in the other; a mount that fails is a fine answer.
  *
@@ -39,8 +41,9 @@
  *   medfs_harness --rename <image>
  *   medfs_harness --remove <image>
  *
- * say what is on a volume made by somebody else, give every file and
- * folder on it another name, and take them all away.
+ * say what is on a volume made by somebody else - each file looked up by
+ * its name and read through in pieces of any length - give every file
+ * and folder on it another name, and take them all away.
  *
  *   medfs_harness --format <fat32|exfat> <name> <stick|card> <write> <image>
  *
@@ -75,7 +78,7 @@ static struct {
     uint32_t turn;
 } disks[DISKS];
 static uint64_t reads, writes, cut_at;
-static int is_card, formatting;
+static int is_card, formatting, only_read;
 static void cut_off(void);
 
 int blk_present(void) { return 1; }
@@ -121,6 +124,8 @@ int blk_read_on(int d, uint32_t lba, uint32_t n, void *buf)
 
 int blk_write_on(int d, uint32_t lba, uint32_t n, const void *buf)
 {
+    if (only_read)
+        abort();
     if (d < 0 || d >= DISKS || !disks[d].at || !n ||
         ((uint64_t)lba + n) * 512 > disks[d].len)
         return -1;
@@ -238,8 +243,9 @@ static void damaged(void)
         fat_unlink("/EFI/THREADOS/boot.cfg");
         fat_umount();
     } else {
-        fs = &med_exfat;
+        fs = med_exfat.turn_to(0, 0) ? &med_exfat : &med_ntfs;
     }
+    only_read = fs->read_only;
     if (fs->turn_to(0, 0)) {
         walk(fs, &top, 0);
         fs->name(name);
@@ -665,15 +671,21 @@ static void one(int full)
     }
 }
 
-static uint32_t crc(const unsigned char *p, uint32_t n)
+/* (what comes after bytes whose sum is 'c', which for none is 0) */
+static uint32_t crc_on(uint32_t c, const unsigned char *p, uint32_t n)
 {
-    uint32_t c = 0xFFFFFFFFu;
+    c = ~c;
     while (n--) {
         c ^= *p++;
         for (int i = 0; i < 8; i++)
             c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0);
     }
     return ~c;
+}
+
+static uint32_t crc(const unsigned char *p, uint32_t n)
+{
+    return crc_on(0, p, n);
 }
 
 static void say_path(int n)
@@ -785,12 +797,27 @@ static int each(const struct med_fs *fs, const struct med_entry *dir,
             return -1;
         fs->file_of(&e, &f);
         if (how == 'l') {
-            static unsigned char all[1 << 20];
-            k = e.is_dir ? 0 : fs->read(&f, 0, all, sizeof(all));
-            if (k < 0)
+            /* (its name finds it, and nothing else) */
+            if (fs->look(dir, e.name, &now) != 1 || now.at[0] != e.at[0] ||
+                now.at_off != e.at_off || now.is_dir != e.is_dir)
                 return -1;
-            printf("%s 0 %d %08x %s\n", e.is_dir ? "dir" : "file", k,
-                   crc(all, (uint32_t)k), path);
+            fs->file_of(&now, &f);
+            uint64_t at = 0;
+            uint32_t sum = 0;
+            for (k = 0; !e.is_dir; at += (uint32_t)k) {
+                k = fs->read(&f, at, buf, 1 + rnd(rnd(3) ? 5000 : 70000));
+                if (k <= 0)
+                    break;
+                sum = crc_on(sum, buf, (uint32_t)k);
+            }
+            if (k == -FS_EACCES || k == -FS_ENOSYS)
+                printf("no %d %llu 0 %s\n", -k,
+                       (unsigned long long)now.size, path);
+            else if (k < 0 || (!e.is_dir && at != now.size))
+                return -1;
+            else
+                printf("%s 0 %llu %08x %s\n", e.is_dir ? "dir" : "file",
+                       (unsigned long long)at, sum, path);
         } else if (how == 'd') {
             if ((e.is_dir && !fs->empty(&e)) || fs->take(dir, &e) < 0)
                 return -1;
@@ -811,7 +838,9 @@ static int sound(char how)
     const struct med_fs *fs = &med_fat;
     fat_hold();
     if (!fs->turn_to(0, 0))
-        fs = &med_exfat;
+        fs = med_exfat.turn_to(0, 0) ? &med_exfat : &med_ntfs;
+    only_read = fs->read_only;
+    state = 88172645463325252ull;
     int r = fs->turn_to(0, 0) ? each(fs, &top, "", how) : -1;
     if (fs->let_go(0, 0, 1))
         r = -1;

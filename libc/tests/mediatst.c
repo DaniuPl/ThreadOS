@@ -2,8 +2,9 @@
  *
  * t_media puts volumes made by mkfs.fat and mtools into a machine, runs
  * this on them, and then takes them out and has fsck.fat and mtools say
- * what is there; t_exfat does the same with exFAT, and other judges.
- * Nothing below knows which of the two it is on: it is open, read,
+ * what is there; t_exfat does the same with exFAT, and other judges, and
+ * t_ntfs with NTFS as far as that goes: it is only read.
+ * Nothing below knows which of them it is on: it is open, read,
  * write, rename and the rest, which is what /media is for.
  *
  *   mediatst list DIR          every file below DIR: its size, the CRC of
@@ -15,6 +16,9 @@
  *   mediatst copy FROM TO      a file, 4 KiB at a time
  *   mediatst far FILE          a file of more than 4 GiB, read and written
  *                              where a number of 32 bits does not reach
+ *   mediatst sealed DIR HOME   every way there is to change a volume that
+ *                              is only read: DIR has to have the file
+ *                              hello.txt and the folder Users in it
  *   mediatst hold FILE         writes to a file until that fails, for the
  *                              stick to be pulled out meanwhile
  */
@@ -418,6 +422,77 @@ static long now_ms(void)
 	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+/* Refused, and with the one answer that says why: a program told "no
+   permission" would send its user looking for whose the file is */
+#define ROFS(what, call) (errno = 0, \
+	CHECK(what, (call) == -1 && errno == EROFS))
+
+static void sealed(const char *top, const char *home)
+{
+	char buf[64], was[64], other[600];
+	struct stat st, now;
+	int fd;
+
+	CHECK("the volume can be entered", chdir(top) == 0);
+	fd = open("hello.txt", O_RDONLY);
+	int n = (int)read(fd, was, sizeof(was));
+	CHECK("a file on it opens, for reading", fd >= 0 && n > 0 &&
+	      fstat(fd, &st) == 0 && st.st_size == n);
+	CHECK("and shows itself as one nobody may write to",
+	      !(st.st_mode & 0222) && stat("Users", &now) == 0 &&
+	      S_ISDIR(now.st_mode) && !(now.st_mode & 0222));
+	void *m = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0);
+	CHECK("it can be mapped", m != MAP_FAILED && !memcmp(m, was, n));
+	/* (EACCES on Linux: the file was not opened for writing. ThreadOS
+	   maps no volume for that, sealed or not, and says ENODEV) */
+	errno = 0;
+	CHECK("but not to be written through",
+	      mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) ==
+	      MAP_FAILED && (errno == EACCES || errno == ENODEV));
+	CHECK("asked beforehand, it may be read", access("hello.txt", R_OK) == 0);
+	ROFS("and not written", access("hello.txt", W_OK));
+	ROFS("nor may the folder", access("Users", W_OK));
+	ROFS("open for writing", open("hello.txt", O_WRONLY));
+	ROFS("open for both", open("hello.txt", O_RDWR));
+	ROFS("open to be cut", open("hello.txt", O_WRONLY | O_TRUNC));
+	int again = open("hello.txt", O_RDONLY | O_CREAT, 0644);
+	CHECK("open or make, of one that is there: opened", again >= 0);
+	close(again);
+	ROFS("a new file", open("new.txt", O_WRONLY | O_CREAT, 0644));
+	ROFS("a new file further down", open("Users/new.txt",
+	                                    O_WRONLY | O_CREAT | O_EXCL, 0644));
+	ROFS("a new folder", mkdir("new", 0755));
+	errno = 0;
+	CHECK("a folder that is there already: that",
+	      mkdir("Users", 0755) == -1 && errno == EEXIST);
+	ROFS("another name", rename("hello.txt", "bye.txt"));
+	ROFS("another place", rename("hello.txt", "Users/hello.txt"));
+	ROFS("a file taken away", unlink("hello.txt"));
+	ROFS("a folder taken away", rmdir("Users"));
+	struct timespec t[2] = { { 1000000000, 0 }, { 1000000000, 0 } };
+	ROFS("another time", utimensat(AT_FDCWD, "hello.txt", t, 0));
+	ROFS("another time, of the open file", futimens(fd, t));
+	errno = 0;
+	snprintf(other, sizeof(other), "%s/hello.txt", home);
+	CHECK("moved to the system's disk: not by a rename",
+	      rename("hello.txt", other) == -1 && errno == EXDEV);
+	CHECK("what is not there is not there",
+	      open("none.txt", O_WRONLY) == -1 && errno == ENOENT);
+
+	CHECK("and all is as it was", fstat(fd, &now) == 0 &&
+	      now.st_size == st.st_size && now.st_mtime == st.st_mtime &&
+	      pread(fd, buf, sizeof(buf), 0) == n && !memcmp(buf, was, n) &&
+	      stat("new.txt", &now) == -1 && stat("new", &now) == -1 &&
+	      stat("bye.txt", &now) == -1 && stat("Users/new.txt", &now) == -1);
+	close(fd);
+
+	copy("hello.txt", other);
+	fd = open(other, O_RDWR);
+	CHECK("copied off it, it is a file like any other", fd >= 0 &&
+	      pread(fd, buf, sizeof(buf), 0) == n && !memcmp(buf, was, n) &&
+	      pwrite(fd, "J", 1, 0) == 1 && close(fd) == 0 && unlink(other) == 0);
+}
+
 static void hold(const char *path)
 {
 	static char buf[4096];
@@ -468,6 +543,8 @@ int main(int argc, char **argv)
 		copy(top, argv[3]);
 	else if (!strcmp(what, "far"))
 		far(top);
+	else if (!strcmp(what, "sealed") && argc > 3)
+		sealed(top, argv[3]);
 	else if (!strcmp(what, "hold"))
 		hold(top);
 	printf("[media] %s done, %d failed\n", what, failures);

@@ -180,7 +180,7 @@ real. Use a separate `BUILD=` directory for experiments.
 | A laptop's firmware | `kernel/power.c` (ACPICA, the battery, the power button), `kernel/ec.c` (the embedded controller), `kernel/backlight.c` (how bright, and its keys) with `kernel/rust/intelbl.rs` (Intel's pulse); models for the tests in `scripts/ecmodel.py` and `panelmodel.py`, ASL and tables through `scripts/firmware.py` |
 | Desktop / compositor | `kernel/desktop.c`, `kernel/gfx.c`, `kernel/uitext.c` |
 | GUI widget kit for programs | `user/ugui.h`, `user/udraw.h` |
-| Filesystem (TFS3) | `kernel/fs.c`; FAT in `kernel/fat.c`, exFAT in `kernel/rust/exfat.rs`, both behind the calls of `kernel/include/medfs.h`; sticks and cards as `/media/NAME` in `kernel/media.c`, made empty by `kernel/format.c` (`kernel/rust/mkexfat.rs`) for `user/gformat.c` |
+| Filesystem (TFS3) | `kernel/fs.c`; FAT in `kernel/fat.c`, exFAT in `kernel/rust/exfat.rs`, NTFS (only read) in `kernel/rust/ntfs.rs`, all three behind the calls of `kernel/include/medfs.h`; sticks and cards as `/media/NAME` in `kernel/media.c`, made empty by `kernel/format.c` (`kernel/rust/mkexfat.rs`) for `user/gformat.c` |
 | Installer, boot entries | `kernel/install.c`, `kernel64/efirt.c`, `user/ginstal.c` |
 | UEFI loader | `boot/efi/efiboot.c` |
 | Updates | `user/update.c`, `scripts/mkupdate.py`, `.github/workflows/release.yml` |

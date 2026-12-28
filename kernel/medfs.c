@@ -1,6 +1,6 @@
-/* The two file systems of sticks and cards, behind one table of calls
- * (kernel/include/medfs.h). exFAT's driver was written to it; FAT's is
- * older, works for the installer as well, and is given and asked for
+/* The file systems of sticks, cards and other people's disks, behind one
+ * table of calls (kernel/include/medfs.h). exFAT's and NTFS's drivers
+ * were written to it; FAT's is older, works for the installer as well, and is given and asked for
  * its own structures here.
  */
 
@@ -8,6 +8,7 @@
 #include "include/exfat.h"
 #include "include/fat.h"
 #include "include/fs.h"
+#include "include/ntfs.h"
 #include "include/string.h"
 
 /* --- FAT ------------------------------------------------------------------- */
@@ -254,4 +255,95 @@ const struct med_fs med_exfat = {
     .free = exfat_free, .move = exfat_moves, .file_of = exfat_file_of,
     .read = exfat_read, .write = exfat_write, .size = exfat_size,
     .sync = exfat_sync, .set_time = exfat_set_time,
+};
+
+/* --- NTFS ------------------------------------------------------------------ */
+
+static const char *ntfs_kind(void)
+{
+    return "NTFS";
+}
+
+static int ntfs_lets_go(int disk, uint32_t lba, int write)
+{
+    (void)write;
+    ntfs_let_go(disk, lba);
+    return 0;
+}
+
+static int ntfs_settles(void)
+{
+    return 0;
+}
+
+/* It is only read. kernel/media.c knows and does not ask; these answer
+   it if it ever does. */
+static int ntfs_empties(const struct med_entry *dir)
+{
+    (void)dir;
+    return 0;
+}
+
+static int ntfs_makes(const struct med_entry *dir, const char *name,
+                      int is_dir, struct med_entry *out)
+{
+    (void)dir; (void)name; (void)is_dir; (void)out;
+    return -FS_EROFS;
+}
+
+static int ntfs_takes(const struct med_entry *dir, const struct med_entry *e)
+{
+    (void)dir; (void)e;
+    return -FS_EROFS;
+}
+
+static void ntfs_frees(struct med_file *f)
+{
+    (void)f;
+}
+
+static int ntfs_moves(const struct med_entry *dir, const struct med_entry *e,
+                      const struct med_entry *to, const char *name,
+                      struct med_entry *out)
+{
+    (void)dir; (void)e; (void)to; (void)name; (void)out;
+    return -FS_EROFS;
+}
+
+static int ntfs_writes(struct med_file *f, uint64_t off, const void *buf,
+                       uint32_t len)
+{
+    (void)f; (void)off; (void)buf; (void)len;
+    return -FS_EROFS;
+}
+
+static int ntfs_sizes(struct med_file *f, uint64_t size)
+{
+    (void)f; (void)size;
+    return -FS_EROFS;
+}
+
+static int ntfs_syncs(struct med_file *f)
+{
+    (void)f;
+    return -FS_EROFS;
+}
+
+static int ntfs_times(const struct med_file *f, uint16_t date, uint16_t time,
+                      uint8_t cs)
+{
+    (void)f; (void)date; (void)time; (void)cs;
+    return -FS_EROFS;
+}
+
+const struct med_fs med_ntfs = {
+    .read_only = 1,
+    .turn_to = ntfs_turn_to, .let_go = ntfs_lets_go, .settle = ntfs_settles,
+    .kind = ntfs_kind, .name = ntfs_label, .serial = ntfs_serial,
+    .bytes = ntfs_bytes, .free_bytes = ntfs_free_bytes,
+    .free_known = ntfs_free_known, .next = ntfs_next, .look = ntfs_look,
+    .empty = ntfs_empties, .make = ntfs_makes, .take = ntfs_takes,
+    .free = ntfs_frees, .move = ntfs_moves, .file_of = ntfs_file_of,
+    .read = ntfs_read, .write = ntfs_writes, .size = ntfs_sizes,
+    .sync = ntfs_syncs, .set_time = ntfs_times,
 };

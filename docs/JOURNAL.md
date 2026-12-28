@@ -16984,3 +16984,46 @@ works and is checked by `make test`.
       changes.
       scale fails without this, on this kernel; before, whether it did was
       a matter of some thirty kilobytes of kernel more or less.
+- [x] **The disks of Windows** (kernel/rust/ntfs.rs, kernel/media.c,
+      user/gfiles.c)
+      Somebody who puts this system next to Windows has their photos and
+      papers on a volume it could only name: "NTFS, which cannot be read
+      here". Now it is a folder under /media and a place in Files like
+      any stick, and that also for the part of the system's own disk
+      Windows is on. Without a name of its own - the usual case - it is
+      called Windows.
+      It is read and never written, on purpose. NTFS keeps a journal, and
+      Windows, asleep or shut down the fast way, keeps in its memory
+      image what it believes the disk to say; a driver that writes there
+      has to be right about all of it, and one that only reads can harm
+      nothing. So there is no code that writes: every attempt is answered
+      EROFS, "read-only file system", and Files says so before it asks
+      for a name or a yes.
+      What it reads: files in the table's own record and in thousands of
+      pieces, with holes, with an end that was never written, compressed
+      (LZNT1), with their list of parts in other records; folders as the
+      B-trees they are, a name found by the volume's own table of capital
+      letters; sectors of 4 KiB and clusters up to 2 MiB. What it says no
+      to: files encrypted by Windows, those it compacted in a newer way,
+      and those that are only a promise of one in a cloud. Partitions
+      that start or repair Windows are left out, and one that BitLocker
+      encrypted is named as that.
+      Times are shown as the volume has them, in UTC.
+      The two drivers in Rust now share what they had in common
+      (kernel/rust/medfs.rs).
+      t_ntfs: a laptop's disk with Windows and this system on it, an
+      older disk and a stick, filled through the library of ntfs-3g; every
+      name, size, time and byte compared, every way there is to change
+      something refused, and not one byte of the three disks another
+      afterwards. What the answers should be was asked of Linux first,
+      by the same program on a volume mounted read only. On the host
+      (scripts/fuzz_parsers.py): volumes of six shapes against what was
+      written and against The Sleuth Kit, and damaged ones. Two drivers
+      broken on purpose showed that the test had a hole: the library
+      cannot leave a file with an end that was never written, so there
+      was none, and a driver that gave out what somebody else had left in
+      those clusters passed. Now the test writes such files itself.
+      Tried by hand on a volume Windows XP itself had written, from a
+      public collection of disk images: every file as ntfscat has it.
+      Found on the way: a damaged file that claims to be an exabyte long
+      was given out as an exabyte of zeros. It is refused now.

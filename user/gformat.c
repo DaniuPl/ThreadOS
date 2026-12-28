@@ -42,7 +42,7 @@ struct medium {
     uint32_t id;
     uint64_t bytes;
     int is_card;
-    char kind[8];                /* of its first volume; "" = nothing known */
+    char kind[16];               /* of its first volume; "" = nothing known */
     char name[24];
     char names[96];              /* every volume on it */
     char row[96];

@@ -431,6 +431,18 @@ static int vol_at(const char *path)
     return -1;
 }
 
+/* Whether nothing here can be changed: a disk of Windows's own, which is
+   only read. Said before anything is asked or begun, and not after a
+   name was typed. */
+static int only_read(void)
+{
+    int on = vol_at(here);
+    if (on < 0 || !vols[on].read_only)
+        return 0;
+    ecopy(note, "this disk can only be read", sizeof(note));
+    return 1;
+}
+
 static void say_unreadable(const char *name, const char *kind)
 {
     int pl = ulocale_language_polish(), p;
@@ -443,7 +455,7 @@ static void say_unreadable(const char *name, const char *kind)
     }
     ecopy(note + p, pl ? " ma format " : " is ", 16);
     p += slen(note + p);
-    ecopy(note + p, kind, 9);
+    ecopy(note + p, kind, 16);
     p += slen(note + p);
     ecopy(note + p, pl ? ", którego system jeszcze nie czyta"
                        : ", which cannot be read yet", 48);
@@ -1405,6 +1417,8 @@ static void restore_chosen(void)
    Trash itself, and from a stick, which has none, it deletes it. */
 static void delete_chosen(void)
 {
+    if (only_read())
+        return;
     if (chosen < 0 || chosen >= count) {
         ecopy(note, "no file picked", sizeof(note));
         return;
@@ -1529,7 +1543,7 @@ static void rename_to(const char *what)
 
 static void make_folder(const char *what)
 {
-    if (!what[0])
+    if (!what[0] || only_read())
         return;
     if (!name_fits(what, here)) {
         ecopy(note, bad_name, sizeof(note));
@@ -1547,6 +1561,8 @@ static void make_folder(const char *what)
 static void make_desktop_file(void)
 {
     char name[NAME_LEN];
+    if (only_read())
+        return;
     if (!free_name(name, "New Text File.txt")) {
         ecopy(note, "cannot choose a new file name", sizeof(note));
         return;
@@ -1573,6 +1589,8 @@ static void go_up(void)
 
 static void take(int cut)
 {
+    if (cut && only_read())
+        return;
     if (chosen < 0 || chosen >= count) {
         ecopy(note, "no file picked", sizeof(note));
         return;
@@ -1769,6 +1787,8 @@ static int trash_unique_name(char *out, const char *dir, const char *name)
 
 static void paste(void)
 {
+    if (only_read())
+        return;
     if (!clip[0]) {
         ecopy(note, "nothing to paste - Cut or Copy first", sizeof(note));
         return;
@@ -1861,6 +1881,8 @@ static void paste(void)
 
 static void ask_for(int what)
 {
+    if (only_read())
+        return;
     if (what == ASK_RENAME && chosen < 0) {
         ecopy(note, "no file picked", sizeof(note));
         return;
@@ -2047,7 +2069,7 @@ static int wv_menu_act[8];
 struct wv_place {
     char label[24];
     char path[PATH_LEN];       /* "" = a stick nothing here can read */
-    char kind[8];              /* ... and what is on it */
+    char kind[16];             /* ... and what is on it */
     int disk;
     uint32_t medium;           /* the stick's or card's number, or 0 */
 };
@@ -2435,7 +2457,8 @@ static void wv_places(void)
     wv_add_place("This computer", "/", 1);
     for (int i = 0; i < nvols; i++) {
         wv_add_place(vols[i].name, vols[i].path, 1);
-        ecopy(wv_place[wv_nplace - 1].kind, vols[i].kind, 8);
+        ecopy(wv_place[wv_nplace - 1].kind, vols[i].kind,
+              sizeof(vols[i].kind));
         wv_place[wv_nplace - 1].medium = vols[i].medium;
     }
 }
@@ -2977,7 +3000,8 @@ static void wv_draw_aside(void)
             ws(&b, vols[on].where);
             ws(&b, " \xC2\xB7 ");
             ws(&b, vols[on].kind);
-            ws(&b, " \xC2\xB7 ");
+            ws(&b, vols[on].read_only ? " \xC2\xB7 read only \xC2\xB7 "
+                                      : " \xC2\xB7 ");
         } else {
             ws(&b, "Folder \xC2\xB7 ");
         }
@@ -3215,18 +3239,21 @@ static void wv_open_menu(int x, int y)
             wv_menu_add(WM_RESTORE);
             wv_menu_add(WM_DELETE);
         } else {
+            int on = vol_at(here), can = on < 0 || !vols[on].read_only;
             wv_menu_add(WM_OPEN);
-            wv_menu_add(WM_RENAME);
-            wv_menu_add(WM_CUT);
+            if (can) {
+                wv_menu_add(WM_RENAME);
+                wv_menu_add(WM_CUT);
+            }
             wv_menu_add(WM_COPY);
-            if (clip[0])
+            if (clip[0] && can)
                 wv_menu_add(WM_PASTE);
-            wv_menu_add(disk_of(here, 0) ? WM_DELETE : WM_TRASH);
+            if (can)
+                wv_menu_add(disk_of(here, 0) ? WM_DELETE : WM_TRASH);
         }
-    } else {
-        if (!in_trash)
-            wv_menu_add(WM_NEW);
-        if (clip[0] && !in_trash)
+    } else if (!in_trash && !only_read()) {
+        wv_menu_add(WM_NEW);
+        if (clip[0])
             wv_menu_add(WM_PASTE);
     }
     if (!wv_menu_n)

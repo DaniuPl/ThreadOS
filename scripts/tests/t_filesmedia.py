@@ -8,8 +8,8 @@ The volumes are made by mkfs.fat and mtools and read back by them, the
 system's own disk is read by debugfs, and fsck.fat has the last word on
 what Files left behind.
 
-  In Weave, with a card, a stick and an NTFS stick in the machine:
-  the three are among the places, the last one dim with "NTFS" on it,
+  In Weave, with a card, a stick and a BitLocker stick in the machine:
+  the three are among the places, the last one dim with "BitLocker" on it,
   and a click on it says why nothing opens
   a photo of twelve megapixels, progressive, lying on its side as a
   camera held upright writes it, is copied into Pictures byte for byte
@@ -160,11 +160,11 @@ def photo():
 
 
 def make_media(work, pic, film):
-    """The card, the stick, and one with NTFS: their paths, and where
+    """The card, the stick, and one with BitLocker: their paths, and where
     the card's volume begins"""
     card = os.path.join(work, "card.img")
     stick = os.path.join(work, "stick.img")
-    foreign = os.path.join(work, "ntfs.img")
+    foreign = os.path.join(work, "locked.img")
     good, start = make_mbr_fat_disk(card, mib=CARD_MIB, fat32=True,
                                     label="HOLIDAY")
     good = good and fat_mkdirs(card, start, [
@@ -186,9 +186,9 @@ def make_media(work, pic, film):
     for name, data in OLD.items():
         good = good and put(stick, 0, data, "/" + name)
     good = good and put(stick, 0, b"kept\n", "/keep.txt")
-    # NTFS's boot sector, as far as anybody looks who cannot read it
+    # BitLocker's boot sector, as far as anybody looks who has no key
     with open(foreign, "r+b") as fh:
-        fh.write(b"\xEB\x52\x90NTFS    ")
+        fh.write(b"\xEB\x58\x90-FVE-FS-")
         fh.seek(510)
         fh.write(b"\x55\xAA")
     return good, card, start, stick, foreign
@@ -449,10 +449,10 @@ def weave_day(q, stick, pic):
     check("the one that cannot be read says what is on it (%r), the others "
           "nothing (%r, %r)" % (have["USB"][1], have["HOLIDAY"][1],
                                 have["KEYS"][1]),
-          have["USB"][1] == "NTFS" and not have["HOLIDAY"][1] and
+          have["USB"][1] == "BitLocker" and not have["HOLIDAY"][1] and
           not have["KEYS"][1])
-    why = "USB is NTFS, which cannot be read yet"
-    foot = until(lambda: w.foot(right=True), lambda s: "NTFS" in s, 6)
+    why = "USB is BitLocker, which cannot be read yet"
+    foot = until(lambda: w.foot(right=True), lambda s: "BitLocker" in s, 6)
     check("and Files says it in words when it opens (%r)" % foot, foot == why)
 
     # --- a photo off the card ----------------------------------------------
@@ -460,8 +460,8 @@ def weave_day(q, stick, pic):
     check("a click on the card opens it", "[files] here /media/HOLIDAY: "
           "3 items" in out)
     foot = w.foot(right=True)
-    out = w.place("USB", "[files] USB is NTFS")
-    now = until(lambda: w.foot(right=True), lambda s: "NTFS" in s, 6)
+    out = w.place("USB", "[files] USB is BitLocker")
+    now = until(lambda: w.foot(right=True), lambda s: "BitLocker" in s, 6)
     check("a click on the one that cannot be read says why (%r, %r before), "
           "and stays" % (now, foot), "[files] " + why in out and
           "[files] here" not in out and now == why and not foot)
@@ -582,7 +582,7 @@ def weave_day(q, stick, pic):
     check("the stick pulled out while it is shown: Files says so and goes "
           "home", "[files] that disk was taken out" in out and
           "[files] here " + HOME + ":" in out)
-    have = until(w.places, lambda p: "KEYS" not in p)
+    have = until(w.places, lambda p: "KEYS" not in p and "HOLIDAY" in p)
     check("it is not among the places any more, the card is (%s)"
           % ", ".join(have), "KEYS" not in have and "HOLIDAY" in have)
     out = w.do(lambda: plug_in(q, stick), "[files] disks:")

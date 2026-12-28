@@ -3,10 +3,11 @@
 
 #include <stdint.h>
 
-/* What kernel/media.c knows of a file system on a stick or a card,
- * whichever of the two it is: FAT (kernel/fat.c) or exFAT
- * (kernel/rust/exfat.rs, which has the two structures written out in
- * Rust; kernel/rustabi.c keeps them the same).
+/* What kernel/media.c knows of a file system on a stick, a card or
+ * somebody else's disk, whichever of the three it is: FAT (kernel/fat.c),
+ * exFAT (kernel/rust/exfat.rs) or NTFS (kernel/rust/ntfs.rs). The two in
+ * Rust have the structures written out in kernel/rust/medfs.rs, and
+ * kernel/rustabi.c keeps them the same.
  */
 
 #define MED_NAME_MAX 256         /* bytes, with the NUL */
@@ -50,6 +51,10 @@ struct med_file {
  * -errno (kernel/include/fs.h).
  */
 struct med_fs {
+    /* Nothing on it can be changed: kernel/media.c refuses to before it
+       gets to the driver, which has no way to */
+    int read_only;
+
     /* 1 = in the partition at 'lba' of 'disk' there is one of its kind */
     int (*turn_to)(int disk, uint32_t lba);
     /* The disk went away, or with 'write' it is about to be written over
@@ -58,7 +63,7 @@ struct med_fs {
     /* What was written so far is whole on the disk */
     int (*settle)(void);
 
-    const char *(*kind)(void);               /* "FAT32", "exFAT" */
+    const char *(*kind)(void);               /* "FAT32", "exFAT", "NTFS" */
     void (*name)(char out[36]);              /* UTF-8, or "" */
     uint32_t (*serial)(void);
     uint64_t (*bytes)(void);
@@ -66,7 +71,8 @@ struct med_fs {
     int (*free_known)(void);                 /* and has */
 
     /* The entry at or after place *pos, which is moved past it: 1, or 0
-       at the end */
+       at the end. Its length may be older than the file's (NTFS); the
+       one 'look' gives is not. */
     int (*next)(const struct med_entry *dir, uint32_t *pos,
                 struct med_entry *out);
     /* 1 = there is one of that name, in capitals or small letters */
@@ -98,6 +104,6 @@ struct med_fs {
                     uint8_t cs);
 };
 
-extern const struct med_fs med_fat, med_exfat;
+extern const struct med_fs med_fat, med_exfat, med_ntfs;
 
 #endif

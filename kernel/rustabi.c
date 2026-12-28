@@ -12,6 +12,7 @@
 #include "include/exfat.h"
 #include "include/i2cdev.h"
 #include "include/kmutex.h"
+#include "include/ntfs.h"
 #include "include/pci.h"
 #include "include/rtc.h"
 
@@ -51,10 +52,10 @@ _Static_assert(sizeof(struct med_entry) == 312 &&
                offsetof(struct med_entry, date) == 296 &&
                offsetof(struct med_entry, cs) == 300 &&
                offsetof(struct med_entry, root) == 304,
-               "struct med_entry changed: change Entry in kernel/rust/exfat.rs");
+               "struct med_entry changed: change Entry in kernel/rust/medfs.rs");
 
 _Static_assert(sizeof(struct med_file) == 64 &&
                offsetof(struct med_file, at) == 24 &&
                offsetof(struct med_file, have) == 44 &&
                offsetof(struct med_file, dirty) == 56,
-               "struct med_file changed: change File in kernel/rust/exfat.rs");
+               "struct med_file changed: change File in kernel/rust/medfs.rs");

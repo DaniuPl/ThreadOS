@@ -58,6 +58,7 @@ static const char *mbr_kind(uint8_t t)
     case 0x07: return "NTFS/exFAT";
     case 0x0B: case 0x0C: return "FAT32";
     case 0x0E: return "FAT16";
+    case 0x27: return "Windows recovery";
     case 0x82: return "Linux swap";
     case 0x83: return "Linux";
     case 0xEE: return "GPT protective";
