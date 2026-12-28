@@ -545,6 +545,30 @@ static int pulled_out(int slot)
            !(rd(port_reg((int)port - 1)) & PORT_CCS);
 }
 
+/* One turn of waiting that began at 'start'.
+ *
+ * The first few hundred turns are a busy wait, because most answers
+ * come back in microseconds and giving the core away would cost more
+ * than the wait itself. After that the core is offered to anybody who
+ * wants it - and taken straight back when nobody does, rather than
+ * slept on until the next tick. A disk answers in a millisecond or two,
+ * and sleeping until the next tick for every such answer is up to ten
+ * milliseconds a command: that was nearly all of the time it took to
+ * install the system onto a stick. Only an answer later than a few
+ * ticks - a network card with nothing to say for five seconds - is
+ * waited for asleep, so that it keeps no core busy.
+ *
+ * Never only a busy wait: in a system call interrupts are off, and the
+ * clock that is to end the wait stands still unless the core is given
+ * away. */
+static void wait_turn(uint32_t start, int *spins)
+{
+    if (++*spins <= 200 || !task_scheduler_ready())
+        io_wait();
+    else
+        task_sleep(pit_ticks() - start < YIELD_TICKS ? 0 : 1);
+}
+
 /* Waits for one of this slot's transfers, filing everybody else's on
    the way rather than dropping them. A device that is not there any
    more is not waited for: a stick pulled out while a file was written
@@ -560,29 +584,9 @@ static int wait_slot(int slot, struct comp *out, uint32_t ms)
         sort_events();
         if (take_comp(slot, 0, out))
             return 1;
-        /* The first few hundred turns are a busy wait, because most
-           answers come back in microseconds and giving the core away
-           would cost more than the wait itself. After that the core is
-           offered to anybody who wants it - and taken straight back
-           when nobody does, rather than slept on until the next tick.
-           A disk answers in a millisecond or two, and sleeping until
-           the next tick for every such answer is up to ten
-           milliseconds a command: that was nearly all of the time it
-           took to install the system onto a stick. Only an answer later than a few ticks - a
-           network card with nothing to say for five seconds - is
-           waited for asleep, so that it keeps no core busy. */
-        if (++spins <= 200) {
-            io_wait();
-            continue;
-        }
-        if (pulled_out(slot))
+        if (spins >= 200 && pulled_out(slot))
             break;
-        if (!task_scheduler_ready())
-            io_wait();
-        else if (pit_ticks() - start < YIELD_TICKS)
-            task_sleep(0);
-        else
-            task_sleep(1);
+        wait_turn(start, &spins);
     }
     return 0;
 }
@@ -594,7 +598,9 @@ static int wait_slot(int slot, struct comp *out, uint32_t ms)
    never asked for. It is thrown away. */
 static int wait_command(uint64_t trb, struct trb *result, uint32_t ms)
 {
-    uint32_t az = pit_ticks() + (ms + 9) / 10 + 1;
+    uint32_t start = pit_ticks();
+    uint32_t az = start + (ms + 9) / 10 + 1;
+    int spins = 0;
     while (pit_ticks() < az) {
         sort_events();
         irqflags_t flags = spin_lock_irq(&ring_lock);
@@ -612,7 +618,7 @@ static int wait_command(uint64_t trb, struct trb *result, uint32_t ms)
         spin_unlock_irq(&ring_lock, flags);
         if (found)
             return 1;
-        io_wait();
+        wait_turn(start, &spins);
     }
     return 0;
 }
@@ -626,8 +632,9 @@ static int command(uint64_t param, uint32_t control, struct trb *reply)
 
     /* Wait for our turn - at most a second, because a command that
        never finishes must not stop the machine for good. */
-    uint32_t until = pit_ticks() + 100;
-    while (pit_ticks() < until) {
+    uint32_t start = pit_ticks();
+    int spins = 0;
+    while (pit_ticks() < start + 100) {
         irqflags_t flags = spin_lock_irq(&ring_lock);
         int free_now = !cmd_turn;
         if (free_now)
@@ -635,7 +642,7 @@ static int command(uint64_t param, uint32_t control, struct trb *reply)
         spin_unlock_irq(&ring_lock, flags);
         if (free_now)
             break;
-        io_wait();
+        wait_turn(start, &spins);
     }
 
     uint64_t at = insert(&cmd_pier, param, 0, control);

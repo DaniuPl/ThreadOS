@@ -110,10 +110,10 @@ struct volume {
         int dirty;
         uint8_t buf[SECTOR];
     } held[FAT_HELD];
-    uint32_t tab_rel, tab_n;   /* what 'tabs' holds of the table */
+    uint32_t tab_rel, tab_n;   /* what 'tab' holds of the table */
     uint32_t tab_next;         /* the sector a walk along it asks for next */
     uint32_t dir_lba[DIR_HELD];    /* what each sector of 'dirs' is; 0 = none */
-    uint32_t run_lba, run_n;       /* what waits in 'runs' to be written */
+    uint32_t run_lba, run_n;       /* what waits in 'run' to be written */
     uint32_t seen_lba, seen_n;     /* what 'seen' holds of files' data */
 };
 
@@ -124,18 +124,15 @@ struct volume {
    from the root for every question asked about a file, and a stick
    takes a third of a millisecond to hand out any sector.
 
-   'runs' and 'seen' are aligned to their own size because an xHCI
-   controller may not have one TRB cross a 64 KiB line, and the driver
-   splits a transfer there: a split inside such a buffer would not fall
-   on a whole packet of a SuperSpeed stick, and a short packet in the
-   middle of the data ends the data for the device. */
-static uint8_t runs[FAT_VOLS][RUN_SECTORS * SECTOR]
-    __attribute__((aligned(65536)));
-static uint8_t seen[FAT_VOLS][RUN_SECTORS * SECTOR]
-    __attribute__((aligned(65536)));
-static uint8_t dirs[FAT_VOLS][DIR_HELD][SECTOR] __attribute__((aligned(4096)));
-static uint8_t tabs[FAT_VOLS][TAB_SECTORS * SECTOR]
-    __attribute__((aligned(4096)));
+   A place for a volume has them from the first volume that is there
+   on, for good (blk_memory). 'run' and 'seen' come first and are
+   64 KiB each, so that neither crosses a 64 KiB line. */
+static struct buffers {
+    uint8_t run[RUN_SECTORS * SECTOR];
+    uint8_t seen[RUN_SECTORS * SECTOR];
+    uint8_t dirs[DIR_HELD][SECTOR];
+    uint8_t tab[TAB_SECTORS * SECTOR];
+} *bufs[FAT_VOLS];
 static struct volume vols[FAT_VOLS] = {
     { .disk = -1 }, { .disk = -1 }, { .disk = -1 }
 };
@@ -147,7 +144,7 @@ static uint8_t datbuf[SECTOR] __attribute__((aligned(16)));
 static uint8_t bsbuf[SECTOR] __attribute__((aligned(16)));
 static uint8_t dirread[8 * SECTOR] __attribute__((aligned(4096)));
 /* the directory sector dir_load brought last */
-static uint8_t *dirbuf = dirs[0][0];
+static uint8_t *dirbuf;
 
 /* Something a program was told is written did not reach the disk: said
    once, to whoever asks next (fat_write_lost) */
@@ -210,7 +207,7 @@ static int run_flush(void)
     uint32_t n = v->run_n;
 
     v->run_n = 0;
-    if (!n || fat_bwrite(v->run_lba, n, runs[v - vols]) == 0)
+    if (!n || fat_bwrite(v->run_lba, n, bufs[v - vols]->run) == 0)
         return 0;
     write_lost = 1;
     return -1;
@@ -229,7 +226,7 @@ static uint8_t *run_room(uint32_t lba, uint32_t n)
         v->run_lba = lba;
     if (overlap(lba, n, v->seen_lba, v->seen_n))
         v->seen_n = 0;
-    uint8_t *p = runs[v - vols] + v->run_n * SECTOR;
+    uint8_t *p = bufs[v - vols]->run + v->run_n * SECTOR;
     v->run_n += n;
     return p;
 }
@@ -303,6 +300,16 @@ static void copy_name(char *dst, const char *src, int max)
    sector still dirty would then look free */
 static uint64_t held_clock;
 
+/* Whether 'v' has its buffers, which it is given now if it never had */
+static int have_buffers(void)
+{
+    struct buffers **b = &bufs[v - vols];
+
+    if (!*b)
+        *b = blk_memory(sizeof(**b));
+    return *b != 0;
+}
+
 /* The volume forgotten: nothing is mounted there any more */
 static void drop(struct volume *x)
 {
@@ -321,7 +328,7 @@ static int write_back(int i)
     uint32_t rel = v->held[i].rel;
 
     if (rel >= v->tab_rel && rel < v->tab_rel + v->tab_n)
-        memcpy(tabs[v - vols] + (rel - v->tab_rel) * SECTOR, v->held[i].buf,
+        memcpy(bufs[v - vols]->tab + (rel - v->tab_rel) * SECTOR, v->held[i].buf,
                SECTOR);
     for (uint32_t k = 0; k < v->nfats; k++)
         if (fat_bwrite(v->fat_start + k * v->fat_sectors + rel, 1,
@@ -353,13 +360,13 @@ static int tab_read(uint32_t rel, uint8_t *buf)
         if (n > TAB_SECTORS)
             n = TAB_SECTORS;
         v->tab_n = 0;
-        if (fat_bread(v->fat_start + rel, n, tabs[v - vols]) < 0)
+        if (fat_bread(v->fat_start + rel, n, bufs[v - vols]->tab) < 0)
             return -1;
         v->tab_rel = rel;
         v->tab_n = n;
     }
     v->tab_next = rel + 1;
-    memcpy(buf, tabs[v - vols] + (rel - v->tab_rel) * SECTOR, SECTOR);
+    memcpy(buf, bufs[v - vols]->tab + (rel - v->tab_rel) * SECTOR, SECTOR);
     return 0;
 }
 
@@ -520,11 +527,11 @@ static int dir_load(uint32_t lba)
         }
         for (uint32_t i = 0; i < n; i++) {
             uint32_t to = (lba + i) % DIR_HELD;
-            memcpy(dirs[v - vols][to], dirread + i * SECTOR, SECTOR);
+            memcpy(bufs[v - vols]->dirs[to], dirread + i * SECTOR, SECTOR);
             v->dir_lba[to] = lba + i;
         }
     }
-    dirbuf = dirs[v - vols][at];
+    dirbuf = bufs[v - vols]->dirs[at];
     return 0;
 }
 
@@ -532,7 +539,7 @@ static int dir_load(uint32_t lba)
 static void dir_blank(uint32_t lba)
 {
     v->dir_lba[lba % DIR_HELD] = 0;
-    dirbuf = dirs[v - vols][lba % DIR_HELD];
+    dirbuf = bufs[v - vols]->dirs[lba % DIR_HELD];
     memset(dirbuf, 0, SECTOR);
 }
 
@@ -1178,9 +1185,9 @@ static int see(uint32_t lba, uint32_t c, uint32_t want)
     if (n > want)
         n = want;
     v->seen_n = 0;
-    if (fat_bread(lba, n, seen[v - vols]) < 0) {
+    if (fat_bread(lba, n, bufs[v - vols]->seen) < 0) {
         /* A bad sector further on is no reason to refuse this one */
-        if (n == 1 || v->lost || fat_bread(lba, 1, seen[v - vols]) < 0)
+        if (n == 1 || v->lost || fat_bread(lba, 1, bufs[v - vols]->seen) < 0)
             return -1;
         n = 1;
     }
@@ -1220,7 +1227,7 @@ int fat_file_read(struct fat_file *f, uint32_t off, void *buf, uint32_t len)
         if (take > len - got)
             take = len - got;
         memcpy((uint8_t *)buf + got,
-               seen[v - vols] + (lba - v->seen_lba) * SECTOR + inside, take);
+               bufs[v - vols]->seen + (lba - v->seen_lba) * SECTOR + inside, take);
         got += take;
     }
     f->next = off + got;
@@ -1516,7 +1523,7 @@ static int mount(int disk, uint32_t lba)
     if (first_data >= total)
         return 0;
     uint32_t clusters = (total - first_data) / spc;
-    if (!clusters)
+    if (!clusters || !have_buffers())
         return 0;
 
     v->base = lba;
@@ -2035,7 +2042,7 @@ int fat_move(uint32_t dir, const struct fat_entry *e, uint32_t to,
    what was in the way could not be written. */
 static uint8_t *run_sector(uint32_t lba, int keep)
 {
-    uint8_t *run = runs[v - vols];
+    uint8_t *run = bufs[v - vols]->run;
 
     if (v->run_n && lba >= v->run_lba && lba < v->run_lba + v->run_n)
         return run + (lba - v->run_lba) * SECTOR;
@@ -2046,7 +2053,7 @@ static uint8_t *run_sector(uint32_t lba, int keep)
     if (!keep)
         memset(p, 0, SECTOR);
     else if (lba >= v->seen_lba && lba < v->seen_lba + v->seen_n)
-        memcpy(p, seen[v - vols] + (lba - v->seen_lba) * SECTOR, SECTOR);
+        memcpy(p, bufs[v - vols]->seen + (lba - v->seen_lba) * SECTOR, SECTOR);
     else if (fat_bread(lba, 1, p) < 0)
         return 0;
     return run_room(lba, 1);
@@ -2360,11 +2367,12 @@ int fat_unlink(const char *path)
 /* --- Making a filesystem ---------------------------------------------
  *
  * Everything above writes into a FAT that somebody else made. This
- * makes one, and it is here for a single case: a machine on which
- * ThreadOS is to be the only system needs an EFI partition, and an EFI
- * partition has to be FAT or the firmware will not read it.
+ * makes one, for two: a machine on which ThreadOS is to be the only
+ * system needs an EFI partition, and an EFI partition has to be FAT or
+ * the firmware will not read it; and a stick or a card that somebody
+ * wants empty (kernel/format.c).
  *
- * FAT32, because that is what an EFI partition is everywhere. And
+ * FAT32, because that is what both are everywhere. And
  * FAT32 is not a flag one sets - it is a count of clusters above
  * 65524, exactly the rule mounting uses. So the size of a cluster is
  * chosen to put the count where it belongs, and a partition too small
@@ -2391,33 +2399,32 @@ static uint32_t fat32_table_size(uint32_t sectors, uint32_t reserved,
     return fatsz;
 }
 
-int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
+static int make_fat32(uint32_t lba, uint32_t sectors, const char *label,
+                      uint32_t serial)
 {
-    const uint32_t reserved = 32;          /* what FAT32 uses everywhere */
+    uint32_t reserved = 32;                /* what FAT32 uses everywhere */
     const uint32_t nfats = 2;
     uint32_t spc = 0, fatsz = 0, clusters = 0;
-
-    fat_umount();
-    fat_put_away(blk_current());
-    if (!blk_present() || !sectors)
-        return -1;
-    /* Whoever knows the disk by what was on it: that is gone */
-    blk_rewritten(blk_current());
 
     /* The largest cluster that still leaves more than 65524 of them:
        fewer, bigger clusters mean a smaller table and less to zero,
        and the count is what makes this FAT32 at all. */
     for (uint32_t try = 64; try >= 1; try /= 2) {
-        uint32_t f = fat32_table_size(sectors, reserved, nfats, try);
-        uint32_t c = (sectors - reserved - nfats * f) / try;
+        uint32_t f = fat32_table_size(sectors, 32, nfats, try);
+        /* and the clusters begin on a multiple of their size: flash is
+           written in pieces of its own, and a cluster across two of them
+           costs both */
+        uint32_t pad = (try - (lba + 32 + nfats * f) % try) % try;
+        if (32 + pad + nfats * f >= sectors)
+            continue;
+        uint32_t c = (sectors - 32 - pad - nfats * f) / try;
         if (c >= 65525 + 16 && c < 0x0FFFFFF0u) {
             spc = try;
+            reserved = 32 + pad;
             fatsz = f;
             clusters = c;
             break;
         }
-        if (try == 1)
-            break;
     }
     if (!spc)
         return -1;                         /* too small to be a FAT32 */
@@ -2453,10 +2460,12 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
     put16(bsbuf + 50, 6);                  /* and a copy of all this at six */
     bsbuf[64] = 0x80;
     bsbuf[66] = 0x29;                      /* what follows is an id and a name */
-    put32(bsbuf + 67, lba ^ sectors ^ 0x50524F54u);
-    memset(bsbuf + 71, ' ', 11);
-    for (int i = 0; label && label[i] && i < 11; i++)
-        bsbuf[71 + i] = (uint8_t)upcase(label[i]);
+    put32(bsbuf + 67, serial);
+    uint8_t called[11];
+    memset(called, ' ', 11);
+    for (int i = 0; label[i] && i < 11; i++)
+        called[i] = (uint8_t)upcase(label[i]);
+    memcpy(bsbuf + 71, label[0] ? called : (const uint8_t *)"NO NAME    ", 11);
     memcpy(bsbuf + 82, "FAT32   ", 8);
     put16(bsbuf + 510, 0xAA55);
     if (fat_bwrite(lba, 1, bsbuf) < 0)
@@ -2481,8 +2490,8 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
     /* The tables, zeroed, then their first three entries: the media
        byte, the end-of-chain mark, and the root directory's single
        cluster. */
-    uint8_t *zeros = runs[v - vols];
-    memset(zeros, 0, sizeof(runs[0]));
+    uint8_t *zeros = bufs[v - vols]->run;
+    memset(zeros, 0, sizeof(bufs[0]->run));
     for (uint32_t i = 0; i < nfats * fatsz; i += RUN_SECTORS) {
         uint32_t n = nfats * fatsz - i;
         if (n > RUN_SECTORS)
@@ -2503,8 +2512,40 @@ int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
        before, and the first entry of that is read as a file. */
     if (fat_bwrite(data_lba, spc, zeros) < 0)
         return -1;
-    blk_rewritten(blk_current());
+    if (label[0]) {
+        /* and the name, whose first place this is: the boot sector's is
+           a copy that Windows does not look at */
+        memset(datbuf, 0, SECTOR);
+        memcpy(datbuf, called, 11);
+        datbuf[11] = 0x08;
+        if (fat_bwrite(data_lba, 1, datbuf) < 0)
+            return -1;
+    }
     return 0;
+}
+
+int fat_mkfs_on(int disk, uint32_t lba, uint32_t sectors, const char *label,
+                uint32_t serial)
+{
+    fat_umount();
+    fat_put_away(disk);
+    if (disk < 0 || disk >= blk_count() || !sectors || !have_buffers())
+        return -1;
+    /* Whoever knows the disk by what was on it: that is gone */
+    blk_rewritten(disk);
+    v->disk = disk;
+    int r = make_fat32(lba, sectors, label ? label : "", serial);
+    v->disk = -1;
+    blk_rewritten(disk);
+    return r;
+}
+
+int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label)
+{
+    if (!blk_present())
+        return -1;
+    return fat_mkfs_on(blk_current(), lba, sectors, label,
+                       lba ^ sectors ^ 0x50524F54u);
 }
 
 /* The old spelling: mount from the disk in use. Everything that knew of

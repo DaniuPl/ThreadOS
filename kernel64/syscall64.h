@@ -312,6 +312,8 @@ struct machstat64 {
 #define VOL64_UNLINK 8   /* a2=path -> 0/-1 */
 #define VOL64_MEDIA  9   /* a2=index, a3=&struct media_info, a4=count what is
                             free -> 1/0 (kernel/include/media.h) */
+#define VOL64_FORMAT 10  /* a2=medium, a3=0 FAT32 / 1 exFAT, a4=name -> 0,
+                            or -errno (media_format) */
 
 /* --- Files with no 63-byte or 4 GiB ceilings (docs/tfs4-plan.md) ---
  * The calls before these keep their shapes for programs already built;

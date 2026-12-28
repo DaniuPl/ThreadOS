@@ -21,11 +21,11 @@
  * stays until its place is needed, because opening the same file again
  * is what usually comes next.
  *
- * Everything is done under FAT's lock (fat_hold), exFAT's work as
- * well, which a call here takes and lets go of. A stick answers in milliseconds and the lock
- * sleeps, so the rest of the system runs on. The order is always this
- * lock, then the file system's, never the other way: the front calls
- * here holding nothing.
+ * Everything is done under FAT's lock (fat_hold), exFAT's work as well,
+ * which a call here takes and lets go of. A stick answers in
+ * milliseconds and the lock sleeps, so the rest of the system runs on.
+ * The order is always this lock, then the file system's, never the
+ * other way: the front calls here holding nothing.
  *
  * Nobody asks before pulling a stick out. So a file's contents and its
  * entry reach the stick when it is closed, and what is written to one
@@ -43,6 +43,7 @@
 #include "include/medfs.h"
 #include "include/fat.h"
 #include "include/vol.h"
+#include "include/format.h"
 #include "include/part.h"
 #include "include/blk.h"
 #include "include/heap.h"
@@ -148,7 +149,11 @@ static void name_volume(struct volume *v, const char *label)
     memcpy(v->name, name, sizeof(name));
 }
 
-static void add_volume(int disk, uint32_t lba, uint64_t sectors)
+/* The volume at 'lba', if there is one. With 'blank' there is none on
+   the whole medium, and that is what is added: a stick that does not
+   appear at all looks like a socket that does not work, and has to be
+   seen to be formatted. */
+static void add_volume(int disk, uint32_t lba, uint64_t sectors, int blank)
 {
     int i;
     for (i = 0; i < VOLS && vols[i].used; i++)
@@ -158,7 +163,7 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors)
 
     struct volume *v = &vols[i];
     char label[36] = "";
-    const char *kind = vol_foreign(disk, lba);
+    const char *kind = blank ? "" : vol_foreign(disk, lba);
 
     memset(v, 0, sizeof(*v));
     v->disk = disk;
@@ -173,9 +178,7 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors)
         kind = fs->kind();
         fs->name(label);
     } else {
-        /* One that is there and cannot be read is worth saying: a stick
-           that does not appear at all looks like a socket that does not
-           work */
+        /* (one that is there and cannot be read is worth saying too) */
         if (!kind || !removable(disk))
             return;
         v->bytes = sectors * 512;
@@ -189,9 +192,20 @@ static void add_volume(int disk, uint32_t lba, uint64_t sectors)
     if (v->fs)
         printk("[ OK ] %s: %s, %u MB, is /media/%s\n", blk_name_of(disk),
                v->kind, (uint32_t)(v->bytes >> 20), v->name);
+    else if (blank)
+        printk("[ -- ] %s: %u MB, with no format known here\n",
+               blk_name_of(disk), (uint32_t)(v->bytes >> 20));
     else
         printk("[ -- ] %s: %s, which cannot be read here\n",
                blk_name_of(disk), v->kind);
+}
+
+static int count_volumes(void)
+{
+    int n = 0;
+    for (int i = 0; i < VOLS; i++)
+        n += vols[i].used;
+    return n;
 }
 
 static void scan(int disk)
@@ -201,13 +215,9 @@ static void scan(int disk)
     /* A stick formatted whole has the file system in its first sector,
        where the code in it can be read as a table of nonsense: this is
        asked first */
-    int before = 0, after = 0;
-    for (int i = 0; i < VOLS; i++)
-        before += vols[i].used;
-    add_volume(disk, 0, blk_sectors_of(disk));
-    for (int i = 0; i < VOLS; i++)
-        after += vols[i].used;
-    if (after > before)
+    int before = count_volumes();
+    add_volume(disk, 0, blk_sectors_of(disk), 0);
+    if (count_volumes() > before)
         return;
 
     int n = part_read(disk, pt, PART_MAX);
@@ -219,8 +229,10 @@ static void scan(int disk)
            computers often has no other. */
         if (!removable(disk) && !strcmp(pt[i].kind, "EFI (ESP)"))
             continue;
-        add_volume(disk, (uint32_t)pt[i].start, pt[i].sectors);
+        add_volume(disk, (uint32_t)pt[i].start, pt[i].sectors, 0);
     }
+    if (count_volumes() == before && removable(disk))
+        add_volume(disk, 0, blk_sectors_of(disk), 1);
 }
 
 /* --- Nodes ---------------------------------------------------------------- */
@@ -1189,6 +1201,35 @@ void media_let_go(int disk)
         fat_let_go();
 }
 
+/* --- Made empty --------------------------------------------------------------- */
+
+int media_format(uint32_t medium, int kind, const char *name)
+{
+    int disk = -1, r;
+
+    if (!enter())
+        return -FS_EBUSY;
+    /* A number that belongs to one medium only: the stick somebody
+       looked at when they said yes, not the one in its place by now */
+    for (int d = 0; d < blk_count() && d < BLK_MAX; d++)
+        if (medium && blk_turn(d) == medium && removable(d) && !systems(d))
+            disk = d;
+    r = disk < 0 ? FS_ENOENT : format_may(disk, kind, name);
+    if (!r) {
+        /* (whoever has a file open there finds it gone) */
+        media_let_go(disk);
+        printk("[ .. ] %s: erased, to be %s\n", blk_name_of(disk),
+               kind == FORMAT_EXFAT ? "exFAT" : "FAT32");
+        r = format_medium(disk, kind, name);
+        if (r)
+            printk("[ !! ] %s: it could not be written\n", blk_name_of(disk));
+        /* and what it is now, before anybody asks */
+        look();
+    }
+    leave(0);
+    return -r;
+}
+
 /* --- For programs that show places ------------------------------------------ */
 
 int media_info(int index, struct media_info *out, int count)
@@ -1224,6 +1265,9 @@ int media_info(int index, struct media_info *out, int count)
             now.where[k] = where[k];
         now.total = v->bytes;
         now.free = ~0ull;
+        now.medium_bytes = blk_sectors_of(v->disk) * 512ull;
+        now.medium = removable(v->disk) ? v->turn : 0;
+        now.is_card = blk_is_card(v->disk) != 0;
         if (v->fs && on(i) && (count || v->fs->free_known()))
             now.free = v->fs->free_bytes();
         said[index] = now;

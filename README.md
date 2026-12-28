@@ -219,7 +219,7 @@ make fuzz                   # parsers under ASan/UBSan on the host (GLib's
                             # need meson, libffi-dev and libpcre2-dev)
 ```
 
-The suite (`scripts/run_tests.py`) has 166 groups and thousands of
+The suite (`scripts/run_tests.py`) has 278 groups and thousands of
 assertions. Each group is one file, `scripts/tests/t_<group>.py`. It
 boots a real kernel in QEMU and checks the system from outside:
 
@@ -425,12 +425,14 @@ what bringing one in involves.
   - signals, pipes, shared memory, memory-mapped files
   - shared libraries
   - users, an admin role and `sudo`
-- **Storage:** TFS3, our own filesystem (directories, files up to
-  64 MiB), and FAT12/16/32 with long names; SATA and NVMe disks, USB
+- **Storage:** TFS4, the ext2 format in our own implementation, and
+  FAT12/16/32 with long names; SATA and NVMe disks, USB
   sticks, and SD cards in readers that follow the SD Host Controller
   standard. A stick or card with FAT or exFAT (what cards of 64 GB and
   more come with) that is plugged in is the folder `/media/NAME` for
   every program and a place in Files; NTFS is named, but not read.
+  The right button on it there, or Format in the menu, makes it empty,
+  as FAT32 or exFAT.
 - **Network and security:**
   - ARP, IPv4, ICMP, UDP, TCP, DHCP and DNS
   - TLS 1.3 with X.509 validation

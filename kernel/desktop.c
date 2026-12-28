@@ -124,7 +124,7 @@ struct icon {
    browser instead (desktop_spawn_app). */
 #define WEB_APP "web"
 #define WEBKIT_APP "weft"
-#define ART_N      27
+#define ART_N      28
 #define ART_LETTER 14
 #define ART_TRASH  15
 /* Pictures drawn later than the letter and the waste bin come after
@@ -141,6 +141,7 @@ struct icon {
 #define ART_MEND   24
 #define ART_SKEIN  25
 #define ART_MARKET 26
+#define ART_FORMAT 27
 /* The time is on the bar, so the clock is not in the dock; it and the
    demonstration program stay in the menu, with everything else */
 static struct icon icons[ICON_MAX] = {
@@ -304,6 +305,8 @@ static const struct { const char *app, *label; int art; } known_apps[] = {
     { "gskein", "Skein", ART_SKEIN },
     /* the apps made for ThreadOS */
     { "gmarket", "Market", ART_MARKET },
+    /* a stick or a card made empty */
+    { "gformat", "Format", ART_FORMAT },
 };
 #define KNOWN_N ((int)(sizeof(known_apps) / sizeof(known_apps[0])))
 
@@ -730,6 +733,7 @@ struct window {
        one and a half a 300-pixel-wide window keeps 450 of them, so that
        what the program draws is drawn at the size it is shown at */
     int pcw, pch;
+    int cramped;           /* no memory yet for the size it should have */
     int z;                 /* drawing order (higher = on top) */
     /* Which desktop the window belongs to. A window is only ever on
        one of them - it is not hidden on the others, it is not THERE. */
@@ -893,7 +897,7 @@ static const char *menu_items[] = {"guiapp", "gclock", "gfiles", "gusers", WEB_A
                                   "gcalc", "gcal", "gpaint", "ggallery",
                                   "gcamera", "grecord", "gcode", "gswatch",
                                   "gfind", "gnotes", "gmend", "gskein",
-                                  "gmarket"};
+                                  "gmarket", "gformat"};
 
 /* Under a line at the bottom of the same menu: not programs but what is
    done to the session and to the machine. The three that end something
@@ -2017,7 +2021,7 @@ static const char *const weave_art[ART_N] = {
     0, "clock", "files", "monitor", "term", "weft", "settings", "editor",
     "tasks", "mixer", "swatch", "calculator", "calendar", "paint", 0,
     "trash", "code", "accounts", "gallery", "gallery", "camera", "recorder",
-    "find", "notes", "mend", "skein", "market",
+    "find", "notes", "mend", "skein", "market", "format",
 };
 
 static void draw_art(int art, int x, int y, int s, char letter)
@@ -2060,6 +2064,7 @@ static void draw_art(int art, int x, int y, int s, char letter)
         { 0x4CC27E, 0x1E8A4C },   /* Mend */
         { 0xE06BB8, 0xB23D8C },   /* Skein */
         { 0xE0609A, 0xC2366F },   /* Market */
+        { 0x9B86F0, 0x6A4FD6 },   /* Format */
     };
     if (art < 0 || art >= ART_N)
         art = ART_LETTER;
@@ -2192,6 +2197,11 @@ static void draw_art(int art, int x, int y, int s, char letter)
         gfx_circle16(PX(160), PY(118), D(44), D(14), 0xFFFFFF, 255);
         gfx_disc16(PX(126), PY(160), D(9), 0xC2366F, 255);
         gfx_disc16(PX(194), PY(160), D(9), 0xC2366F, 255);
+        break;
+    case ART_FORMAT:                              /* a stick, plug upwards */
+        gfx_rrect16(PX(124), PY(62), D(72), D(76), D(8), 0xE4DEFB, 255);
+        gfx_rrect16(PX(104), PY(126), D(112), D(136), D(24), 0xFFFFFF, 250);
+        gfx_line16(PX(138), PY(202), PX(182), PY(202), D(12), 0x6A4FD6, 255);
         break;
     case ART_MEND:                                /* a needle and its thread */
         gfx_line16(PX(90), PY(230), PX(220), PY(100), D(18), 0xFFFFFF, 255);
@@ -4451,6 +4461,7 @@ static int resize_content(struct window *w)
     w->ch = ch;
     w->pcw = PC(cw);
     w->pch = PC(ch);
+    w->cramped = 0;
     buf_rect(w, 0, 0, cw, ch, buf_colour(w, COL_WIN));
     win_enqueue(w, WEV_SIZE, cw, ch, video_k() << 8);
     return 0;
@@ -4728,18 +4739,20 @@ static int background_choice(void)
     return bg < (uint32_t)BG_N ? (int)bg : 0;
 }
 
-static uint32_t *take_pages(uint32_t bytes, uint32_t *have, uint32_t *old)
+/* '*buf' with room for 'bytes'. All of it is drawn again after this, so
+   one that is too small is given back first: a machine may have room
+   for the larger one and not for both. 0 = there is no room, and no
+   buffer - never the small one, which would be drawn past its end. */
+static int take_pages(uint32_t **buf, uint32_t *have, uint32_t bytes)
 {
     uint32_t pages = (bytes + 4095) / 4096;
-    if (*have >= pages)
-        return (uint32_t *)0;          /* the old one will do */
-    uint32_t a = pmm_alloc_contiguous(pages);
-    if (!a)
-        return (uint32_t *)0;
-    if (old)                           /* a smaller one, given back */
-        win_buf_free((uint8_t *)old, *have * 4096u);
-    *have = pages;
-    return (uint32_t *)(uintptr_t)a;
+    if (*buf && *have >= pages)
+        return 1;
+    if (*buf)
+        win_buf_free((uint8_t *)*buf, *have * 4096u);
+    *buf = (uint32_t *)(uintptr_t)pmm_alloc_contiguous(pages);
+    *have = *buf ? pages : 0;
+    return *buf != 0;
 }
 
 /* The 256-colour palette for the background bands */
@@ -4911,11 +4924,11 @@ static void look_refresh(int force)
     /* Both kept at the panel's own size - the background is painted at
        that size, not stretched to it */
     int w = video_pw(), h = video_ph();
-    uint32_t *nb = take_pages((uint32_t)(w * h) * 4, &bg_pages, bg_buf);
-    if (nb)
-        bg_buf = nb;
-    if (!bg_buf)
+    if (!take_pages(&bg_buf, &bg_pages, (uint32_t)(w * h) * 4)) {
+        printk("[desktop] no memory for the background: %u KiB\n",
+               (uint32_t)(w * h) / 256);
         return;
+    }
     paint_background(bg_buf, w, h, bg);
 
     /* The bar's glass: the strip under it, with what lies below it for
@@ -4923,10 +4936,7 @@ static void look_refresh(int force)
     int strip = P(BAR_H + 4 * BAR_BLUR);
     if (strip > h)
         strip = h;
-    uint32_t *nbar = take_pages((uint32_t)(w * strip) * 4, &bar_pages, bar_buf);
-    if (nbar)
-        bar_buf = nbar;
-    if (!bar_buf)
+    if (!take_pages(&bar_buf, &bar_pages, (uint32_t)(w * strip) * 4))
         return;
     memcpy(bar_buf, bg_buf, (uint32_t)(w * strip) * 4);
     struct gfx_surface s = { bar_buf, w, strip, w, video_k() };
@@ -6163,7 +6173,7 @@ static const struct {
         0 } },
     { "This computer", DYE_SAFFRON_N, DYE_SAFFRON_L, 0xFFD48A,
       { "gsettings", "gmon", "gusers", "gclock", "gappear", "gfind",
-        "gmend", "gmarket", 0 } },
+        "gmend", "gformat", "gmarket", 0 } },
 };
 
 /* A thread's programs: the ones above, and on the web's thread the
@@ -9800,6 +9810,7 @@ int desktop_win_create(int owner, int cw, int ch, const char *title)
         w->maxed = 0;
         w->full = 0;
         w->minimized = 0;
+        w->cramped = 0;
         w->theme_bar = 0;
         w->input = 0;
         w->looked = 0;
@@ -10841,10 +10852,23 @@ static void rebuffer(struct window *w)
     int pcw = PC(cw), pch = PC(ch);
     uint32_t bpp = w->truecolour ? 4u : 1u;
     uint32_t bytes = (uint32_t)(pcw * pch) * bpp;
-    uint8_t *buf = win_buf_alloc(bytes);
-    if (!buf)
-        return;                    /* it stays as it was, a little off */
-    for (int y = 0; y < pch; y++) {
+    /* (one that waits for memory is no reason to send programs to the
+       disk every second: see display_refresh) */
+    uint8_t *buf = w->cramped ? (uint8_t *)0 : win_buf_alloc(bytes);
+    /* No room for the old pixels and the new ones at once: then without
+       the old, which are only there to look at until the program has
+       drawn itself for its new size */
+    int blank = !buf;
+    if (blank) {
+        buf = (uint8_t *)(uintptr_t)pmm_trade_contiguous(
+            (uint32_t)(uintptr_t)w->content,
+            (w->content_bytes + 4095) / 4096, (bytes + 4095) / 4096);
+        w->cramped = !buf;
+        if (!buf)
+            return;                /* it stays as it was, a little off */
+        memset(buf, 0, bytes);
+    }
+    for (int y = 0; y < pch && !blank; y++) {
         int oy = (int)((long)y * w->pch / pch);
         for (int x = 0; x < pcw; x++) {
             int ox = (int)((long)x * w->pcw / pcw);
@@ -10855,7 +10879,8 @@ static void rebuffer(struct window *w)
                 buf[to] = w->content[from];
         }
     }
-    win_buf_free(w->content, w->content_bytes);
+    if (!blank)
+        win_buf_free(w->content, w->content_bytes);
     w->content = buf;
     w->content_bytes = bytes;
     w->cw = cw;
@@ -10921,6 +10946,12 @@ static void relayout(void)
 
 static void display_refresh(void)
 {
+    /* Windows there was no memory for when the last change came: another
+       may have closed since */
+    for (int i = 0; i < MAX_WIN; i++)
+        if (wins[i].used && wins[i].content && wins[i].cramped)
+            rebuffer(&wins[i]);
+
     /* The mode first - where it is ours to set: the panel gets another
        size, and the scale is decided again for it */
     const char *res = config_get("resolution");

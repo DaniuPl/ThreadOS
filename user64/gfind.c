@@ -165,6 +165,7 @@ static const struct { const char *label, *prog; } programs[] = {
     { "Camera", "gcamera" }, { "Recorder", "grecord" },
     { "Swatch", "gswatch" }, { "Find", "gfind" }, { "Notes", "gnotes" },
     { "Mend", "gmend" }, { "Skein", "gskein" }, { "Market", "gmarket" },
+    { "Format", "gformat" },
 };
 #define PROGRAMS_N ((int)(sizeof(programs) / sizeof(programs[0])))
 

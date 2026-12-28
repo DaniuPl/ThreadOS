@@ -1152,10 +1152,21 @@ void task_core_enter(int nr)
     }
 }
 
+#define RFLAGS_IF 0x200
+
 void task64_yield(void)
 {
     irqflags_t flags = irq_save();
     schedule();
+    /* A system call runs with interrupts off. When there was nobody to
+       give the turn to, nothing has let the timer in: a driver that
+       yields until so many ticks have passed would yield for ever, and
+       the machine stood still because a stick had stopped answering.
+       Whoever yields has to expect anything to happen meanwhile, so
+       what is due may as well happen here. (sti takes effect after the
+       instruction that follows it.) */
+    if (!(flags & RFLAGS_IF))
+        __asm__ volatile("sti; nop; cli" : : : "memory");
     irq_restore(flags);
 }
 

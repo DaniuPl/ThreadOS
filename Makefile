@@ -160,7 +160,7 @@ SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pm
             mouse desktop welcome acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
             e1000 rtl8168 virtio_net netdev smp random hid hidin gatt btkind sbc a2dp sound iwlwifi acpios power \
-            devices uvc ipc wpa wlan vol media medfs wifinets i2cdev ec backlight rustabi
+            devices uvc ipc wpa wlan vol media medfs format wifinets i2cdev ec backlight rustabi
 OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/switch64.o \
           $(BUILD)/64/kmain64.o $(BUILD)/64/idt64.o $(BUILD)/64/isr64.o \
@@ -246,7 +246,8 @@ USER64_ELFS := $(BUILD)/user64/hello64.elf $(BUILD)/user64/nx64.elf \
                $(BUILD)/user64/udtest.elf \
                $(BUILD)/user64/gcalc.elf $(BUILD)/user64/gcal.elf \
                $(BUILD)/user64/gpaint.elf \
-               $(BUILD)/user64/gusers.elf \
+               $(BUILD)/user64/gusers.elf $(BUILD)/user64/gformat.elf \
+               $(BUILD)/user64/fmttest.elf \
                $(BUILD)/user64/gsettings.elf $(BUILD)/user64/gappear.elf \
                $(BUILD)/user64/ginstal.elf \
                $(BUILD)/user64/gmikser.elf \
@@ -3500,6 +3501,8 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 	    gcalc=$(BUILD)/user64/gcalc.elf gcal=$(BUILD)/user64/gcal.elf \
 	    gpaint=$(BUILD)/user64/gpaint.elf \
 	    gusers=$(BUILD)/user64/gusers.elf \
+	    gformat=$(BUILD)/user64/gformat.elf \
+	    fmttest=$(BUILD)/user64/fmttest.elf \
 	    gsettings=$(BUILD)/user64/gsettings.elf \
 	    gappear=$(BUILD)/user64/gappear.elf \
 	    ginstal=$(BUILD)/user64/ginstal.elf \

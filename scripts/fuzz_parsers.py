@@ -896,19 +896,23 @@ def build_medfs(workdir):
     rust = os.path.join(tree, "rust")
     os.makedirs(inc)
     os.makedirs(rust)
-    for name in ("fat.h", "exfat.h", "medfs.h", "fs.h", "rtc.h"):
+    for name in ("fat.h", "exfat.h", "medfs.h", "fs.h", "rtc.h",
+                 "format.h", "random.h"):
         shutil.copy(os.path.join(ROOT, "kernel", "include", name), inc)
-    for name in ("fat.c", "medfs.c"):
+    for name in ("fat.c", "medfs.c", "format.c"):
         shutil.copy(os.path.join(ROOT, "kernel", name),
                     os.path.join(tree, "kernel"))
-    for name in ("exfat.rs", "kernel.rs"):
+    for name in ("exfat.rs", "mkexfat.rs", "kernel.rs"):
         shutil.copy(os.path.join(ROOT, "kernel", "rust", name), rust)
     stubs = {
         "blk.h": "#include <stdint.h>\nint blk_present(void);\n"
                  "int blk_current(void);\nvoid blk_rewritten(int d);\n"
+                 "int blk_count(void);\nint blk_is_card(int d);\n"
+                 "uint32_t blk_sectors_of(int d);\nint blk_flush_on(int d);\n"
                  "int blk_read_on(int d, uint32_t lba, uint32_t n, void *buf);\n"
                  "int blk_write_on(int d, uint32_t lba, uint32_t n,"
-                 " const void *buf);\n",
+                 " const void *buf);\n"
+                 "void *blk_memory(uint32_t bytes);\n",
         "string.h": "#include <string.h>\n",
         # (as large as the kernel's, which is what Rust has it as)
         "kmutex.h": "#pragma once\nstruct kmutex { void *owner, *rest[7]; };\n"
@@ -922,7 +926,7 @@ def build_medfs(workdir):
             f.write(text)
     with open(os.path.join(rust, "lib.rs"), "w") as f:
         f.write("#![no_std]\n#![allow(dead_code, unused_imports)]\n"
-                "mod exfat;\nmod kernel;\n")
+                "mod exfat;\nmod kernel;\nmod mkexfat;\n")
     lib = os.path.join(rust, "libexfat.a")
     must(["rustc", "--edition", "2021", "--crate-type", "staticlib",
           "-C", "panic=abort", "-C", "opt-level=1", "-C", "lto=fat", "-g",
@@ -932,7 +936,8 @@ def build_medfs(workdir):
     must(["gcc", *SAN, "-w", "-I", os.path.join(tree, "kernel"), "-o", binary,
           os.path.join(FUZZ, "medfs_harness.c"),
           os.path.join(tree, "kernel", "fat.c"),
-          os.path.join(tree, "kernel", "medfs.c"), lib],
+          os.path.join(tree, "kernel", "medfs.c"),
+          os.path.join(tree, "kernel", "format.c"), lib],
          "the harness of FAT and exFAT")
     return binary
 
@@ -1192,6 +1197,157 @@ def exfat_model(binary, workdir):
                               "Sleuth Kit finds: %s" % (
                                   len(differ), len(want[i]),
                                   sorted(differ)[:5])))
+    return wrong
+
+
+# A stick's name, its size in sectors, and what it is made to be. The sizes
+# are where the choice of a cluster turns, and the ends: the smallest that
+# is taken, and the largest a disk here can be.
+FORMATS = [
+    ("exfat", "", "stick", 10240), ("exfat", "TINY", "card", 16384),
+    ("exfat", "Zdj\u0119cia \U0001F4F7", "stick", 0x8_0000 + 2048),
+    ("exfat", "12345678901", "stick", 0x8_0001 + 2048),
+    ("exfat", "KINGSTON", "card", 125_042_688),
+    ("exfat", "just 32", "stick", 0x400_0000 + 2048),
+    ("exfat", "LARGE", "stick", 0xFFFF_FFFF),
+    ("fat32", "", "stick", 71680), ("fat32", "CARD", "card", 262144),
+    ("fat32", "small 1-2_3", "stick", 1_000_003),
+    ("fat32", "KINGSTON", "stick", 60_063_744),
+    ("fat32", "SDHC", "card", 62_333_952),
+    ("fat32", "LARGE", "stick", 0xFFFF_FFFF)]
+
+
+def formats(binary, workdir):
+    """What format.c makes of a medium, judged from outside: The Sleuth
+    Kit has to find one partition and the file system in it, fsck.exfat
+    or fsck.fat nothing to fix, and the capital letters are the ones
+    mkfs.exfat writes; then the harness fills the volume as its own model
+    does, and it has to be in order still. Cut off at any write, the
+    medium has the whole volume or none."""
+    if not exfatimg.tools() or not shutil.which("fsck.fat"):
+        return [("format", "exfatprogs, dosfstools and sleuthkit are not "
+                 "installed")]
+    wrong, img = [], os.path.join(workdir, "format.img")
+    ref = os.path.join(workdir, "format-ref.img")
+    exfatimg.make(ref, 64, 4096)
+    letters = exfatimg.capitals(ref)
+
+    def run(kind, name, what, cut=0):
+        r = subprocess.run([binary, "--format", kind, name, what, str(cut),
+                            img], capture_output=True, text=True, timeout=120)
+        if r.returncode:
+            return None, r.stderr[-1500:]
+        return re.match(r"(\d+) after (\d+)|$", r.stdout).groups(), ""
+
+    def fresh(sectors):
+        """A medium somebody used: a table of the newer kind, its copy at
+        the end, and a volume where the new one's middle will be"""
+        with open(img, "wb") as f:
+            f.truncate(sectors * 512)
+            f.write(b"\xEB\x52\x90NTFS    " + bytes(499) + b"\x55\xAA"
+                    + b"EFI PART" + b"\xA5" * 60000)
+            f.seek((sectors - 33) * 512)
+            f.write(b"\xA5" * 32 * 512 + b"EFI PART" + bytes(504))
+            f.seek(4096 * 512)
+            f.write(b"\xA5" * (6 << 20 if sectors > 20000 else 1 << 20))
+
+    for kind, name, what, sectors in FORMATS:
+        case = "%s %r on a %s of %d sectors" % (kind, name, what, sectors)
+        fresh(sectors)
+        said, why = run(kind, name, what)
+        if not said or said[0] != "0":
+            wrong.append((case, "%s %s" % (said, why)))
+            continue
+        start = 8192 if what == "card" else 2048
+        table = subprocess.run(["mmls", "-t", "dos", img],
+                               capture_output=True, text=True).stdout
+        parts = re.findall(r"^\d+:\s+\d+:\d+\s+(\d+)\s+(\d+)\s+\d+\s+"
+                           r".*\(0x(\w+)\)", table, re.M)
+        if parts != [("%010d" % start, "%010d" % (sectors - 1),
+                      "07" if kind == "exfat" else "0c")]:
+            wrong.append((case, "the table: " + table))
+        with open(img, "rb") as f:
+            f.seek((sectors - 34) * 512)
+            if f.read(34 * 512).strip(b"\0"):
+                wrong.append((case, "the old table's copy is still there"))
+        stat = subprocess.run(["fsstat", "-o", str(start), img],
+                              capture_output=True, text=True,
+                              errors="replace", env=exfatimg.ENV).stdout
+        if kind == "exfat":
+            at = start * 512
+            found = exfatimg.label(img, at)
+            bad = exfatimg.check(img, at)
+            if sectors < 1 << 30:    # (a look at every cluster)
+                books, sets, _ = exfatimg.account(img, at)
+                bad += "\n".join(books)
+                if sets:
+                    bad += "it is not empty: %s" % sorted(sets)
+            if exfatimg.capitals(img, at) != letters:
+                bad += "the capital letters are not mkfs.exfat's"
+            good = "File System Type: exFAT" in stat
+        else:
+            part = img + ".part"
+            with open(img, "rb") as f, open(part, "wb") as p:
+                p.truncate((sectors - start) * 512)
+                exfatimg.copy_held(f, p, start * 512, 0,
+                                   (sectors - start) * 512)
+            r = subprocess.run(["fsck.fat", "-n", "-v", part],
+                               capture_output=True, text=True)
+            bad = r.stdout[-1500:] if r.returncode else ""
+            size = int(re.search(r"(\d+) bytes per cluster",
+                                 r.stdout).group(1))
+            data = int(re.search(r"Data area starts at byte (\d+)",
+                                 r.stdout).group(1))
+            if (start * 512 + data) % size:
+                bad += "the clusters start in the middle of one"
+            os.unlink(part)
+            names = [re.search(p, stat) for p in (
+                r"Volume Label \(Boot Sector\): (.*)",
+                r"Volume Label \(Root Directory\): (.*)")]
+            found = names[1].group(1).strip() if names[1] else None
+            if names[0] and names[0].group(1).strip() != (
+                    found or "NO NAME"):
+                bad += "two names: %r" % [n and n.group(1) for n in names]
+            good = "File System Type: FAT32" in stat
+        if bad or not good:
+            wrong.append((case, bad or stat[:500]))
+        if (found or "") != (name if kind == "exfat" else name.upper()):
+            wrong.append((case, "it is called %r" % found))
+
+    # Names no volume can have, and media too small, change nothing
+    for kind, name, sectors in (
+            ("fat32", "123456789012", 262144), ("fat32", "\u0141", 262144),
+            ("fat32", "a/b", 262144), ("exfat", "a\\b", 262144),
+            ("exfat", "123456789\u0141\u0141\u0141", 262144),
+            ("exfat", "1234567890\U0001F4F7", 262144),
+            ("exfat", "tab\t", 262144), ("exfat", " x", 262144),
+            ("exfat", "", 10239), ("fat32", "", 71679)):
+        fresh(sectors)
+        with open(img, "rb") as f:
+            before = f.read()
+        said, why = run(kind, name, "stick")
+        with open(img, "rb") as f:
+            same = f.read() == before
+        want = "28" if sectors < 262144 else "22"
+        if not said or said[0] != want or not same:
+            wrong.append(("%s %r on %d sectors" % (kind, name, sectors),
+                          "%s, %s" % (said, "untouched" if same else
+                                      "and it was written to")))
+
+    # And pulled out
+    for kind in ("exfat", "fat32"):
+        fresh(262144)
+        said, _ = run(kind, "WHOLE", "stick")
+        writes = int(said[1])
+        for cut in range(2, writes):
+            fresh(262144)
+            run(kind, "WHOLE", "stick", cut)
+            with open(img, "rb") as f:
+                head = f.read(4096)
+            if head.strip(b"\0"):
+                wrong.append(("%s out before write %d of %d" % (
+                    kind, cut, writes), "there is a table already" if
+                    head[510:512] == b"\x55\xAA" else "the old one shows"))
     return wrong
 
 
@@ -4063,6 +4219,11 @@ def main():
               "%d wrong" % len(wrong))
         for what, why in wrong:
             failures.append(("exfatmodel", what, why))
+        wrong = formats(mbinaries["exfat"], workdir)
+        print("  Media made empty against fsck.exfat, fsck.fat and The "
+              "Sleuth Kit: %d wrong" % len(wrong))
+        for what, why in wrong:
+            failures.append(("format", what, why))
         wrong = tfs4_crash_points(mbinaries["tfs4"], workdir,
                                   corpus["tfs4"])
         print("  TFS4 switched off mid-way against e2fsck: %d wrong"

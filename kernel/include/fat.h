@@ -182,10 +182,10 @@ int fat_unlink(const char *path);
 
 /* --- Making one -----------------------------------------------------
  *
- * The one place this system creates a FAT rather than writing into
- * somebody's: a machine on which ThreadOS is to be the only system
- * needs an EFI partition, and an EFI partition has to be FAT or the
- * firmware will not read it.
+ * Where this system creates a FAT rather than writing into somebody's:
+ * a machine on which ThreadOS is to be the only system needs an EFI
+ * partition, and an EFI partition has to be FAT or the firmware will
+ * not read it; and somebody wants a stick or a card emptied.
  *
  * FAT32 and only FAT32, because that is what an EFI partition is
  * everywhere, and because the count of clusters decides the format -
@@ -193,8 +193,11 @@ int fat_unlink(const char *path);
  * this says so instead of making something else and calling it FAT32.
  *
  * This destroys whatever was in the partition. 0 = done, -1 = it did
- * not work.
+ * not work. The first is for the disk in use; 'serial' is the volume's
+ * number, by which others tell it from the next one.
  */
 int fat_mkfs(uint32_t lba, uint32_t sectors, const char *label);
+int fat_mkfs_on(int disk, uint32_t lba, uint32_t sectors, const char *label,
+                uint32_t serial);
 
 #endif

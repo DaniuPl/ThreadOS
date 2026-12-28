@@ -436,12 +436,38 @@ static void say_unreadable(const char *name, const char *kind)
     int pl = ulocale_language_polish(), p;
     ecopy(note, name, 24);
     p = slen(note);
+    if (!kind[0]) {
+        ecopy(note + p, pl ? " nie ma formatu, który system zna"
+                           : " has no format known here", 48);
+        return;
+    }
     ecopy(note + p, pl ? " ma format " : " is ", 16);
     p += slen(note + p);
     ecopy(note + p, kind, 9);
     p += slen(note + p);
     ecopy(note + p, pl ? ", którego system jeszcze nie czyta"
                        : ", which cannot be read yet", 48);
+}
+
+/* The window that makes a stick or a card empty (user/gformat.c). It
+   asks before it does; the number says which one is meant. */
+static void open_format(uint32_t medium)
+{
+    char digits[12], number[12];
+    int n = 0, k = 0;
+    do {
+        digits[n++] = (char)('0' + medium % 10);
+        medium /= 10;
+    } while (medium);
+    while (n)
+        number[k++] = digits[--n];
+    number[k] = '\0';
+    if (sys_fork() == 0) {
+        char *args[3] = { "gformat", number, 0 };
+        sys_chdir("/");          /* not standing in what is to be erased */
+        sys_exec("gformat", args);
+        sys_exit(127);
+    }
 }
 
 /* What is plugged in now: 1 when that is not what was. The room left on
@@ -2006,12 +2032,14 @@ static void wv_hit(int x, int y, int w, int h, int kind, int arg)
 
 /* The menu under the right button */
 enum { WM_OPEN, WM_RENAME, WM_CUT, WM_COPY, WM_PASTE, WM_TRASH, WM_RESTORE,
-       WM_DELETE, WM_NEW };
+       WM_DELETE, WM_NEW, WM_GO, WM_FORMAT };
 static const char *const wv_menu_word[] = {
     "Open", "Rename", "Cut", "Copy", "Paste", "Move to Trash", "Restore",
-    "Delete for good", "New folder"
+    "Delete for good", "New folder", "Open", "Format..."
 };
 static int wv_menu_on, wv_menu_x, wv_menu_y, wv_menu_n;
+static char wv_menu_path[PATH_LEN];   /* the place it is about, and the */
+static uint32_t wv_menu_medium;       /* stick or card behind it */
 static int wv_menu_act[8];
 
 /* The places down the left: the home and the folders in it people keep
@@ -2021,6 +2049,7 @@ struct wv_place {
     char path[PATH_LEN];       /* "" = a stick nothing here can read */
     char kind[8];              /* ... and what is on it */
     int disk;
+    uint32_t medium;           /* the stick's or card's number, or 0 */
 };
 #define WV_PLACES (12 + VOLS_MAX)
 static struct wv_place wv_place[WV_PLACES];
@@ -2380,6 +2409,7 @@ static void wv_add_place(const char *label, const char *path, int disk)
         return;
     struct wv_place *p = &wv_place[wv_nplace++];
     p->kind[0] = '\0';
+    p->medium = 0;
     ecopy(p->label, label, (int)sizeof(p->label));
     ecopy(p->path, path, PATH_LEN);
     p->disk = disk;
@@ -2406,6 +2436,7 @@ static void wv_places(void)
     for (int i = 0; i < nvols; i++) {
         wv_add_place(vols[i].name, vols[i].path, 1);
         ecopy(wv_place[wv_nplace - 1].kind, vols[i].kind, 8);
+        wv_place[wv_nplace - 1].medium = vols[i].medium;
     }
 }
 
@@ -2771,9 +2802,10 @@ static void wv_draw_side(void)
                 wv_place[i].label, readable ? C.text : C.dim,
                 on ? UD_BOLD : UD_SANS, WV_PLACE_PX);
         if (!readable)                 /* why it cannot be gone to */
-            ud_text_right(winid, WV_SIDE_W - 18,
-                          ud_baseline(y, WV_PLACE_H, WV_SECT_PX),
-                          wv_place[i].kind, C.faint, UD_SANS, WV_SECT_PX);
+            ud_text_right_l(winid, WV_SIDE_W - 18,
+                            ud_baseline(y, WV_PLACE_H, WV_SECT_PX),
+                            wv_place[i].kind[0] ? wv_place[i].kind : "unknown",
+                            C.faint, UD_SANS, WV_SECT_PX);
         wv_hit(8, y, WV_SIDE_W - 16, WV_PLACE_H, WH_PLACE, i);
         y += WV_PLACE_H + WV_PLACE_GAP;
     }
@@ -3159,17 +3191,25 @@ static void wv_menu_add(int act)
 
 static void wv_open_menu(int x, int y)
 {
-    int on_item = -1;
+    int on_item = -1, on_place = -1;
     for (int i = wv_nhits - 1; i >= 0; i--) {
         const struct wv_hit *t = &wv_hits[i];
-        if (t->kind == WH_ITEM && x >= t->x && x < t->x + t->w &&
-            y >= t->y && y < t->y + t->h) {
-            on_item = t->arg;
+        if ((t->kind == WH_ITEM || t->kind == WH_PLACE) && x >= t->x &&
+            x < t->x + t->w && y >= t->y && y < t->y + t->h) {
+            *(t->kind == WH_ITEM ? &on_item : &on_place) = t->arg;
             break;
         }
     }
     wv_menu_n = 0;
-    if (on_item >= 0) {
+    if (on_place >= 0) {
+        /* (kept with the menu: the places may be others by the click) */
+        ecopy(wv_menu_path, wv_place[on_place].path, PATH_LEN);
+        wv_menu_medium = wv_place[on_place].medium;
+        if (wv_menu_path[0])
+            wv_menu_add(WM_GO);
+        if (wv_menu_medium)
+            wv_menu_add(WM_FORMAT);
+    } else if (on_item >= 0) {
         chosen = on_item;
         if (in_trash) {
             wv_menu_add(WM_RESTORE);
@@ -3208,6 +3248,8 @@ static void wv_menu_do(int act)
     case WM_DELETE:  delete_chosen(); break;
     case WM_RESTORE: restore_chosen(); break;
     case WM_NEW:     ask_for(ASK_FOLDER); break;
+    case WM_GO:      go_to(wv_menu_path); break;
+    case WM_FORMAT:  open_format(wv_menu_medium); break;
     }
 }
 
@@ -3230,7 +3272,8 @@ static void wv_say_disks(void)
     for (nsaid = 0; nsaid < nvols; nsaid++) {
         said[nsaid] = vols[nsaid];
         print(" ");
-        print(vols[nsaid].path[0] ? vols[nsaid].path : vols[nsaid].kind);
+        print(vols[nsaid].path[0] ? vols[nsaid].path :
+              vols[nsaid].kind[0] ? vols[nsaid].kind : "unknown");
     }
     print(nvols ? "\n" : " none\n");
 }
@@ -3311,6 +3354,10 @@ static void wv_clicked(int x, int y)
             char p[PATH_LEN];
             if (!wv_place[t->arg].path[0]) {
                 say_unreadable(wv_place[t->arg].label, wv_place[t->arg].kind);
+                /* nothing of anybody's is recognized on it: the one
+                   thing to do with it is asked about at once */
+                if (!wv_place[t->arg].kind[0])
+                    open_format(wv_place[t->arg].medium);
                 return;
             }
             ecopy(p, wv_place[t->arg].path, PATH_LEN);
@@ -3886,6 +3933,15 @@ void _start(int argc, char **argv)
                 ch = ev.y;
             } else if (wv && ev.type == WEV_ALTCLICK) {
                 wv_open_menu(ev.x, ev.y);
+            } else if (ev.type == WEV_ALTCLICK) {
+                /* on a stick's own line in the tree */
+                int i = (ev.y - TREE_Y0) / TREE_ROW_H + ttop;
+                int on = ev.x < TREE_W && ev.y >= TREE_Y0 &&
+                                 ev.y < ch - FOOT_H && i < nnodes
+                             ? vol_at(nodes[i].path) : -1;
+                if (on >= 0 && same(nodes[i].path, vols[on].path) &&
+                    vols[on].medium)
+                    open_format(vols[on].medium);
             } else if (wv && ev.type == WEV_SCROLL &&
                        ev.x >= wv_main_x() && ev.x < wv_main_x() + wv_main_w() &&
                        !(wv_view == WV_COLUMNS && ev.x < wv_list_x())) {

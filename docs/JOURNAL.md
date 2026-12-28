@@ -16913,3 +16913,60 @@ works and is checked by `make test`.
       levels alone, which writes what it is told to a port that QEMU keeps
       in a file. The three layouts, and what must not be touched, are
       checked on the host (tests/hw/intelbl_host.rs).
+- [x] **Sticks and cards made empty** (kernel/format.c,
+      kernel/rust/mkexfat.rs, user/gformat.c, user/gfiles.c)
+      A stick with a system's installer on it, or one that Windows had
+      left with a file system nobody here reads, could be plugged in and
+      not used; one with nothing on it did not even appear. Now it is a
+      place in Files that says "unknown", and a click on it, the right
+      button on any stick or card, or Format in the menu opens a window
+      that makes it empty: a name, FAT32 or exFAT, and a question that
+      names what will be gone. The kind offered first is the one cards of
+      that size are sold with: FAT32 up to 32 GB, exFAT above.
+      The kernel does it in one call (VOL64_FORMAT), which only sticks and
+      cards have, never a disk of the machine's own nor the one the system
+      runs from. A medium is named by a number it gets when it is plugged
+      in and nobody else ever has, so a question answered after another
+      stick took the socket is a question about nothing. The old table
+      goes first and the new one is written last: pulled out in the middle
+      it is a stick with no format, not one that claims to have a volume.
+      Found on the way: a stick behind a hub, pulled out while a program
+      wrote to it, stopped the machine. A system call runs with interrupts
+      off, and a driver that offered the core to others until so many
+      ticks had passed offered it to nobody; the clock stood still, and
+      the five seconds it was waiting for never ended. A turn given away
+      now lets in what the processor has waiting (task64_yield), and the
+      xHCI driver's waits for a command give their turn away as well.
+      t_format: the media are read back by The Sleuth Kit, fsck.exfat,
+      fsck.fat and mtools, after a day's work on each; a stick that cannot
+      be written, one too small, every number that is not a stick's; one
+      of 64 GB pulled out behind a hub, half done; and the window, by
+      mouse, with a name in Polish. On the host (scripts/fuzz_parsers.py)
+      media from 5 MB to 2 TB, cut off at every write there is, and the
+      table of capital letters against the one mkfs.exfat writes.
+- [x] **Memory for volumes only when there are some** (kernel/blk.c,
+      kernel/fat.c, kernel/rust/, kernel/desktop.c, kernel/pmm.c)
+      The buffers of the drivers for sticks and cards were set aside at
+      the start: 0.8 MB for three FAT volumes, 0.9 MB for two of exFAT,
+      0.1 MB to make one empty, on every machine, with no stick in it. On
+      one of 128 MiB with a Full HD screen that left no eight megabytes
+      in one piece, and the desktop came up without its background.
+      Now a driver asks for them when the first volume is there
+      (blk_memory), and keeps them: a stick that was given up on in the
+      middle of a transfer may still write into memory it was given, so
+      that must never be somebody else's.
+      Three weaknesses of the desktop showed on the way. When a larger
+      mode found no memory for a background of its size, the new one was
+      painted into the old, smaller buffer and past its end: now the old
+      one goes back first, and without a new one there is none. A window
+      whose new pixels had no room beside the old ones at a change of
+      scale stayed as small as it was for good: now they may take the
+      old ones' place (pmm_trade_contiguous), and a window that found no
+      memory even so is looked at again every second.
+      scale fails in both places without this: with the buffers set
+      aside, the desktop never appears; without the second try, the
+      calculator stays small at 150%. The comparisons and the fuzzing
+      of the drivers run with memory given out piece by piece, so that
+      ASan sees a step past the end of any.
+      t_session: a machine restarted by a click may be gone before the
+      helper has said the press a second time, and is allowed to.

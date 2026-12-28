@@ -1217,8 +1217,13 @@ struct media_info {
     char path[48];             /* "/media/KINGSTON"; "" = not readable here */
     char name[24];
     char where[24];            /* the driver behind it: "SD card", ... */
-    char kind[8];              /* "FAT32", ..., "exFAT", "NTFS" */
+    char kind[8];              /* "FAT32", ..., "exFAT", "NTFS"; "" = a
+                                  medium nothing was recognized on */
     uint64_t total, free;      /* bytes; free = ~0 while not counted */
+    uint64_t medium_bytes;     /* the stick or card it is on */
+    uint32_t medium;           /* and its number, for vol_format; 0 = not
+                                  that kind of disk */
+    uint32_t is_card;
 };
 /* The index-th: 1, or 0 past the last. With 'count' its free space is
    counted, which on a large card takes a moment the first time. */
@@ -1226,6 +1231,19 @@ static inline int vol_media(int index, struct media_info *out, int count)
 {
     return (int)syscall64_4(SYS64_VOLUME, 9, index, (int64_t)(uintptr_t)out,
                             count);
+}
+
+/* Everything on a stick or a card erased, every volume on it, and one
+   empty one made: 0, or -errno. ENOENT: it is not plugged in any more,
+   or is the system's own; EINVAL: a name such a volume cannot have, of
+   eleven characters at most; ENOSPC: not of a size for that kind;
+   EROFS: it cannot be written to. Takes seconds on a slow stick. */
+#define VOL_FAT32 0
+#define VOL_EXFAT 1
+static inline int vol_format(uint32_t medium, int kind, const char *name)
+{
+    return (int)syscall64_4(SYS64_VOLUME, 10, medium, kind,
+                            (int64_t)(uintptr_t)name);
 }
 
 static inline int vol_list(struct vol_info *out, int max)

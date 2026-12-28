@@ -393,6 +393,30 @@ def files(path, at=0, contents=True):
     return out
 
 
+def _of_the_root(path, at, kind):
+    """The first entry of a kind in the root directory, and the volume"""
+    v = Volume(path, at)
+    root = v._read(v._where(v.root), v.cluster)
+    return v, next((root[i:i + 32] for i in range(0, len(root), 32)
+                    if root[i] == kind), None)
+
+
+def label(path, at=0):
+    """What the volume is called"""
+    v, e = _of_the_root(path, at, 0x83)
+    v.f.close()
+    return e[2:2 + 2 * e[1]].decode("utf-16-le") if e else ""
+
+
+def capitals(path, at=0):
+    """The table of capital letters as it lies there"""
+    v, e = _of_the_root(path, at, 0x82)
+    clus, size = struct.unpack_from("<IQ", e, 20)
+    raw = v._read(v._where(clus), size)
+    v.f.close()
+    return raw
+
+
 def state(path, at=0):
     """What the volume says of itself: (being written to, percent used)"""
     with open(path, "rb") as f:

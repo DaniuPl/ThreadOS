@@ -97,6 +97,20 @@ int blk_read_on(int disk, uint32_t lba, uint32_t count, void *buf);
 int blk_write_on(int disk, uint32_t lba, uint32_t count, const void *buf);
 int blk_flush_on(int disk);
 
+/* Memory for the sectors of a volume on their way: 'bytes' of it, all
+   zeros, or 0 when there is none in one piece. Asked for when a volume
+   first turns up and not set aside from the start, because it adds up
+   and most machines most of the time have no stick or card in them.
+   From 64 KiB it is aligned to 64 KiB: an xHCI controller may not have
+   one TRB cross such a line, and the driver splits a transfer there; a
+   split inside such a buffer would not fall on a whole packet of a
+   SuperSpeed stick, and a short packet in the middle of the data ends
+   the data for the device. blk_memory_back is only for memory no disk
+   was given yet: one that was given up on may still be writing there,
+   so a driver keeps what it has for the next volume. */
+void *blk_memory(uint32_t bytes);
+void blk_memory_back(void *p, uint32_t bytes);
+
 /* A disk on USB: its commands go through the USB host controller,
    which other drivers use as well under the big kernel lock */
 int blk_is_usb(int disk);

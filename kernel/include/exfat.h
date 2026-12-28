@@ -27,6 +27,12 @@ uint64_t exfat_free_bytes(void);     /* counts them, the first time */
 int exfat_free_known(void);
 void exfat_label(char out[36]);      /* UTF-8; "" when it has no name */
 
+/* An empty volume over 'sectors' sectors at 'lba' of 'disk', whatever is
+   there now (kernel/rust/mkexfat.rs): 0, or -errno. The name is UTF-8,
+   eleven characters of UTF-16 at most. */
+int exfat_make_volume(int disk, uint32_t lba, uint32_t sectors,
+                      const char *label, uint32_t serial);
+
 int exfat_next(const struct med_entry *dir, uint32_t *pos,
                struct med_entry *out);           /* 1, 0 = the end */
 int exfat_look(const struct med_entry *dir, const char *name,

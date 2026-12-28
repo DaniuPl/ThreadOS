@@ -66,12 +66,25 @@ struct media_info {
     char path[48];             /* "/media/KINGSTON"; "" = not readable here */
     char name[24];
     char where[24];            /* the driver behind it: "SD card", ... */
-    char kind[8];              /* "FAT32", ..., "exFAT", "NTFS" */
+    char kind[8];              /* "FAT32", ..., "exFAT", "NTFS"; "" = a
+                                  medium nothing was recognized on */
     uint64_t total, free;      /* bytes; free = ~0 while not counted */
+    uint64_t medium_bytes;     /* the stick or card it is on */
+    uint32_t medium;           /* and its number, the same for each volume
+                                  on it and never given again: what to say
+                                  to have it formatted. 0 = not that kind
+                                  of disk */
+    uint32_t is_card;
 };
 /* The index-th: 1, or 0 when there are no more. With 'count' its free
    space is counted, which on a large card is a look through megabytes
    of its table the first time. */
 int media_info(int index, struct media_info *out, int count);
+
+/* Everything on a stick or a card erased, all the volumes on it, and one
+   empty one made (kernel/format.h): 0, or -errno - FS_ENOENT when that
+   medium is not plugged in any more, or is the system's own. It takes
+   as long as writing the volume's table does, seconds on a slow stick. */
+int media_format(uint32_t medium, int kind, const char *name);
 
 #endif

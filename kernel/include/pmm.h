@@ -34,6 +34,12 @@ void pmm_set_reclaim_range(int (*fn)(uint32_t lo, uint32_t hi));
 /* Returns the address of the first of n consecutive free frames (0 = none) */
 uint32_t pmm_alloc_contiguous(uint32_t n);
 
+/* Gives back the 'had' frames at 'old' for a run of 'n', which may lie
+   over them: for a buffer that needs another size on a machine without
+   room for both. What was in the old one is lost. 0 = there is no such
+   run, and then the old one is the caller's as before. (PC only) */
+uint32_t pmm_trade_contiguous(uint32_t old, uint32_t had, uint32_t n);
+
 /* Releases one owner of a frame; the frame goes back to the pool only
    when it was the last one (see pmm_frame_ref - copy-on-write) */
 void pmm_free_frame(uint64_t addr);

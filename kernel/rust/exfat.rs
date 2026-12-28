@@ -36,12 +36,12 @@
 //! scripts/fuzz_parsers.py pulls one out before any write there is.)
 //!
 //! Not here: volumes with two tables (TexFAT, which nothing sold ever
-//! had), and making one.
+//! had). Making a volume is in mkexfat.rs.
 
 use core::ffi::{c_char, c_int, c_void, CStr};
 use core::mem::{offset_of, size_of};
 
-use crate::kernel::{self, KMutex, Reserve};
+use crate::kernel::{self, KMutex, Pages};
 
 // --- the shapes shared with C (kernel/include/medfs.h) ------------------
 
@@ -314,33 +314,32 @@ const RUN: usize = 128; // sectors
 const BLOCKS: usize = 32;
 const BLOCK_SECTORS: u32 = 8;
 
-/// The large pieces of memory a volume works with. 'run' and 'seen' are
-/// aligned to their size because an xHCI controller may not have one
-/// transfer cross a 64 KiB line (see kernel/fat.c).
-#[repr(C, align(65536))]
+/// The large pieces of memory a volume works with
 struct Memory {
     /// A file's sectors on their way to the disk, for as long as they
     /// follow one another: a stick takes as long over one as over all
-    run: [u8; RUN * SECTOR],
+    run: Pages<u8, { RUN * SECTOR }>,
     /// and read ahead
-    seen: [u8; RUN * SECTOR],
+    seen: Pages<u8, { RUN * SECTOR }>,
     /// Sectors of the table, the bitmap and directories
-    blocks: [[u8; BLOCK_SECTORS as usize * SECTOR]; BLOCKS],
+    blocks: Pages<[u8; BLOCK_SECTORS as usize * SECTOR], BLOCKS>,
     /// Every character's capital, off the volume
-    capital: [u16; 65536],
+    capital: Pages<u16, 65536>,
+}
+
+impl Memory {
+    fn new() -> Option<Memory> {
+        Some(Memory {
+            run: Pages::new(&0)?,
+            seen: Pages::new(&0)?,
+            blocks: Pages::new(&[0; BLOCK_SECTORS as usize * SECTOR])?,
+            capital: Pages::new(&0)?,
+        })
+    }
 }
 
 /// Two volumes at a time: a file is copied from one card to another
 const VOLUMES: usize = 2;
-
-static MEMORY: [Reserve<Memory>; VOLUMES] = [const {
-    Reserve::new(Memory {
-        run: [0; RUN * SECTOR],
-        seen: [0; RUN * SECTOR],
-        blocks: [[0; BLOCK_SECTORS as usize * SECTOR]; BLOCKS],
-        capital: [0; 65536],
-    })
-}; VOLUMES];
 
 /// Which sectors one piece of 'blocks' holds
 #[derive(Clone, Copy)]
@@ -354,7 +353,7 @@ struct Block {
 const EMPTY: Block = Block { lba: 0, used: 0, have: 0, dirty: 0 };
 
 struct Volume {
-    memory: Option<&'static mut Memory>,
+    memory: Option<Memory>, // from the first volume here on
     there: bool,
     disk: c_int,
     turn: u32,   // the disk's (blk_turn): this medium and no other
@@ -557,7 +556,7 @@ impl Volume {
         self.block[at].used = self.clock;
         if self.block[at].have & 1 << s == 0 {
             self.here()?;
-            let Some(m) = self.memory.as_deref_mut() else { return Err(IO) };
+            let Some(m) = self.memory.as_mut() else { return Err(IO) };
             let to = &mut m.blocks[at];
             let n = BLOCK_SECTORS.min(self.end - base);
             if self.block[at].have == 0
@@ -577,7 +576,7 @@ impl Volume {
 
     fn sector(&mut self, lba: u32) -> R<&mut [u8]> {
         let (at, off) = self.hold(lba)?;
-        match self.memory.as_deref_mut() {
+        match self.memory.as_mut() {
             Some(m) => Ok(&mut m.blocks[at][off..off + SECTOR]),
             None => Err(IO),
         }
@@ -1345,7 +1344,7 @@ impl Volume {
         }
         self.here()?;
         self.seen_n = 0;
-        let Some(m) = self.memory.as_deref_mut() else { return Err(IO) };
+        let Some(m) = self.memory.as_mut() else { return Err(IO) };
         let to = &mut m.seen[..sectors as usize * SECTOR];
         self.seen_n = if kernel::disk_read(self.disk, lba, to).is_ok() {
             sectors
@@ -1419,7 +1418,7 @@ impl Volume {
             }
             self.here()?;
             let at = self.run_n as usize * SECTOR;
-            let Some(m) = self.memory.as_deref_mut() else { return Err(IO) };
+            let Some(m) = self.memory.as_mut() else { return Err(IO) };
             let to = &mut m.run[at..at + SECTOR];
             if keep != 0 {
                 if self.seen_n != 0 && lba >= self.seen_lba && lba - self.seen_lba < self.seen_n {
@@ -1439,7 +1438,7 @@ impl Volume {
             self.seen_n = 0;
         }
         let at = (lba - self.run_lba) as usize * SECTOR;
-        match self.memory.as_deref_mut() {
+        match self.memory.as_mut() {
             Some(m) => Ok(&mut m.run[at..at + SECTOR]),
             None => Err(IO),
         }
@@ -1622,7 +1621,7 @@ impl Volume {
         // The first eleven sectors and their checksum, all but the three
         // bytes that change while it is used
         let eleven = 11 * SECTOR * scale as usize;
-        let Some(m) = self.memory.as_deref_mut() else { return Err(IO) };
+        let Some(m) = self.memory.as_mut() else { return Err(IO) };
         let start = &mut m.seen[..eleven + SECTOR];
         kernel::disk_read(disk, lba, start).map_err(|_| IO)?;
         let sum = sum32(sum32(sum32(0, &start[..106]), &start[108..112]), &start[113..eleven]);
@@ -1718,7 +1717,7 @@ impl Volume {
                 return Err(IO);
             }
             found = sum32(found, &piece[..n]);
-            let Some(m) = self.memory.as_deref_mut() else { return Err(IO) };
+            let Some(m) = self.memory.as_mut() else { return Err(IO) };
             for pair in piece[..n].chunks_exact(2) {
                 let u = get16(pair, 0);
                 if skip {
@@ -1740,7 +1739,7 @@ impl Volume {
         if found != sum {
             return Err(IO);
         }
-        let Some(m) = self.memory.as_deref_mut() else { return Err(IO) };
+        let Some(m) = self.memory.as_mut() else { return Err(IO) };
         for (c, u) in m.capital.iter_mut().enumerate().skip(to) {
             *u = c as u16;
         }
@@ -1842,7 +1841,7 @@ pub extern "C" fn exfat_turn_to(disk: c_int, lba: u32) -> c_int {
         v.there = false;
     }
     if v.memory.is_none() {
-        v.memory = MEMORY[to].take();
+        v.memory = Memory::new();
     }
     if v.mount(disk, lba).is_err() {
         return 0;

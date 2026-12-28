@@ -16,6 +16,7 @@ use core::ffi::{c_char, c_int, c_void, CStr};
 use core::fmt::{self, Write};
 use core::mem::{align_of, offset_of, size_of};
 use core::ops::{Deref, DerefMut};
+use core::ptr::NonNull;
 use core::sync::atomic::{fence, AtomicBool, Ordering};
 
 mod c {
@@ -47,6 +48,8 @@ mod c {
         pub fn paging64_map_phys(phys: u64, len: u64) -> c_int;
         pub fn pmm_free_frame(addr: u64);
         pub fn pmm_alloc_contiguous(n: u32) -> u32;
+        pub fn blk_memory(bytes: u32) -> *mut c_void;
+        pub fn blk_memory_back(p: *mut c_void, bytes: u32);
         pub fn blk_sd_added(unit: c_int, sectors: u32) -> c_int;
         pub fn blk_sd_gone(unit: c_int);
         pub fn blk_turn(disk: c_int) -> u32;
@@ -482,8 +485,9 @@ impl DmaBuffer {
 // --- memory set aside ---------------------------------------------------
 
 /// Memory that is there from the start, for the one that asks for it
-/// first: a driver's large buffers, which would not fit on a stack and
-/// might not be found in one piece once the machine has run for a week
+/// first: more than fits on a stack, and little enough to be set aside
+/// on every machine. What a driver needs a lot of, and most machines not
+/// at all, is asked for when it is needed: `Pages`.
 pub struct Reserve<T> {
     taken: AtomicBool,
     memory: UnsafeCell<T>,
@@ -503,6 +507,56 @@ impl<T> Reserve<T> {
         }
         // SAFETY: nobody has it yet, and nobody will after this
         Some(unsafe { &mut *self.memory.get() })
+    }
+}
+
+/// 'N' of 'T' in memory of their own, for the sectors of a volume on
+/// their way (see blk_memory in kernel/include/blk.h). Memory a disk was
+/// given is kept for as long as the system runs: a disk that was given up
+/// on may still write there.
+pub struct Pages<T, const N: usize> {
+    at: NonNull<[T; N]>,
+}
+
+// SAFETY: nobody else has the address
+unsafe impl<T: Send, const N: usize> Send for Pages<T, N> {}
+
+impl<T: Copy, const N: usize> Pages<T, N> {
+    /// None when there is no such piece free. ('blank' by reference: a
+    /// kernel stack is small)
+    pub fn new(blank: &T) -> Option<Self> {
+        const { assert!(align_of::<T>() <= 4096 && size_of::<[T; N]>() != 0) };
+        // SAFETY: the memory is ours from here on
+        let start = unsafe { c::blk_memory(size_of::<[T; N]>() as u32) };
+        let at = NonNull::new(start.cast::<[T; N]>())?;
+        for i in 0..N {
+            // SAFETY: the i-th of N places, aligned to a frame at least
+            unsafe { at.cast::<T>().as_ptr().add(i).write(*blank) };
+        }
+        Some(Pages { at })
+    }
+}
+
+impl<T, const N: usize> Drop for Pages<T, N> {
+    fn drop(&mut self) {
+        // SAFETY: new() was given it, and what lies there is Copy: there
+        // is nothing in it to be dropped
+        unsafe { c::blk_memory_back(self.at.as_ptr().cast(), size_of::<[T; N]>() as u32) };
+    }
+}
+
+impl<T, const N: usize> Deref for Pages<T, N> {
+    type Target = [T; N];
+    fn deref(&self) -> &[T; N] {
+        // SAFETY: new() has filled it, and it is ours
+        unsafe { self.at.as_ref() }
+    }
+}
+
+impl<T, const N: usize> DerefMut for Pages<T, N> {
+    fn deref_mut(&mut self) -> &mut [T; N] {
+        // SAFETY: as above, and '&mut self' is the only way to it
+        unsafe { self.at.as_mut() }
     }
 }
 

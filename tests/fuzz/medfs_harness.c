@@ -42,6 +42,11 @@
  * say what is on a volume made by somebody else, give every file and
  * folder on it another name, and take them all away.
  *
+ *   medfs_harness --format <fat32|exfat> <name> <stick|card> <write> <image>
+ *
+ * makes the whole medium empty (kernel/format.c), and with a number that
+ * is not 0 is pulled out just before that write.
+ *
  * Built by scripts/fuzz_parsers.py with stand-ins for the block layer,
  * the clock and the lock.
  */
@@ -55,7 +60,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "include/blk.h"
 #include "include/fat.h"
+#include "include/format.h"
 #include "include/fs.h"
 #include "include/medfs.h"
 #include "include/rtc.h"
@@ -68,11 +75,34 @@ static struct {
     uint32_t turn;
 } disks[DISKS];
 static uint64_t reads, writes, cut_at;
+static int is_card, formatting;
 static void cut_off(void);
 
 int blk_present(void) { return 1; }
+int blk_count(void) { return DISKS; }
+int blk_is_card(int d) { return d == 0 && is_card; }
+int blk_flush_on(int d) { (void)d; return 0; }
+
+uint32_t blk_sectors_of(int d)
+{
+    return d < 0 || d >= DISKS ? 0 : (uint32_t)(disks[d].len / 512);
+}
+
+void random_bytes(void *out, uint32_t n) { memset(out, 0x9C, n); }
+
 int blk_current(void) { return 0; }
 void blk_rewritten(int d) { (void)d; }
+
+/* (each piece its own, so that ASan sees a step past its end) */
+void *blk_memory(uint32_t bytes)
+{
+    void *p = aligned_alloc(65536, (bytes + 65535) & ~65535u);
+    if (p)
+        memset(p, 0, bytes);
+    return p;
+}
+
+void blk_memory_back(void *p, uint32_t bytes) { (void)bytes; free(p); }
 
 uint32_t blk_turn(int d)
 {
@@ -94,8 +124,11 @@ int blk_write_on(int d, uint32_t lba, uint32_t n, const void *buf)
     if (d < 0 || d >= DISKS || !disks[d].at || !n ||
         ((uint64_t)lba + n) * 512 > disks[d].len)
         return -1;
-    if (cut_at && writes == cut_at)
+    if (cut_at && writes == cut_at) {
+        if (formatting)
+            _exit(0);
         cut_off();
+    }
     memcpy(disks[d].at + (size_t)lba * 512, buf, (size_t)n * 512);
     writes++;
     return 0;
@@ -792,6 +825,19 @@ int main(int argc, char **argv)
         cut_at = strtoull(argv[3], 0, 10);
         return main(5, (char *[]) { argv[0], "--model", argv[2], "100000",
                                     argv[4], 0 });
+    }
+    if (argc == 7 && !strcmp(argv[1], "--format")) {
+        int kind = !strcmp(argv[2], "exfat") ? FORMAT_EXFAT : FORMAT_FAT32;
+        is_card = !strcmp(argv[4], "card");
+        formatting = 1;
+        cut_at = strtoull(argv[5], 0, 10);
+        if (open_disk(0, argv[6]) < 0)
+            return 2;
+        int r = format_may(0, kind, argv[3]);
+        if (!r)
+            r = format_medium(0, kind, argv[3]);
+        printf("%d after %lu writes\n", r, writes);
+        return 0;
     }
     if (argc >= 5 && !strncmp(argv[1], "--model", 7)) {
         state = strtoull(argv[2], 0, 10) * 0x9E3779B97F4A7C15ull + 88172645463325252ull;

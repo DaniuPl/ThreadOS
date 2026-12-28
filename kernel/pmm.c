@@ -363,6 +363,46 @@ static uint32_t alloc_contiguous_raw(uint32_t n)
     return 0;
 }
 
+uint32_t pmm_trade_contiguous(uint32_t old, uint32_t had, uint32_t n)
+{
+    uint32_t from = old / PAGE_SIZE, to = from + had, run = 0;
+
+    if (!old || !had || !n || to > LOW_FRAMES)
+        return 0;
+    /* All of it under one lock: freed first and asked for after, the
+       old one could be somebody else's by the time there is no other */
+    irqflags_t flags = spin_lock_irq(&lock);
+    for (uint32_t f = from; f < to; f++)
+        if (!frame_test(f) || refs[f] != 1) {
+            spin_unlock_irq(&lock, flags);
+            return 0;                      /* not the caller's alone */
+        }
+    for (uint32_t f = 0; f < LOW_FRAMES; f++) {
+        if ((frame_test(f) && (f < from || f >= to)) ||
+            (f >= hold_lo && f < hold_hi)) {
+            run = 0;
+            continue;
+        }
+        if (++run < n)
+            continue;
+        uint32_t first = f - n + 1;
+        for (uint32_t i = from; i < to; i++) {
+            frame_clear(i);
+            refs[i] = 0;
+        }
+        for (uint32_t i = first; i <= f; i++) {
+            frame_set(i);
+            refs[i] = 1;
+        }
+        used_frames += n - had;
+        low_used += n - had;
+        spin_unlock_irq(&lock, flags);
+        return first * PAGE_SIZE;
+    }
+    spin_unlock_irq(&lock, flags);
+    return 0;
+}
+
 /* The run [first, first + n) if every frame of it is free, taken */
 static uint32_t take_run(uint32_t first, uint32_t n)
 {

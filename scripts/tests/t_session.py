@@ -327,7 +327,10 @@ def session(slog, disk):
         # and after it there is no machine left to release the button on
         q.mouse_goto(DO_X + ASK_BTN_W // 2, BTN_Y + ASK_BTN_H // 2)
         time.sleep(0.3)
-        q.mouse_button(True)
+        try:
+            q.mouse_button(True)
+        except (OSError, RuntimeError):
+            pass    # gone before the press was said its second time
         ended = q.wait_exit(timeout=20)
         check("Restart restarts the machine (QEMU ended: %s)" % ended,
               ended and "Restarting" in q.serial()[seen:])

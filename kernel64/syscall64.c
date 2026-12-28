@@ -316,9 +316,16 @@ static int64_t volume_call(uint64_t op, uint64_t a2, uint64_t a3, uint64_t a4)
         vol_umount();
         return 0;
     }
+    /* These two lock for themselves: the case below calls this without
+       the volumes held */
+    if (op == VOL64_FORMAT) {
+        char name[48];
+        if (text_from_ring3(a4, name, sizeof(name)) < 0)
+            return -FS_EINVAL;
+        return media_format((uint32_t)a2, (int)a3, name);
+    }
     if (op == VOL64_MEDIA) {
-        /* Filled before it is copied out, and its own to lock: the case
-           below calls this without the volumes held */
+        /* Filled before it is copied out */
         struct media_info said;
         if (!paging64_user_writable(a3, sizeof(said)))
             return -1;
@@ -2666,7 +2673,7 @@ static void handle(struct regs *r)
     case SYS64_VOLUME:
         /* the one FAT volume and the disk pointed at for it: not while
            an install step or another program works on them (fat_hold) */
-        if (a1 == VOL64_MEDIA) {
+        if (a1 == VOL64_MEDIA || a1 == VOL64_FORMAT) {
             r->rax = (uint64_t)(int64_t)volume_call(a1, a2, a3, a4);
             return;
         }

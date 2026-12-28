@@ -49,6 +49,8 @@
 #include "include/fat.h"
 #include "include/string.h"
 #include "include/kmutex.h"
+#include "include/printk.h"
+#include "include/pmm.h"
 #include "../kernel64/paging64.h"
 
 enum backend { BLK_NONE, BLK_NVME, BLK_AHCI, BLK_ATA, BLK_USB, BLK_SD };
@@ -602,4 +604,38 @@ static int write_near(int d, uint32_t lba, uint32_t count, const void *buf)
         if (ata_sector(lba + i, (void *)(p + i * ATA_SECTOR_SIZE), 1) < 0)
             return -1;
     return 0;
+}
+
+/* --- Memory for sectors ------------------------------------------------ */
+
+#define FRAME 4096u
+#define LINE  65536u               /* what a transfer may not cross */
+
+void *blk_memory(uint32_t bytes)
+{
+    uint32_t len = (bytes + FRAME - 1) & ~(FRAME - 1);
+    uint32_t align = len < LINE ? FRAME : LINE;
+    /* Somewhere in this much there is an aligned piece */
+    uint32_t whole = len + align - FRAME;
+    uint32_t at = pmm_alloc_contiguous(whole / FRAME);
+
+    if (!at) {
+        printk("[blk] no %u KiB of memory in one piece for a volume\n",
+               whole / 1024);
+        return 0;
+    }
+    uint32_t from = (at + align - 1) & ~(align - 1);
+    for (uint32_t f = at; f < at + whole; f += FRAME)
+        if (f < from || f >= from + len)
+            pmm_free_frame(f);
+    memset((void *)(uintptr_t)from, 0, len);
+    return (void *)(uintptr_t)from;
+}
+
+void blk_memory_back(void *p, uint32_t bytes)
+{
+    uint32_t from = (uint32_t)(uintptr_t)p;
+
+    for (uint32_t f = from; f < from + bytes; f += FRAME)
+        pmm_free_frame(f);
 }
