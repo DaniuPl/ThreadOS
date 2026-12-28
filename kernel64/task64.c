@@ -39,12 +39,15 @@
 #include "../kernel/include/hda.h"
 #include "../kernel/include/sound.h"
 #include "../kernel/include/uvc.h"
+#include "../kernel/include/suspend.h"
 #include "futex64.h"
 
 #define STACK_SIZE 16384
 
 /* switch_to's "sleep, unless task64_wake came first" */
 #define SWITCH_BLOCK 100
+/* ... and "sleep, if the programs are stopped" */
+#define SWITCH_FREEZE 101
 #define NAME_MAX   16
 
 /* Open file descriptors.
@@ -84,6 +87,7 @@ struct task64 {
     void *arg;
     enum task_state state;
     uint32_t wake_at;
+    int iced;                    /* stopped by task64_freeze */
     uint64_t space;              /* its own address space (0 = the kernel's) */
     uint64_t kstack_top;         /* the kernel stack for entries from ring 3 */
     int id;
@@ -292,6 +296,10 @@ static inline struct task64 *running_here(void)
 static struct spinlock lock __attribute__((aligned(CACHELINE)))
     = SPINLOCK_FREE;
 
+/* The machine is asleep and no program goes back to ring 3 (changed
+   under the lock) */
+static volatile int frozen;
+
 static int next_id;
 static int scheduler_up;
 
@@ -349,7 +357,7 @@ static void idle_loop(void *arg)
 {
     (void)arg;
     for (;;)
-        __asm__ volatile("hlt");
+        suspend_rest();
 }
 
 /* The thread kmain64 runs in. It never leaves the stack boot64.S gave
@@ -966,6 +974,10 @@ static void switch_to(int new_state)
        changed it did not wake it, but set the bit before this lock was
        free. (A kernel thread never takes a signal - one left pending
        must not turn its every sleep into a yield.) */
+    if (new_state == SWITCH_FREEZE) {
+        new_state = frozen ? TASK_SLEEPING : -1;
+        cores[nr].running->iced = frozen;
+    }
     if (new_state == SWITCH_BLOCK)
         new_state = cores[nr].running->woken ||
                     (cores[nr].running->space &&
@@ -1148,7 +1160,7 @@ void task_core_enter(int nr)
         smp_run_work(nr);
         task64_yield();
         /* Nothing for me - stand still until the next interrupt */
-        __asm__ volatile("hlt");
+        suspend_rest();
     }
 }
 
@@ -1463,6 +1475,40 @@ void task64_block(uint32_t ticks)
     current->wake_at = ticks ? pit_ticks() + ticks : 0xFFFFFFFFu;
     switch_to(SWITCH_BLOCK);
     irq_restore(flags);
+}
+
+/* --- the machine asleep (kernel/suspend.c) --- */
+
+void task64_freeze(int on)
+{
+    irqflags_t flags = spin_lock_irq(&lock);
+    frozen = on;
+    if (!on) {
+        struct task64 *t = current;
+        do {
+            if (t->iced) {
+                t->iced = 0;
+                if (t->state == TASK_SLEEPING)
+                    t->state = TASK_READY;
+            }
+            t = t->next;
+        } while (t != current);
+    }
+    spin_unlock_irq(&lock, flags);
+}
+
+/* On the way back to ring 3, and nowhere else: a program that is still
+   doing something in the kernel is let finish it, because it may hold
+   what somebody in the kernel is waiting for. A signal sent meanwhile
+   is taken after it. */
+void task64_freeze_here(void)
+{
+    while (frozen) {
+        irqflags_t flags = irq_save();
+        current->wake_at = 0xFFFFFFFFu;
+        switch_to(SWITCH_FREEZE);
+        irq_restore(flags);
+    }
 }
 
 void task64_wake(struct task64 *t)

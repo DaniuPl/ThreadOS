@@ -48,6 +48,9 @@ int hda_stream_owned(void);
 int hda_stream_write(const int16_t *samples, uint32_t frames);
 int hda_stream_end(void);
 void hda_stream_abort(int task_id);
+/* 1: silence, whatever is playing; 0: it goes on where it was (the
+   machine asleep, kernel/suspend.c) */
+void hda_pause(int on);
 
 #define HDA_LEVELS 4
 /* Who is playing (a task id, -1 = nobody), and how loud what they

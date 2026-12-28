@@ -219,7 +219,7 @@ make fuzz                   # parsers under ASan/UBSan on the host (GLib's
                             # need meson, libffi-dev and libpcre2-dev)
 ```
 
-The suite (`scripts/run_tests.py`) has 278 groups and thousands of
+The suite (`scripts/run_tests.py`) has 280 groups and thousands of
 assertions. Each group is one file, `scripts/tests/t_<group>.py`. It
 boots a real kernel in QEMU and checks the system from outside:
 
@@ -418,6 +418,9 @@ what bringing one in involves.
     right button, tap and drag
   - a laptop's battery, its embedded controller and its brightness: by
     the keys, in Settings, and kept over a restart
+  - sleep with the lid closed: programs stand still, the screen is dark
+    and the processor rests, and it is all there when the lid opens. Not
+    ACPI's S3: it takes more from the battery than that would
   - ACPI, SMP
 - **Kernel:**
   - processes and threads on all cores; `fork`/`exec`, copy-on-write,

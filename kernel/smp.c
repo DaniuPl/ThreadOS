@@ -27,6 +27,7 @@
 
 #include <stdint.h>
 #include "include/smp.h"
+#include "include/suspend.h"
 #include "include/acpi.h"
 #include "include/heap.h"
 #include "include/io.h"
@@ -233,8 +234,16 @@ static void timer_start(void)
  * nobody there to close it. */
 void smp_timer_tick(void)
 {
+    static uint8_t step_of_core[MAX_CPU];
     int r = smp_core();
-    ticks_of_core[r]++;
+    uint8_t step = suspend_asleep() ? SUSPEND_STRETCH : 1;
+    ticks_of_core[r] += step_of_core[r] ? step_of_core[r] : 1;
+    /* The machine fell asleep, or woke: the timer comes less often, or
+       as before. Every core has its own, which only it can reach. */
+    if (step != step_of_core[r]) {
+        step_of_core[r] = step;
+        apic_wr(APIC_TIM_INIT, timer_step * step);
+    }
     if (apic)
         apic_wr(APIC_EOI, 0);
     /* The acknowledgement goes BEFORE switching tasks: schedule may not

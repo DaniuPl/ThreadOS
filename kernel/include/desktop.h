@@ -17,6 +17,8 @@ void desktop_start(void);
    Has to be called BEFORE the compositor starts; a desktop already on
    the screen cannot become a kiosk. */
 int desktop_start_kiosk(const char *program);
+/* 1 while the kiosk is up: nothing may put the machine to sleep then */
+int desktop_installing(void);
 /* Is pid the kiosk's one program - the installer the kernel started */
 int desktop_kiosk_is(int pid);
 

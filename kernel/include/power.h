@@ -26,6 +26,12 @@ struct power_battery {
    the firmware says it changed). 0 = there is no battery. */
 int power_battery(struct power_battery *out);
 
+/* The lid: 1 open, 0 closed, -1 there is none, as last heard. Closed, the
+   machine goes to sleep, unless the setting 'lidsleep' is 0; opened, it
+   wakes. The power button wakes it as well, and where the lid was not
+   what sent it to sleep, any key or the mouse. */
+int power_lid(void);
+
 /* For the shell's 'acpi': how far ACPICA got, and what it found */
 void power_report(void);
 

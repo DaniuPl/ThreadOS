@@ -10,6 +10,7 @@ firmware leaves them and read back to see how bright the screen is.
 
 import re
 import struct
+import time
 
 from gdbstub import RDI, RSI, symbol
 
@@ -18,6 +19,19 @@ RDX, RCX = 3, 2
 CONTROL, PERIOD, DUTY = 0xC8250, 0xC8254, 0xC8258
 OPREGION = 0x800000                     # shared with the firmware, there too
 OWN_PANEL = 0x80000400
+
+
+def bar_of(q, slot, n, timeout=60):
+    """Where the machine's BIOS put a device's memory"""
+    end = time.time() + timeout
+    while time.time() < end:
+        for bus in q.cmd({"execute": "query-pci"})["return"]:
+            for d in bus["devices"]:
+                for r in d["regions"] if d["slot"] == slot else ():
+                    if r["bar"] == n and r["address"] > 0:
+                        return r["address"]
+        time.sleep(0.1)
+    raise RuntimeError("the BIOS gave the device no address")
 
 
 class Panel:

@@ -38,6 +38,7 @@ import firmware
 import panelmodel
 from firmware import line_with
 from gdbstub import GdbStub
+from panelmodel import bar_of
 from usbredir import (Redir, HidDevice, HidInterface, BOOT_KEYBOARD,
                       usage_page, usage, usage_min, usage_max, logical_min,
                       logical_max, report_size, report_count, collection,
@@ -227,19 +228,6 @@ def intels(work, name, aml, disk, duty):
         q.close()
         raise
     return q, stub, panel, ec, up
-
-
-def bar_of(q, slot, n, timeout=60):
-    """Where the machine's BIOS put a device's memory"""
-    end = time.time() + timeout
-    while time.time() < end:
-        for bus in q.cmd({"execute": "query-pci"})["return"]:
-            for d in bus["devices"]:
-                for r in d["regions"] if d["slot"] == slot else ():
-                    if r["bar"] == n and r["address"] > 0:
-                        return r["address"]
-        time.sleep(0.1)
-    raise RuntimeError("the BIOS gave the device no address")
 
 
 def by_pulse(work, said):

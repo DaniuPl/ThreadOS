@@ -140,6 +140,8 @@
 #define SYS64_SCREEN   147
 /* How bright a laptop's screen is (sys_backlight) */
 #define SYS64_BACKLIGHT 148
+/* A laptop's lid (sys_lid) */
+#define SYS64_LID      149
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */
@@ -1162,6 +1164,12 @@ static inline void sys_screen(int *w, int *h)
 static inline int sys_backlight(int percent)
 {
     return (int)syscall64(SYS64_BACKLIGHT, percent, 0);
+}
+
+/* The lid: 1 open, 0 closed, -1 a machine without one */
+static inline int sys_lid(void)
+{
+    return (int)syscall64(SYS64_LID, 0, 0);
 }
 
 /* Whether back is the window's now (SYS64_WIN_BACK, WEV_BACK) */

@@ -19,6 +19,7 @@
 
 static volatile uint32_t ticks;
 static uint32_t frequency;
+static uint32_t step = 1;                /* ticks an interrupt stands for */
 
 uint32_t pit_ticks(void)
 {
@@ -47,8 +48,9 @@ static void draw_uptime(uint32_t seconds)
 
 static void pit_irq(struct regs *r)
 {
-    ticks++;
-    if (ticks % frequency == 0) {
+    uint32_t second = ticks / frequency;
+    ticks += step;
+    if (ticks / frequency != second) {
         draw_uptime(ticks / frequency);
         /* The start standing still: the console is back with the step
            named, and here is where the boot thread was caught */
@@ -62,15 +64,30 @@ static void pit_irq(struct regs *r)
     schedule();
 }
 
-void pit_init(uint32_t frequency_hz)
+static void set_divisor(uint32_t divisor)
 {
-    frequency = frequency_hz;
-    uint32_t divisor = PIT_BASE_HZ / frequency_hz;
-
     /* channel 0, lobyte/hibyte, mode 3 (square wave) */
     outb(PIT_COMMAND, 0x36);
     outb(PIT_CHANNEL0, divisor & 0xFF);
     outb(PIT_CHANNEL0, (divisor >> 8) & 0xFF);
+}
+
+/* The divisor is a multiple of the usual one rather than one of its own,
+   so that a clock counted in ticks runs exactly as fast */
+void pit_stretch(uint32_t n)
+{
+    irqflags_t flags = irq_save();
+    if (n && n != step && PIT_BASE_HZ / frequency * n <= 0xFFFF) {
+        step = n;
+        set_divisor(PIT_BASE_HZ / frequency * n);
+    }
+    irq_restore(flags);
+}
+
+void pit_init(uint32_t frequency_hz)
+{
+    frequency = frequency_hz;
+    set_divisor(PIT_BASE_HZ / frequency_hz);
 
     irq_install_handler(0, pit_irq);
     pic_unmask(0);

@@ -56,6 +56,12 @@ int task64_tgid(void);
 void task64_block_prepare(void);
 void task64_block(uint32_t ticks);
 void task64_wake(struct task64 *t);
+
+/* The machine asleep (kernel/suspend.c). 1: every program stops where it
+   would go back to ring 3 - freeze_here, called there, returns when it
+   may go on. The kernel's own threads are not touched. */
+void task64_freeze(int on);
+void task64_freeze_here(void);
 struct task64 *task64_self(void);
 
 /* A thread's C library: where to write zero (and wake a futex waiter)

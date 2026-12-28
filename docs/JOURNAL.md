@@ -17027,3 +17027,40 @@ works and is checked by `make test`.
       public collection of disk images: every file as ntfscat has it.
       Found on the way: a damaged file that claims to be an exabyte long
       was given out as an exabyte of zeros. It is refused now.
+- [x] **Asleep with the lid closed** (kernel/suspend.c, kernel/power.c)
+      A laptop closed went on as if nothing had happened: the screen lit
+      against the keys, programs computing, and an hour later an empty
+      battery in a warm bag. Now it sleeps, and is where it was when the
+      lid opens.
+      Not by ACPI's S3, which takes the power from everything but the
+      memory. The screen was lit by the firmware before this system
+      started, and no driver here could light it a second time: the
+      machine would come back, and nobody would see it. So it stays on
+      and is given nothing to do ("suspend to idle", as Linux does it
+      where there is no S3 any more). Programs stop on their way back to
+      ring 3 - there and nowhere else, since one stopped inside the
+      kernel could hold a lock the disk waits for. The screen is black
+      and its light out, the sound card stands still, the timers come
+      twenty times in a second instead of a hundred with the clock as
+      right as before, and a core with nothing to do is left in a deeper
+      state than HLT's where the processor says it has one. What was not
+      on the disk is written there first. It takes more from the battery
+      than S3 would; how much, on which laptop, is not measured yet.
+      It wakes when the lid opens - told by the firmware, or found out
+      within a second where the firmware is silent - and by the power
+      button, which then does not ask about switching off. Keys count only
+      with the lid up: in a bag the screen presses them, and what is
+      pressed there reaches nobody. 'suspend' in the shell and the key
+      with a moon do the same without a lid. 'lidsleep', a switch on
+      Settings' Screen Lock page on machines that have a lid, turns it
+      off. Whether the lock is there afterwards is up to 'lockafter', as
+      whenever the screen goes dark. The installer never sleeps.
+      t_lid: a laptop of ASL whose lid is moved through the modelled
+      embedded controller. Measured from outside: the host's processor
+      time QEMU takes, the interrupts that arrive, the light in the
+      registers of the panel, every dot of the screen before and after,
+      and what the sound card gives out. That last one found a fault: the
+      card reads its ring of 43 ms round and round by itself, so a song
+      stopped in the middle was a buzz for as long as the lid was closed.
+      How deep a core may be left is worked out from what processors that
+      were sold say about themselves, on the host.

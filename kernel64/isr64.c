@@ -330,8 +330,10 @@ void isr64_handler(struct regs *r)
        even when the program asks the kernel for nothing: a thread
        computing on a secondary core comes here on its timer's tick and
        on nothing else */
-    if (z_ring3)
+    if (z_ring3) {
+        task64_freeze_here();
         signal64_deliver(r);
+    }
     if (z_ring3 || device)
         biglock_leave();
 }

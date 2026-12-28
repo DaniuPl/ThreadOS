@@ -46,6 +46,7 @@
 #include "include/user.h"
 #include "include/smp.h"
 #include "include/backlight.h"
+#include "include/suspend.h"
 #include "include/hda.h"
 #include "include/sound.h"
 #include "include/spinlock.h"
@@ -11211,6 +11212,12 @@ static int idle_frame(int buttons)
         else if (dim_on && idle >= off_s - lead)
             now_dark = 1;
     }
+    /* The machine asleep is dark whoever touches it: what wakes it is
+       decided elsewhere (kernel/power.c), and it comes back lit */
+    if (suspend_asleep()) {
+        now_dark = 2;
+        idle_from = now;
+    }
     dark = now_dark;
     if (dark == 2 && was != 2) {
         dark_shown = 0;
@@ -11418,6 +11425,11 @@ static void desktop_thread(void *arg)
         frames++;
         frame_done(began);
     }
+}
+
+int desktop_installing(void)
+{
+    return kiosk;
 }
 
 /* Is this process the kiosk's one program (SYS64_INSTALL_STEP) */

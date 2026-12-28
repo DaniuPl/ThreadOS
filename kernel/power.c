@@ -15,6 +15,12 @@
  *   shut down; with no desktop the machine switches off, as a power
  *   button does
  *
+ *   the same button, and one with a moon on it, where the firmware has
+ *   them as devices (PNP0C0C, PNP0C0E) that notify
+ *
+ *   the lid (PNP0C0D): _LID says whether it is open, and a notification
+ *   that it moved. Closed, the machine sleeps (kernel/suspend.c)
+ *
  *   a battery (a device named PNP0C0A): its static description (_BIX,
  *   or the older _BIF) and its state (_BST) read every few seconds and
  *   whenever the firmware notifies that it changed
@@ -30,6 +36,11 @@
 #include "include/fs.h"
 #include "include/backlight.h"
 #include "include/ec.h"
+#include "include/config.h"
+#include "include/media.h"
+#include "include/mouse.h"
+#include "include/keyboard.h"
+#include "include/suspend.h"
 #include "include/i2cdev.h"
 
 void acpios_worker(void *arg);
@@ -42,7 +53,9 @@ static volatile int button_pressed;
 static uint32_t button_count;
 static uint32_t object_count;
 
-static ACPI_HANDLE battery;
+static ACPI_HANDLE battery, lid_device;
+static volatile int lid = -1;            /* power_lid() */
+static volatile int lid_dirty;
 static volatile int battery_dirty;
 static struct power_battery bat;
 
@@ -68,14 +81,49 @@ static void on_notify(ACPI_HANDLE device, UINT32 value, void *context)
     battery_dirty = 1;            /* 0x80 status, 0x81 information */
 }
 
-static ACPI_STATUS found_battery(ACPI_HANDLE obj, UINT32 depth,
-                                 void *context, void **ret)
+/* What tells the button with a moon on it from the other, as the context
+   of its handler */
+static char moon;
+
+/* 0x80: pressed. (0x02 is "this is what woke the machine", which it was
+   not asleep for as the firmware understands it.) */
+static void on_button(ACPI_HANDLE device, UINT32 value, void *context)
+{
+    (void)device;
+    if (value != 0x80)
+        return;
+    if (context == &moon)
+        suspend_ask();
+    else
+        button_pressed = 1;
+}
+
+static void on_lid(ACPI_HANDLE device, UINT32 value, void *context)
+{
+    (void)device;
+    (void)value;
+    (void)context;
+    lid_dirty = 1;
+}
+
+/* The first of its kind, to where 'context' points */
+static ACPI_STATUS found_first(ACPI_HANDLE obj, UINT32 depth,
+                               void *context, void **ret)
 {
     (void)depth;
-    (void)context;
     (void)ret;
-    if (!battery)
-        battery = obj;
+    ACPI_HANDLE *first = context;
+    if (!*first)
+        *first = obj;
+    return AE_OK;
+}
+
+static ACPI_STATUS found_button(ACPI_HANDLE obj, UINT32 depth,
+                                void *context, void **ret)
+{
+    (void)depth;
+    (void)ret;
+    AcpiInstallNotifyHandler(obj, ACPI_DEVICE_NOTIFY, on_button, context);
     return AE_OK;
 }
 
@@ -187,6 +235,75 @@ int power_battery(struct power_battery *out)
     return bat.present;
 }
 
+/* --- the lid, and sleeping --- */
+
+int power_lid(void)
+{
+    return lid;
+}
+
+/* A question without an answer changes nothing: the lid is where it was */
+static void look_at_lid(void)
+{
+    ACPI_OBJECT out;
+    ACPI_BUFFER ob = { sizeof(out), &out };
+    lid_dirty = 0;
+    if (lid_device &&
+        ACPI_SUCCESS(AcpiEvaluateObjectTyped(lid_device, "_LID", NULL, &ob,
+                                             ACPI_TYPE_INTEGER)))
+        lid = out.Integer.Value != 0;
+}
+
+/* From here until it is awake again. The lid is asked once a second as
+   well as when it says it moved: a notification lost on the way down
+   costs a machine that stays awake, one lost on the way up would cost
+   one that does not come back. While it is closed nothing else counts
+   but the button - in a bag the keys are pressed by the screen. */
+static void sleep_until_woken(const char *why)
+{
+    /* first what a flat battery would take */
+    fs_sync();
+    media_sync();
+    printk("[acpi] asleep: %s\n", why);
+    uint32_t from = pit_ticks(), looked = from;
+    uint32_t moved = mouse_activity();
+    int closed = lid == 0;
+    button_pressed = 0;
+    suspend_enter();
+    for (;;) {
+        task_sleep(50);
+        if (button_pressed) {
+            why = "the power button";
+            break;
+        }
+        if (lid_dirty || pit_ticks() - looked >= 100) {
+            looked = pit_ticks();
+            look_at_lid();
+        }
+        if (lid == 0) {
+            closed = 1;
+            continue;
+        }
+        if (closed) {
+            why = "the lid was opened";
+            break;
+        }
+        /* A key pressed just now - but not the one that asked for this,
+           which may still be on its way up */
+        if (mouse_activity() != moved || suspend_asked() ||
+            (pit_ticks() - from > 50 && keyboard_quiet_ms() < 300)) {
+            why = "somebody is here";
+            break;
+        }
+    }
+    button_pressed = 0;
+    suspend_asked();
+    suspend_leave();
+    battery_dirty = 1;
+    printk("[acpi] awake: %s, after %u s\n", why,
+           (pit_ticks() - from) / 100);
+}
+
 static void power_thread(void *arg)
 {
     (void)arg;
@@ -216,17 +333,24 @@ static void power_thread(void *arg)
     AcpiInstallFixedEventHandler(ACPI_EVENT_POWER_BUTTON, on_power_button,
                                  NULL);
     int controller = ec_find();   /* the battery is behind it, mostly */
-    AcpiGetDevices("PNP0C0A", found_battery, NULL, NULL);
+    AcpiGetDevices("PNP0C0A", found_first, &battery, NULL);
     if (battery)
         AcpiInstallNotifyHandler(battery, ACPI_DEVICE_NOTIFY, on_notify, NULL);
     read_battery();
+    AcpiGetDevices("PNP0C0C", found_button, NULL, NULL);
+    AcpiGetDevices("PNP0C0E", found_button, &moon, NULL);
+    AcpiGetDevices("PNP0C0D", found_first, &lid_device, NULL);
+    if (lid_device)
+        AcpiInstallNotifyHandler(lid_device, ACPI_DEVICE_NOTIFY, on_lid, NULL);
+    look_at_lid();
     failed_at = "";
     ready = 1;
     printk("[ OK ] ACPI: the firmware's AML runs (ACPICA %x), %u objects; "
-           "power button%s%s\n", (unsigned)ACPI_CA_VERSION, object_count,
+           "power button%s%s%s\n", (unsigned)ACPI_CA_VERSION, object_count,
            controller ? ", an embedded controller" : "",
            bat.present ? ", a battery" : battery ? ", a battery bay (empty)"
-                                                 : "");
+                                                 : "",
+           lid < 0 ? "" : ", a lid");
     backlight_start();
     /* Everybody who wants to be told is ready. The events of the chipset
        (general purpose events) that the firmware has a method for, on
@@ -253,6 +377,17 @@ static void power_thread(void *arg)
                 acpi_poweroff();
             }
         }
+        /* Only when it goes from open to closed: a machine woken with its
+           lid down, or started so on somebody's desk, is meant to run */
+        if (lid_dirty) {
+            int was = lid;
+            look_at_lid();
+            if (was == 1 && lid == 0 && config_get_num("lidsleep", 1) &&
+                !desktop_installing())
+                sleep_until_woken("the lid was closed");
+        }
+        if (suspend_asked() && !desktop_installing())
+            sleep_until_woken("asked to");
         backlight_tick();
         /* The level changes slowly, but the firmware need not say so -
            most laptops' do not notify for every percent */

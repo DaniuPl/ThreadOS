@@ -754,6 +754,21 @@ const char *hda_name(void)
  * buffer left as it was would be played again - a circle does not
  * stop by itself.
  */
+
+/* The machine asleep: nobody fills the ring, and the controller would go
+   round in what is there - a buzz out of a closed laptop. So it stands,
+   and goes on from the same place. Whoever is waiting for a half to be
+   free waits meanwhile without counting how long. */
+static int playing_one;                   /* inside hda_play */
+static volatile int paused;
+
+void hda_pause(int on)
+{
+    paused = on;
+    if (ready && (stream_active || playing_one))
+        wr8(out_base + SD_CTL, on ? 0 : SDCTL_RUN);
+}
+
 int hda_play(const int16_t *samples, uint32_t frames)
 {
     uint32_t half = BUF_FRAMES / 2;
@@ -777,6 +792,7 @@ int hda_play(const int16_t *samples, uint32_t frames)
         buf[i * 2 + 1] = r;
     }
 
+    playing_one = 1;
     wr8(out_base + SD_STS, 0x1C);
     wr8(out_base + SD_CTL, SDCTL_RUN);
     wr8(out_base + SD_CTL + 2, 0x10);          /* stream tag one */
@@ -797,7 +813,7 @@ int hda_play(const int16_t *samples, uint32_t frames)
             /* Half a buffer is about twenty milliseconds, so a
                millisecond of sleep is fine grain and lets everything
                else on the machine keep running while we play. */
-            guard++;
+            guard += !paused;
             task_sleep(1);
             continue;
         }
@@ -821,6 +837,7 @@ int hda_play(const int16_t *samples, uint32_t frames)
     /* And let the silence through before stopping, so the last thing
        out of the speaker is nothing rather than a cut-off half. */
     wait_ms(BUF_FRAMES * 1000 / RATE + 5);
+    playing_one = 0;
     wr8(out_base + SD_CTL, 0);
     return 0;
 }
@@ -837,7 +854,7 @@ static int stream_wait_half(uint32_t filling)
         int playing = rd32(out_base + SD_LPIB) >= BUF_BYTES / 2;
         if ((uint32_t)playing != filling)
             return 0;
-        guard++;
+        guard += !paused;
         task_sleep(1);
     }
     return -1;

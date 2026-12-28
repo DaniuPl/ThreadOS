@@ -23,6 +23,7 @@
 #include "../kernel/include/pic.h"
 #include "../kernel/include/pit.h"
 #include "../kernel/include/vga.h"
+#include "../kernel/include/suspend.h"
 #include "signal64.h"
 
 #define KBD_DATA_PORT 0x60
@@ -156,6 +157,11 @@ static void keyboard_irq(struct regs *r)
         key_moved(usage, down);
     int co = kbdmap_feed(sc, &c, &fkey);
 
+    /* The machine is asleep: a key can wake it (pressed_at), or was
+       pressed by the lid, and in neither case was it meant for whoever
+       reads the keyboard - who would find it there on waking */
+    if (suspend_asleep())
+        return;
     if (co == KBD_FKEY) {
         /* In graphics mode there are no consoles to switch between, so
            Alt+F4 and its neighbours go where the keys go: to whoever
@@ -179,7 +185,8 @@ static void keyboard_irq(struct regs *r)
 void keyboard64_inject(char c)
 {
     irqflags_t flags = irq_save();
-    dorecz(c);
+    if (!suspend_asleep())
+        dorecz(c);
     irq_restore(flags);
 }
 
@@ -202,7 +209,8 @@ uint32_t keyboard64_quiet_ms(void)
 void keyboard64_inject_switch(int vc)
 {
     irqflags_t flags = irq_save();
-    switch_to(vc);
+    if (!suspend_asleep())
+        switch_to(vc);
     irq_restore(flags);
 }
 

@@ -95,6 +95,8 @@ static struct setting settings[] = {
     { "lockafter", "",      "lock the screen this many seconds after it\n"
                             "goes dark, or 'never' (empty: as lockoff)",
                                                                     0, { 0 } },
+    { "lidsleep", "1",      "a laptop goes to sleep when its lid closes:\n"
+                            "0 no, 1 yes",                          0, { 0 } },
     { "pointer", "100",     "pointer speed, per cent of the hand's\n"
                             "movement: 25-400",                     0, { 0 } },
     { "natural", "0",       "scrolling: 0 the wheel moves the view,\n"

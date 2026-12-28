@@ -875,6 +875,7 @@ static const struct translation translations[] = {
     { "Turn the screen off when inactive for", "Wyłącz ekran po bezczynności przez" },
     { "Never", "Nigdy" },
     { "Dim the screen before it turns off", "Przyciemnij ekran przed wyłączeniem" },
+    { "Sleep when the lid closes", "Usypiaj po zamknięciu klapy" },
     { "Ask for the password when it comes back", "Pytaj o hasło po wybudzeniu" },
     { "Any key or movement brings the screen back, and goes", "Klawisz lub ruch przywraca ekran i na tym się kończy:" },
     { "no further: a click there opens nothing.", "kliknięcie niczego wtedy nie otworzy." },

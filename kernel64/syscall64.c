@@ -22,6 +22,7 @@
 #include "../kernel/include/user.h"
 #include "../kernel/include/install.h"
 #include "../kernel/include/backlight.h"
+#include "../kernel/include/power.h"
 #include "../kernel/include/hda.h"
 #include "../kernel/include/sound.h"
 #include "../kernel/include/clip.h"
@@ -478,6 +479,8 @@ void syscall64_handler(struct regs *r)
 {
     if (lockless(r->rax)) {
         handle(r);
+        if ((r->cs & 3) == 3)
+            task64_freeze_here();
         /* A signal changes the program's stack and return address - that
            is no longer work "on our own only". We take the lock only
            when there really is something to deliver, though. */
@@ -491,8 +494,10 @@ void syscall64_handler(struct regs *r)
 
     biglock_enter();
     handle(r);
-    if ((r->cs & 3) == 3)
+    if ((r->cs & 3) == 3) {
+        task64_freeze_here();
         signal64_deliver(r);
+    }
     biglock_leave();
 }
 
@@ -2616,6 +2621,9 @@ static void handle(struct regs *r)
             backlight_set(a1 > 100 ? 100 : (int)a1);
         r->rax = (uint64_t)(int64_t)(backlight_present() ? backlight_level()
                                                          : -1);
+        return;
+    case SYS64_LID:
+        r->rax = (uint64_t)(int64_t)power_lid();
         return;
     case SYS64_NOW_PLAYING: {
         struct { int32_t win, state; char title[64]; } np;

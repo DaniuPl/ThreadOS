@@ -2367,6 +2367,11 @@ static void draw_lockscreen(void)
     const char *now = setting("lockafter");
     if (!now[0])
         now = same(setting("lockoff"), "1") ? "0" : "never";
+    if (sys_lid() >= 0) {         /* a laptop */
+        y += CHIP_H + 4;
+        check_box(y, "Sleep when the lid closes",
+                  same(setting("lidsleep"), "1"), "lidsleep");
+    }
     y += CHIP_H + 10;
     row_name(y, "Lock the screen after it turns off");
     int ax0 = ctrl_x(5 * CHIP_W + 4 * CHIP_GAP), ay0 = ctrl_y(y + CTRL_DY);
