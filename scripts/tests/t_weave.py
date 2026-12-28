@@ -219,10 +219,8 @@ def main():
             q.click_desktop()
             check("'layout weave'",
                   "saved" in q.sudo("set layout weave", "saved"))
-            end = time.time() + 10
-            while time.time() < end and "the Weave style" not in q.serial():
-                time.sleep(0.3)
-            check("the desktop takes it", "the Weave style" in q.serial())
+            q.wait_style("Weave")
+            check("the desktop takes it", q.style() == "Weave")
             q.mouse_goto(W // 2, 40)
             time.sleep(2)
 
@@ -477,6 +475,28 @@ def main():
             _, _, at = q.screen_raw()
             check("Esc closes loom view again", opened and at(5, 5) != ground)
 
+            # its second button: the machine sleeps, until a key
+            q.click(lg["left"] + L["LOOM_SPOOL"] // 2, top + L["LOOM_H"] // 2)
+            time.sleep(1.5)
+            seen_at = len(q.serial())
+            btns = _kernel_define("kernel/desktop.c", "LV_BTNS")
+            q.click(W - 24 - 34 - (btns - 1 - 1) * 42 + 17, 24 + 17)
+            slept = q.wait_after(seen_at, "[acpi] asleep", 20, line=True)
+            time.sleep(3)
+            _, _, at = q.screen_raw()
+            black = at(5, 5) == at(W // 2, H // 2) == (0, 0, 0)
+            q.sendkey("a")
+            woke = q.wait_after(seen_at, "[acpi] awake", 20, line=True)
+            end = time.time() + 10
+            back = False
+            while time.time() < end and not back:
+                time.sleep(0.5)
+                _, _, at = q.screen_raw()
+                back = at(5, 5) not in (ground, (0, 0, 0))
+            check("loom view's moon: the machine sleeps, dark, and a key "
+                  "brings the desktop back", "asked to" in slept and black
+                  and "somebody is here" in woke and back)
+
             # to an empty desktop, so that what is typed next goes to the
             # system's shell and not into Term
             q.click(lg["knots"][2] + L["LOOM_KNOT_D"] // 2, ky)
@@ -495,16 +515,14 @@ def main():
                   words[7] == L["NIGHT_ACCENT"])
 
             q.sudo("set layout mac", "saved")
-            end = time.time() + 10
-            while time.time() < end and "the Mac style" not in q.serial():
-                time.sleep(0.3)
+            q.wait_style("Mac")
             time.sleep(1.5)
             _, _, at = q.screen_raw()
             same = 2400 - len(patch_is(at, patch[0], patch[1], 60, 40,
                                        warp_ground)) if patch else 2400
             check("back to 'layout mac': no loom, the warp gone (%d of 2400 "
                   "pixels still the warp's)" % same,
-                  "the Mac style" in q.serial() and same < 1200)
+                  q.style() == "Mac" and same < 1200)
         finally:
             q.close()
     finally:

@@ -34,16 +34,26 @@ static const char hid_map_shift[0x40] = {
     '~', '<', '>', '?', 0,
 };
 
-/* Keys with no ASCII equivalent - the same codes as with PS/2 */
-static char special_key(uint8_t usage)
+/* Keys with no ASCII equivalent - the same codes as with PS/2
+   (extended_key() in kernel/kbdmap.c), with the same ones held */
+static char special_key(uint8_t usage, int shift, int ctrl, int alt)
 {
     switch (usage) {
+    case 0x46: return KEY_SHOT;      /* Print Screen */
+    case 0x49: return ctrl ? KEY_COPY : shift ? KEY_PASTE : 0;  /* Insert */
     case 0x4A: return KEY_HOME;
     case 0x4B: return KEY_PGUP;
+    case 0x4C: return ctrl && alt ? 0 : KEY_DELETE;
     case 0x4D: return KEY_END;
     case 0x4E: return KEY_PGDN;
-    case 0x4F: return KEY_RIGHT;
-    case 0x50: return KEY_LEFT;
+    case 0x4F:
+        if (ctrl && alt)
+            return shift ? KEY_DESK_TAKE_NEXT : KEY_DESK_NEXT;
+        return KEY_RIGHT;
+    case 0x50:
+        if (ctrl && alt)
+            return shift ? KEY_DESK_TAKE_PREV : KEY_DESK_PREV;
+        return KEY_LEFT;
     case 0x51: return KEY_DOWN;
     case 0x52: return KEY_UP;
     case 0x7F: return KEY_MUTE;      /* where a keyboard has them on its */
@@ -69,14 +79,19 @@ void hidin_key(uint8_t usage, uint8_t mods)
         }
     }
 
-    /* Alt+F1..F4 switches consoles - just as with PS/2 */
-    if (alt && usage >= 0x3A && usage < 0x3A + 4) {
-        keyboard_inject_switch(usage - 0x3A);
+    /* Alt and F1..F12: a console, or with the desktop on a window that is
+       closed - just as with PS/2 */
+    if (alt && usage >= 0x3A && usage < 0x3A + 12) {
+        keyboard_inject_fkey(usage - 0x3A);
+        return;
+    }
+    if (alt && usage == 0x2B) {          /* Alt+Tab */
+        keyboard_inject(KEY_NEXTWIN);
         return;
     }
 
     char c = usage < 0x40 ? (shift ? hid_map_shift[usage] : hid_map[usage])
-                          : special_key(usage);
+                          : special_key(usage, shift, ctrl, alt);
     if (!c)
         return;
     /* The same Ctrl+letter keys the PS/2 path knows (kernel/kbdmap.c):

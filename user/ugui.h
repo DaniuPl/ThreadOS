@@ -2237,6 +2237,9 @@ static inline void ug_modal_draw(struct ug *u, struct ug_modal *m)
 {
     if (!m->on)
         return;
+    /* read here: a program that draws its own things and has only its
+       questions asked by this (Files) never has ug_draw read it */
+    ud_look(&u->look);
     if (pu_weave(&u->look)) {
         const struct ud_look *l = &u->look;
         struct ug_modal_at g;

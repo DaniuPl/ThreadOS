@@ -86,7 +86,7 @@ void random_bytes(void *o, uint32_t n)
 void mouse_inject(int dx, int dy, int b, int w)
 { (void)dx; (void)dy; (void)b; (void)w; }
 void keyboard_inject(char c) { (void)c; }
-void keyboard_inject_switch(int vc) { (void)vc; }
+void keyboard_inject_fkey(int fkey) { (void)fkey; }
 void keyboard_raw(int usage, int down) { (void)usage; (void)down; }
 void kbdmap_usb_mods(uint8_t m) { (void)m; }
 int kbdmap_polish(char l, int s, char o[2]) { (void)l; (void)s; (void)o; return 0; }

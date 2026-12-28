@@ -23,7 +23,8 @@ in the same hand (TRASH below). And the loom's small pictures - the
 network, the sound, the magnifier of the field that finds anything -
 come from Main.dc.html's own SVG, and loom view's lock, restart and
 shut down from Spool.dc.html's, on a grid of 24 (GLYPHS below, doubled
-onto the icons' 48): strokes only, no tile, named "g-...".
+onto the icons' 48): strokes only, no tile, named "g-...". The moon
+that sends the machine to sleep is not in the design either.
 
 Writes WV_ICON_N, the points, the lines and the discs, and wv_icons[]:
 each icon's name, dye and where its lines and discs begin.
@@ -59,6 +60,8 @@ GLYPHS = [
     ("g-lock", [("S", "M7 11h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7a2 2 0 0 1"
                       "-2-2v-5a2 2 0 0 1 2-2z"),
                 ("S", "M8 11V8a4 4 0 0 1 8 0v3")]),
+    ("g-sleep", [("S", "M19.5 13.5A7.7 7.7 0 1 1 10.5 4.5"
+                       "A6.2 6.2 0 0 0 19.5 13.5z")]),
     ("g-restart", [("S", "M19 12a7 7 0 1 1-2.1-5"), ("S", "M19 4v4h-4")]),
     ("g-power", [("S", "M12 4v8"), ("S", "M7 7a7 7 0 1 0 10 0")]),
 ]

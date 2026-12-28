@@ -173,7 +173,7 @@ real. Use a separate `BUILD=` directory for experiments.
 | Task | Files |
 |---|---|
 | Add a system call | `kernel64/syscall64.c`, `kernel64/syscall64.h`, `user64/usys64.h` (and `user64/compat64.h` if `user/` programs use it); for musl programs, `libc/overlay/src/threados/syscall.c` |
-| Add a ring 3 program | `user/<name>.c` (or `libc/tests/`, `apps/` for musl programs); add it to `USER64_ELFS` and to the `mkinitrd.py` line of `$(INITRD64)` in the `Makefile` (initrd names are at most 15 characters) |
+| Add a ring 3 program | `user/<name>.c` (or `libc/tests/`, `apps/` for musl programs); add it to `USER64_ELFS` and to the `mkinitrd.py` line of `$(INITRD64)` in the `Makefile` (initrd names are at most 15 characters), and one only a test runs to `TESTS64`, which keeps it out of the disc and the releases |
 | Add a driver | `kernel/<name>.c` + `kernel/include/<name>.h`; add `<name>` to `SHARED64` in the `Makefile` |
 | Add a driver in Rust (PC only) | `kernel/rust/<name>.rs`, named in `lib.rs`; what it needs of the kernel goes through `kernel.rs`, where `unsafe` stays (apart from the functions C calls with a buffer), and structures it shares with C are checked in `kernel/rustabi.c`; its PCI classes go in a `CLASSES` table and in `kernel/devices.c` |
 | Touchpad on I2C | `kernel/i2cdev.c` (what the firmware's AML says is there), `kernel/rust/dwi2c.rs` (the controller), `i2chid.rs` (the device), `touchpad.rs` (what fingers mean); its model for the tests in `scripts/i2cmodel.py` and `hidpad.py`, run through QEMU's debugger's port by `scripts/gdbstub.py` |

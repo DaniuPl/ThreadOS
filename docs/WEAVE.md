@@ -1,9 +1,10 @@
 # Weave: ThreadOS's own look
 
-Weave is the third desktop style, next to the two ThreadOS already has
-(a bar along the top with a dock, and a taskbar along the bottom). The
-other two borrow what people know from elsewhere; Weave is ThreadOS's
-own, and it takes its ideas from the name: a thread, cloth, a loom.
+Weave is the desktop style ThreadOS starts with. Settings has two more
+(a bar along the top with a dock, and a taskbar along the bottom), which
+were there before it and borrow what people know from elsewhere; Weave is
+ThreadOS's own, and it takes its ideas from the name: a thread, cloth, a
+loom.
 
 This document is the design. What is built, and how far, is in
 [protonui-plan.md](protonui-plan.md): the look programs read with the
@@ -41,7 +42,7 @@ Every name comes from weaving, so the system reads as one thing.
 
 | Name | What it is | Why the name |
 |---|---|---|
-| **Weave** | The design language, and the third desktop style | Cloth is woven; so is this desktop |
+| **Weave** | The design language, and the desktop's own style | Cloth is woven; so is this desktop |
 | **Night**, **Linen** | The dark and the light theme | Linen is the pale cloth; Night needs no reason |
 | **Selvedge** | 3 px of the thread colour along the top of the window in front | The selvedge is the woven edge of a cloth |
 | **Grain** | The faint woven texture on title bars and the loom | The grain of a fabric |

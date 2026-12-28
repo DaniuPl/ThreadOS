@@ -169,9 +169,9 @@ void keyboard_inject(char c)
     keyboard64_inject(c);
 }
 
-void keyboard_inject_switch(int vc)
+void keyboard_inject_fkey(int fkey)
 {
-    keyboard64_inject_switch(vc);
+    keyboard64_inject_fkey(fkey);
 }
 
 void keyboard_raw(int usage, int down)

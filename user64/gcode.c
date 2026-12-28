@@ -3465,6 +3465,25 @@ static void backspace(struct doc *d)
     after_edit(d);
 }
 
+/* Delete: what is after the caret, with nothing of Backspace's own -
+   a pair is taken together, and an indent by the step, going back */
+static void delete_ahead(struct doc *d)
+{
+    if (d->sel) {
+        remember(d, K_OTHER);
+        erase_sel(d);
+    } else if (d->cx < d->len[d->cy]) {
+        remember(d, K_ERASE);
+        erase(d, d->cy, d->cx, d->cy, next_char(d, d->cy, d->cx));
+    } else if (d->cy + 1 < d->n) {
+        remember(d, K_OTHER);
+        erase(d, d->cy, d->cx, d->cy + 1, 0);
+    } else {
+        return;
+    }
+    after_edit(d);
+}
+
 static void indent_lines(struct doc *d, int out)
 {
     int y0 = d->cy, y1 = d->cy, x0, x1;
@@ -4108,6 +4127,9 @@ static void key_ide(int c, int mods)
         return;
     case '\b':
         backspace(d);
+        return;
+    case KEY_DELETE:
+        delete_ahead(d);
         return;
     case '\t':
         tab_key(d, shift);

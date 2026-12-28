@@ -421,6 +421,27 @@ static void backspace(void)
     dirty = 1;
 }
 
+/* Delete takes what is after the caret: Backspace from one letter on,
+   or from the start of the next line. Where that line does not fit onto
+   this one nothing moves, the caret included. */
+static void delete_ahead(void)
+{
+    int y = cy, x = cx;
+    if (cx < llen[cy]) {
+        cx++;
+        while (cx < llen[cy] && cont(text[cy][cx]))
+            cx++;
+    } else if (cy < nlines - 1) {
+        cy++;
+        cx = 0;
+    } else {
+        return;
+    }
+    backspace();
+    cy = y;
+    cx = x;
+}
+
 /* One step back: the opposite of the last thing done. */
 static void undo_step(void);
 
@@ -885,6 +906,9 @@ static void edit_key(char c)
         return;
     case '\b':
         backspace();
+        return;
+    case KEY_DELETE:
+        delete_ahead();
         return;
     default:
         /* printable, and the bytes of a letter beyond ASCII */

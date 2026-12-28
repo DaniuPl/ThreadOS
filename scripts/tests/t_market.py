@@ -383,7 +383,7 @@ def run(q, m, pkgs, cats, work, pems):
     check("the installed system reaches its desktop", q.wait_desktop())
     q.click_desktop()
     check("'layout weave'", "saved" in q.sudo("set layout weave", "saved"))
-    m.wait(0, "the Weave style", 10)
+    q.wait_style("Weave")
     out = q.command("logout", "ordinary user again", timeout=20)
     check("and the shell behind it drops to an ordinary user",
           "ordinary user again" in out)

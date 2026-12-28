@@ -472,6 +472,26 @@ static void back(void)
     touched();
 }
 
+/* Delete: what is after the caret. A line that is joined on leaves its
+   knot behind - in the middle of a line it would be four characters
+   nobody typed. */
+static void ahead(void)
+{
+    if (line[cy][cx]) {
+        cx++;
+        while (((unsigned char)line[cy][cx] & 0xC0) == 0x80)
+            cx++;
+    } else if (cy + 1 < nlines) {
+        cy++;
+        cx = 0;
+        if (item(line[cy]))
+            memmove(line[cy], line[cy] + 4, strlen(line[cy] + 4) + 1);
+    } else {
+        return;
+    }
+    back();
+}
+
 static void toggle_item_line(int y)
 {
     if (y <= 0 || y >= nlines)
@@ -892,8 +912,10 @@ static void key(int c, int mods)
         return;                       /* no letter for the other chords */
     } else if (c == '\n' || c == '\r') {
         split();
-    } else if (c == '\b' || c == 127) {
+    } else if (c == '\b') {
         back();
+    } else if (c == KEY_DELETE) {
+        ahead();
     } else if (c == KEY_LEFT) {
         if (cx > 0) {
             cx--;

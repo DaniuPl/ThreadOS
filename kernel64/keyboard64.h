@@ -27,10 +27,10 @@ void keyboard64_set_raw_handler(void (*handler)(int usage, int down));
 void keyboard64_raw(int usage, int down);
 uint32_t keyboard64_quiet_ms(void);
 
-/* A character and a console switch from a source other than PS/2 (a
-   USB keyboard) */
+/* A character, and a function key with Alt, from a source other than
+   PS/2 (a USB keyboard) */
 void keyboard64_inject(char c);
-void keyboard64_inject_switch(int vc);
+void keyboard64_inject_fkey(int fkey);
 
 /* A read for a program in ring 3: it blocks until the first character
    and returns how many it took; -1 = a signal interrupted the wait (no

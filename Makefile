@@ -25,7 +25,7 @@ BUILD   := build
 FONTS   := fonts/sans.ttf fonts/bold.ttf fonts/mono.ttf fonts/inter.ttf \
            fonts/interb.ttf fonts/jbmono.ttf fonts/serif.ttf fonts/serifb.ttf
 
-.PHONY: all iso64 initrd64 libc64 libs64 browser run run-iso64-uefi test fuzz clean \
+.PHONY: all iso64 initrd64 shipped libc64 libs64 browser run run-iso64-uefi test fuzz clean \
         kernel64 efi stick run-stick kernelarm64 run-arm64 run-phone webkit \
         libcarm64 webkit-libs arm64-libs weft-arm64 bootimg python java mesa glfw lwjgl openal portablemc \
         jemalloc jna sdl luanti
@@ -3589,6 +3589,36 @@ $(INITRD64): $(USER64_ELFS) $(LIBTHREAD64) scripts/mkinitrd.py $(FONTS) \
 
 initrd64: $(INITRD64)
 
+# What of it only the tests run: programs that race two cores against each
+# other, try to break out of ring 3, or hold a library against its host's.
+# They are a third of the initrd, and the loader reads it all into memory
+# at every start, where it stays - so the system that is given to people
+# (the disc, the stick, the update) comes without them. The few the
+# kernel checks itself with as it starts (kernel64/kmain64.c) are not here.
+# A program made for a test goes on this list; scripts/tests/t_shipped.py
+# holds it to that.
+TESTS64 := aestest certtest cores cryptotest deep64 dynlib execsys64 fileio64 \
+           fmttest fsdrip fspar gdeaf gslow heap64 hog hostile64 instlook \
+           mapapart mapfilerace64 mkmap64 mmapfile64 mmapzap64 msyncrace64 \
+           mutex naptest prodcons pudemo pulook pumarks shmrace64 shmread64 \
+           shmwrite64 shuttledemo sigtest64 sndtone spin spin64 swaptest64 \
+           syscalls tlbtest64 udtest unet64 wininput wpatest \
+           abortwhere bigmap bigram cxxeh execthr fctest fonttest forkrace \
+           fssync fswalk fswrite glibtest imgtest ipctest jitmem libctest \
+           longpath64 mbedtest mediatst memprot nettest pathtest permtest \
+           preadrace pthreadtest randtest sigtest souptest straddle swaprace \
+           tcpbench wpedeps xmltest zlibtest
+
+# By the same name, in a directory of its own: a release's files are
+# called what the updater looks for (user/update.c)
+SHIPPED64 := $(BUILD)/shipped/initrd64.img
+
+$(SHIPPED64): $(INITRD64) scripts/mkinitrd.py
+	@mkdir -p $(@D)
+	python3 scripts/mkinitrd.py $@ --from $(INITRD64) --without $(TESTS64)
+
+shipped: $(SHIPPED64)
+
 KERNEL64_HEADERS := $(wildcard kernel64/*.h)
 
 $(BUILD)/64/%.o: kernel64/%.c $(KERNEL_HEADERS) $(KERNEL64_HEADERS) $(USERCTL_HEADER) | $(BUILD)/64
@@ -3823,7 +3853,7 @@ ISO64 := $(BUILD)/threados64.iso
 # disk, which then boots without GRUB (see boot/grub64.cfg)
 ISO64_LOADER := $(if $(shell command -v clang 2>/dev/null),$(BUILD)/BOOTX64.EFI)
 
-$(ISO64): $(KERNEL64) $(INITRD64) boot/grub64.cfg $(ISO64_LOADER) \
+$(ISO64): $(KERNEL64) $(SHIPPED64) boot/grub64.cfg $(ISO64_LOADER) \
           $(TAPPS) $(LICENSES_TXT)
 	@command -v grub-mkrescue >/dev/null || { \
 	    echo "ERROR: no grub-mkrescue."; \
@@ -3832,7 +3862,7 @@ grub-common xorriso mtools"; \
 	    exit 1; }
 	mkdir -p $(BUILD)/isodir64/boot/grub
 	cp $(KERNEL64) $(BUILD)/isodir64/boot/threados64.bin
-	cp $(INITRD64) $(BUILD)/isodir64/boot/initrd64.img
+	cp $(SHIPPED64) $(BUILD)/isodir64/boot/initrd64.img
 	cp boot/grub64.cfg $(BUILD)/isodir64/boot/grub/grub.cfg
 	cp $(LICENSES_TXT) $(BUILD)/isodir64/LICENSES.txt
 	$(if $(ISO64_LOADER),cp $(ISO64_LOADER) $(BUILD)/isodir64/boot/threadboot.efi)
@@ -4184,11 +4214,11 @@ OVMF_VARS := /usr/share/OVMF/OVMF_VARS_4M.fd
 STICK := $(BUILD)/threados-stick.img
 
 # With the application packages that have been built (make webkit)
-$(STICK): $(EFI_OUT) $(KERNEL64) $(INITRD64) scripts/mkstick.py \
+$(STICK): $(EFI_OUT) $(KERNEL64) $(SHIPPED64) scripts/mkstick.py \
           $(TAPPS)
 	@command -v mformat >/dev/null || { \
 	    echo "ERROR: no mtools (apt install mtools)"; exit 1; }
-	python3 scripts/mkstick.py $@ $(EFI_OUT) $(KERNEL64) $(INITRD64) \
+	python3 scripts/mkstick.py $@ $(EFI_OUT) $(KERNEL64) $(SHIPPED64) \
 	    $(foreach t,$(TAPPS),--tapp $(t))
 
 stick: $(STICK)

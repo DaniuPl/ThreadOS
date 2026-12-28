@@ -196,9 +196,7 @@ def run(q):
           gone(lambda: find_bar(("Dark", "Light"), timeout=0, **small)))
 
     check("'layout weave'", "saved" in q.sudo("set layout weave", "saved"))
-    end = time.time() + 10
-    while time.time() < end and "the Weave style" not in q.serial():
-        time.sleep(0.3)
+    q.wait_style("Weave")
     acc = N["accent"]
 
     def selvedge(timeout=15):
@@ -577,10 +575,7 @@ def run(q):
     q.click(12, H // 2)
     time.sleep(0.5)
     q.sudo("set layout weave", "saved")
-    end = time.time() + 10
-    while time.time() < end and \
-            q.serial().count("the Weave style") < 2:
-        time.sleep(0.3)
+    q.wait_style("Weave")
     time.sleep(1)
 
     # Start a program

@@ -1127,7 +1127,7 @@ static void draw_desk(void)
     row_name(y, "Interface style");
     const char *style = setting("layout");
     if (!style[0])
-        style = "mac";
+        style = "weave";
     int sx0 = ctrl_x(3 * LOCK_WAY_W + 2 * CHIP_GAP), sy0 = ctrl_y(y + CTRL_DY);
     strip(sx0, sy0, 3 * LOCK_WAY_W + 2 * CHIP_GAP);
     for (int i = 0; i < 3; i++) {

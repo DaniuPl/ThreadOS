@@ -188,9 +188,7 @@ def run(q, sizes):
     q.click_desktop()
     check("'layout weave'", "saved" in q.sudo("set layout weave", "saved"))
     check("'theme light'", "saved" in q.sudo("set theme light", "saved"))
-    end = time.time() + 10
-    while time.time() < end and "the Weave style" not in q.serial():
-        time.sleep(0.3)
+    q.wait_style("Weave")
     time.sleep(2)
     acc = LIN["accent"]
     R = L["WEAVE_WIN_R"]
@@ -379,6 +377,37 @@ def run(q, sizes):
     check(f"Find here: 'lake' leaves one ({first!r}, then {second!r})",
           "[files] find lake: 1 shown" in out and
           first == "lake-morning.png" and second == "")
+
+    # --- the Delete key ----------------------------------------------------
+    # The sheet it brings up is the one the menu's Delete does; Esc keeps
+    # the picture, which the rest of this goes on with
+    uk = "user/ugui.h"
+    gw = min(cw - 40, _kernel_define(uk, "PU_SHEET_W"))
+    gh = _kernel_define(uk, "PU_SHEET_H")
+
+    def sheet():
+        return read((cw - gw) // 2 + 20, (ch - gh) // 2 + 36, gw - 40, 15,
+                    "interb")
+
+    def until(good):
+        end = time.time() + 10
+        got = sheet()
+        while not good(got) and time.time() < end:
+            time.sleep(0.5)
+            got = sheet()
+        return got
+
+    q.click(*at(lx + 100, top0 + d("WV_HEAD_H") + d("WV_ROW_H") // 2))
+    q.mouse_goto(*away)
+    before = sheet()
+    q.sendkey("delete")
+    asked = until(lambda s: "lake" in s)
+    q.sendkey("esc")
+    kept = until(lambda s: "lake" not in s)
+    check(f"Delete asks about the picture that is chosen ({asked!r}), and Esc "
+          f"takes the question away ({kept!r})",
+          "Move" in asked and "lake-morning.png" in asked and
+          "Move" not in before + kept)
 
     # --- Copy from the menu, Paste in Documents ----------------------------
     ry = top0 + d("WV_HEAD_H") + d("WV_ROW_H") // 2

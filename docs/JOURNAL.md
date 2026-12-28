@@ -17108,3 +17108,59 @@ works and is checked by `make test`.
       was taken. t_camera has a camera with twenty modes, the 1920x1080
       last: the photo is 1920x1080 and its pixels are the camera's; and
       one that refuses that mode and is silent in the next.
+- [x] **The Delete key, and a USB keyboard's chords** (kernel/kbdmap.c,
+      kernel/hidin.c, kernel64/keyboard64.c, kernel/include/keyboard.h,
+      user/gfiles.c, gedit.c, gterm.c, user64/gcode.c, gnotes.c,
+      apps/browser/web.cpp, apps/webkit/wpethreados.c)
+      Delete typed nothing. Files had waited for it from the start, by
+      ASCII's code for it, 0x7F - which was the code of the key that
+      mutes the sound, and which the desktop keeps to itself. That one
+      is 0xFF now, a byte no UTF-8 letter has, and 0x7F is Delete: in
+      Files it asks what the Trash button asks, in the Editor, Code,
+      Notes, the Terminal and both browsers it takes what is after the
+      cursor, or what is picked. A console's line has its cursor at its
+      end and takes 0x7F for a terminal's Backspace, so it never sees
+      the key; Ctrl+Alt+Delete deletes nothing.
+      A USB keyboard's table was shorter than PS/2's by every chord the
+      desktop knows: Alt+Tab, Alt+F4, Ctrl+Insert and Shift+Insert,
+      Ctrl+Alt with an arrow, Print Screen. Now the two say the same.
+      And under Weave the question Files asks was drawn in the other
+      styles' colours, as Files draws all but its questions itself and
+      so had never read the look for them (user/ugui.h).
+      t_delkey types everything on both keyboards; t_gcode, t_notes and
+      t_filesweave have the key where their programs are. The kernel
+      from before fails 19 checks of t_delkey.
+- [x] **Sleep in the menu, and on Weave's loom view** (kernel/desktop.c,
+      kernel/power.c, scripts/mkweaveicons.py)
+      Without a lid or a key with a moon only the shell's 'suspend' put
+      the machine to sleep. Now the session's menu has Sleep under Lock
+      Screen, and loom view a moon between the padlock and the arrow. It
+      asks nothing, as locking does not: nothing ends. Where the
+      firmware cannot be read there would be no power button or lid to
+      wake it, so it stays awake and says so.
+      The hand that clicked is still on the mouse, and its last movement
+      used to wake the machine at once: movement counts from when
+      nothing has moved for half a second, or after five of them.
+      t_session clicks it in both places and wakes it.
+- [x] **The tests' programs are not in what people get** (Makefile,
+      scripts/mkinitrd.py, .github/workflows/release.yml)
+      A third of the initrd was programs only the tests run, 33 of 88
+      MB, which every start read into memory from the stick and left
+      there. TESTS64 in the Makefile names them; 'make shipped' makes
+      the initrd without them, and the disc, the stick and a release's
+      update carry that one. The tests run on the whole one. t_shipped
+      holds the list to being complete and to naming nothing the system
+      itself starts, and starts the machine with it.
+- [x] **Weave is the style a system starts with** (kernel/config.c,
+      kernel/desktop.c, user/gsettings.c)
+      ThreadOS's own look was the one to be found in Settings, and what
+      a new system showed borrowed from another. The installer was in
+      Weave already, and so was the first start after it, by an
+      exception made for that boot; now it is the default everywhere and
+      the exception is gone. The welcome still asks, with Weave chosen.
+      A system with a style in its settings keeps it - and as the
+      settings' file has all of them in it once one is changed, that is
+      any system where something was ever set.
+      The tests that are laid out for the bar and the dock ask for that
+      style (ptest's drive_welcome); t_weave, t_welcome and t_winstyle
+      have the default itself.

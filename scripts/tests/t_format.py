@@ -418,7 +418,7 @@ def weave_day(q, stick):
     q.click_desktop()
     check("'layout weave'", "saved" in q.sudo("set layout weave", "saved"))
     check("'theme light'", "saved" in q.sudo("set theme light", "saved"))
-    files_test.until(q.serial, lambda s: "the Weave style" in s, 10)
+    q.wait_style("Weave")
     time.sleep(2)
     q.type_line("runw gfiles")
     out = q.wait_after(0, "[files] weave", 60, line=True)

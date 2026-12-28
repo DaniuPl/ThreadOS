@@ -2550,13 +2550,16 @@ class Qemu:
         return False
 
     def drive_welcome(self, display, login, password, light=False, k=16,
-                      timeout=30):
+                      timeout=30, style="mac"):
         """Through the first start with the keyboard, from its first
         step: the language and the network as they are, the profile
         given here (the login typed over the one made from the name),
-        the light Linen when asked for, the style as it is. Each step's
-        heading is waited for before its keys go: True when all were
-        seen."""
+        the light Linen when asked for, and the style: the bar and dock,
+        chosen here as a person would choose it, because that is the
+        desktop most of these tests find their way about on - or
+        style="weave", what the first start comes to by itself. Each
+        step's heading is waited for before its keys go: True when all
+        were seen."""
         seen = True
         self.sendkey("ret")
         seen &= self.wait_welcome_heading("Connect to a network", k=k,
@@ -2581,11 +2584,62 @@ class Qemu:
         self.sendkey("ret")
         seen &= self.wait_welcome_heading("How should your desktop work?",
                                           k=k, timeout=timeout)
+        if style == "mac":
+            self.sendkey("left")
+            self.sendkey("left")
         self.sendkey("ret")
         seen &= self.wait_welcome_heading("All set, " + display, "done",
                                           k=k, timeout=timeout)
         self.sendkey("ret")
         return seen
+
+    def style(self):
+        """The desktop's style as the kernel said it last: "Weave", "Mac",
+        "Windows", or "" before there is a desktop"""
+        said = re.findall(r"\[desktop\] the (\w+) style", self.serial())
+        return said[-1] if said else ""
+
+    def wait_style(self, name, timeout=10):
+        """Until the desktop is in that style. A system starts in Weave, so
+        what the port has held since the start says nothing"""
+        end = time.time() + timeout
+        while time.time() < end and self.style() != name:
+            time.sleep(0.3)
+        return self.style() == name
+
+    def weave_hint(self, w, h, at, k=16):
+        """The start of the hint under the sign-in screen's field, over
+        Weave's ground: up to the screen's middle, where on the smaller
+        ones a thread of the background crosses it"""
+        px = (UI_PX * k + 8) // 16
+        v = LOOK["NIGHT_GROUND"]
+        dark = gfx_mix((0, 0, 0), ((v >> 16) & 255, (v >> 8) & 255, v & 255),
+                       90)
+        wide = ui_text_width("Tab selects a field; Enter signs in", px,
+                             "inter")
+        fy = h * 16 // k * 2 // 3 - LOCK_FIELD_H
+        return self.find_ui(w // 2 - wide // 2 - 6, w // 2,
+                            (fy + LOCK_FIELD_H + 22) * k // 16, px=px,
+                            face="inter", fg=(0xD8, 0xD8, 0xDC),
+                            under=lambda x, y: dark, screen=(w, h, at))
+
+    @staticmethod
+    def loom_up(w, h, at):
+        """Is Weave's desktop on the screen: the loom's cloth between its
+        left edge and the spool, from top to bottom of it? (Not on the
+        first start or the sign-in screen.) Its size is the panel's, so at
+        any of the scales"""
+        for k in (16, 24, 32):
+            x = (LOOK["LOOM_SIDE"] + LOOK["LOOM_PAD"] // 2) * k // 16
+            top = h - (LOOK["LOOM_GAP"] + LOOK["LOOM_H"]) * k // 16
+            ys = range(top + 16 * k // 16, top + 44 * k // 16, 3)
+            for name in ("NIGHT_BAR_TINT", "LINEN_BAR_TINT"):
+                v = LOOK[name]
+                want = ((v >> 16) & 255, (v >> 8) & 255, v & 255)
+                if all(near(at(x, y), want, 10) for y in ys) and \
+                        not near(at(x, top - 8 * k // 16), want, 3):
+                    return True
+        return False
 
     def wait_desktop(self, timeout=120, ready=None):
         """Waits until the compositor draws the desktop. In graphics mode
@@ -2599,9 +2653,16 @@ class Qemu:
 
         The desktop is there when a place nothing stands on is the bare
         aurora; a test that put something else behind the desktop - a
-        wallpaper - says what to look for instead: ready(at, w, h)."""
+        wallpaper - says what to look for instead: ready(at, w, h).
+
+        That is the desktop with a bar and a dock, which most tests find
+        their way about on. A system comes in Weave (t_weave and the
+        other groups of its own start there): the first start is gone
+        through with the bar and dock chosen, and a machine that has no
+        first start, for want of a disk, is told 'set layout mac'."""
         deadline = time.time() + timeout
         login_sent = False
+        style_sent = False
         setup_sent = False
         while time.time() < deadline:
             try:
@@ -2644,11 +2705,15 @@ class Qemu:
                             (fy + LOCK_FIELD_H + 22) * k // 16,
                             px=(UI_PX * k + 8) // 16,
                             fg=(0xD8, 0xD8, 0xDC), under=under,
-                            screen=(w, h, at))
-                        if "signs in" in hint:
+                            screen=(w, h, at)) or self.weave_hint(w, h, at, k)
+                        if "signs in" in hint or "Tab selects" in hint:
                             self.type_line("thread")
                             login_sent = True
                             break
+                if not style_sent and self.style() == "Weave" and \
+                        self.loom_up(w, h, at):
+                    self.sudo("set layout mac")
+                    style_sent = True
             except Exception:
                 pass
             time.sleep(0.3)

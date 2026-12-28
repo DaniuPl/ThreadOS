@@ -245,10 +245,8 @@ def run(q):
     g = Geom(W, H)
     q.click_desktop()
     check("'layout weave'", "saved" in q.sudo("set layout weave", "saved"))
-    end = time.time() + 10
-    while time.time() < end and "the Weave style" not in q.serial():
-        time.sleep(0.3)
-    check("the desktop takes it", "the Weave style" in q.serial())
+    q.wait_style("Weave")
+    check("the desktop takes it", q.style() == "Weave")
     q.type_line("runw shuttledemo")
     q.wait_serial("[shuttledemo] drawn", timeout=60)
 
@@ -571,9 +569,7 @@ def run(q):
     q.wait_after(seen, "[shuttledemo] shuttle timer 0", 10)
     q.click_desktop()
     q.sudo("set layout mac", "saved")
-    end = time.time() + 10
-    while time.time() < end and "the Mac style" not in q.serial():
-        time.sleep(0.3)
+    q.wait_style("Mac")
     q.mouse_goto(W // 2, H // 2)
     ix, iy = (W - L["ISL_PLAY_W"]) // 2, L["ISL_TOP"]
     ib = ui_font_baseline_in(L["ISL_PX"], iy, L["ISL_PLAY_H"])

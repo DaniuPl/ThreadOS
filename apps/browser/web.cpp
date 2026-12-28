@@ -3612,6 +3612,7 @@ static std::string key_name(char c, bool in_field)
     case KEY_PGDN: return "PageDown";
     case KEY_HOME: return "Home";
     case KEY_END: return "End";
+    case KEY_DELETE: return "Delete";
     }
     return c >= 0x20 && c < 0x7F ? std::string(1, c) : "";
 }

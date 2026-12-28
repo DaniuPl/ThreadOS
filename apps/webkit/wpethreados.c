@@ -40,6 +40,7 @@
 #define TOS_KEY_PGDN  0x16
 #define TOS_KEY_HOME  0x17
 #define TOS_KEY_END   0x18
+#define TOS_KEY_DELETE 0x7F
 
 /* How often the windows are looked at: more often than frames come */
 #define POLL_MS 10
@@ -762,6 +763,7 @@ static void key_byte(WPEToplevelThreadOS *self, WPEView *view,
     case TOS_KEY_PGDN:  keyval = WPE_KEY_Page_Down; break;
     case TOS_KEY_HOME:  keyval = WPE_KEY_Home; break;
     case TOS_KEY_END:   keyval = WPE_KEY_End; break;
+    case TOS_KEY_DELETE: keyval = WPE_KEY_Delete; break;
     default:
         if (c < 0x20 || c >= 0x7F)
             return;                 /* the desktop's own shortcuts */

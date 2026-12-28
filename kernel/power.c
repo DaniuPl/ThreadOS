@@ -265,9 +265,9 @@ static void sleep_until_woken(const char *why)
     fs_sync();
     media_sync();
     printk("[acpi] asleep: %s\n", why);
-    uint32_t from = pit_ticks(), looked = from;
+    uint32_t from = pit_ticks(), looked = from, still = from;
     uint32_t moved = mouse_activity();
-    int closed = lid == 0;
+    int closed = lid == 0, settled = 0;
     button_pressed = 0;
     suspend_enter();
     for (;;) {
@@ -288,10 +288,23 @@ static void sleep_until_woken(const char *why)
             why = "the lid was opened";
             break;
         }
-        /* A key pressed just now - but not the one that asked for this,
-           which may still be on its way up */
+        /* Whoever asked for this did it with a key, or by clicking on it,
+           and the key goes up and the hand leaves the mouse after. Until
+           nothing has moved for half a second it is that hand, and wakes
+           nobody - but not for longer than five: somebody who goes on
+           moving wants it back. */
+        if (!settled) {
+            uint32_t now = pit_ticks();
+            if (mouse_activity() != moved || keyboard_quiet_ms() < 300) {
+                moved = mouse_activity();
+                still = now;
+            }
+            suspend_asked();
+            settled = now - still >= 50 || now - from >= 500;
+            continue;
+        }
         if (mouse_activity() != moved || suspend_asked() ||
-            (pit_ticks() - from > 50 && keyboard_quiet_ms() < 300)) {
+            keyboard_quiet_ms() < 300) {
             why = "somebody is here";
             break;
         }

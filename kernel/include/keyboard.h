@@ -44,10 +44,15 @@
 #define KEY_LOCK   0x02     /* Ctrl+Alt+L - lock the screen */
 #define KEY_MENU   0x0F     /* the Windows key - the desktop's menu */
 /* The loudness keys a laptop has on Fn (PS/2 E0 30, E0 2E, E0 20):
-   the desktop turns the sound up, down or off and shows by how much */
+   the desktop turns the sound up, down or off and shows by how much.
+   There is no control code left for the third, so it has a byte that
+   no letter is written with: UTF-8 never uses 0xFF. */
 #define KEY_VOLUP   0x0B
 #define KEY_VOLDOWN 0x0C
-#define KEY_MUTE    0x7F
+#define KEY_MUTE    ((char)0xFF)
+/* Delete, by ASCII's own code for it: what is after the cursor goes, or
+   what is picked. Backspace is '\b'. */
+#define KEY_DELETE  0x7F
 #define KEY_UNDO  0x0E      /* Ctrl+Z - take that back */
 #define KEY_FIND  0x07      /* Ctrl+F - "find", the third of them */
 #define KEY_SAVE  0x05
@@ -90,8 +95,9 @@ void keyboard_raw(int usage, int down);
 uint32_t keyboard_quiet_ms(void);
 
 /* A character from a source other than PS/2 (a USB keyboard) - the
-   road onward is the same */
+   road onward is the same - and a function key pressed with Alt, counted
+   from zero */
 void keyboard_inject(char c);
-void keyboard_inject_switch(int vc);
+void keyboard_inject_fkey(int fkey);
 
 #endif

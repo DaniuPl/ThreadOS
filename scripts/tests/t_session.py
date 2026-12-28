@@ -3,8 +3,8 @@
 restarting and shutting down.
 
 Under a line at the bottom of the menu that starts the programs: Lock
-Screen, Log Out..., Restart... and Shut Down... The three with dots
-end something, and what is asserted is what that promises:
+Screen, Sleep, Log Out..., Restart... and Shut Down... The three with
+dots end something, and what is asserted is what that promises:
 
   the entries are there, read off the screen, and the one under the
   pointer answers on the accent
@@ -15,6 +15,9 @@ end something, and what is asserted is what that promises:
 
   Lock Screen locks; Log Out closes the programs that were open (their
   tiles leave the dock), and the lock that is left says it is a log in
+
+  Sleep sends the machine to sleep at once, and what wakes it is a key
+  pressed later, not the hand that is still leaving the mouse
 
   Restart really restarts the machine and Shut Down really switches it
   off - QEMU runs with -no-reboot, so either way it ends, and the
@@ -125,8 +128,8 @@ def session(slog, disk):
         time.sleep(0.6)
         scr = q.screen_raw()
         check("under the programs, the system's entries (%s)" % (got,),
-              got == ["About ThreadOS", "Lock Screen", "Log Out...",
-                      "Restart...", "Shut Down..."])
+              got == ["About ThreadOS", "Lock Screen", "Sleep",
+                      "Log Out...", "Restart...", "Shut Down..."])
         _, _, at = scr
         # under the programs' column - however many rows the menu put
         # them in, from wherever it hangs (as session_y() finds them)
@@ -294,6 +297,41 @@ def session(slog, disk):
         q.mouse_goto(600, 300)
         time.sleep(1)
         check("and the password opens it", desktop_unlocked(q))
+
+        # Sleep: asked nothing, and the hand that clicked - the button
+        # goes up after the machine is asleep, and the mouse is pushed
+        # away - does not wake it. A key pressed later does.
+        q.open_menu()
+        q.mouse_goto(MENU_X0 + 60, session_y("Sleep"))
+        time.sleep(0.6)
+        seen = len(q.serial())
+        q.mouse_button(True)
+        out = q.wait_after(seen, "[acpi] asleep", 20, line=True)
+        q.mouse_button(False)
+        for _ in range(3):
+            q.mouse_move(15, 5)
+            time.sleep(0.15)
+        time.sleep(3)
+        w, h, at = q.screen_raw()
+        dark = all(at(x, y) == (0, 0, 0) for x in range(5, w, 40)
+                   for y in range(5, h, 40))
+        check("Sleep: the machine sleeps, with nothing on the screen (%s)"
+              % out.strip()[-40:], "asleep: asked to" in out and dark)
+        check("and the hand leaving the mouse does not wake it",
+              "awake" not in q.serial()[seen:])
+        q.sendkey("a")
+        out = q.wait_after(seen, "[acpi] awake", 20, line=True)
+        end = time.time() + 10
+        lit = False
+        while time.time() < end and not lit:
+            time.sleep(0.5)
+            _, _, at = q.screen_raw()
+            lit = at(w // 2, h // 2) != (0, 0, 0)
+        check("a key wakes it, and the desktop is back, not locked and with "
+              "no question on it (%s)" % out.strip()[-60:],
+              "awake: somebody is here" in out and lit and
+              desktop_unlocked(q) and question(q)[0] == "")
+        q.mouse_home()                  # (it was pushed, not led)
 
         # Log Out: the programs end and the profile locks
         q.click_desktop()

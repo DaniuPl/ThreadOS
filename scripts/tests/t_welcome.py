@@ -72,6 +72,16 @@ def wait_text(read, want, timeout=20):
     return got
 
 
+def wait_loom(q, timeout=30):
+    """Weave's desktop on the screen"""
+    end = time.time() + timeout
+    while time.time() < end:
+        if q.loom_up(*q.screen_raw()):
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def step_label(q, i, text, current):
     sw = M("WZ_STEP_W")
     col = sw // 5
@@ -316,7 +326,12 @@ def first_boot(q):
                                  timeout=15))
 
     # --- the style ---
-    q.sendkey("right")              # Taskbar
+    labels = [("Back", False), ("Continue with Weave", True)]
+    got = wait_text(lambda: button_label(q, labels, 1),
+                    "Continue with Weave", 10)
+    check("ThreadOS's own style is the one chosen until another is (%r)"
+          % got, "Continue with Weave" in got)
+    q.sendkey("left")               # Taskbar
     labels = [("Back", False), ("Continue with Taskbar", True)]
     got = wait_text(lambda: button_label(q, labels, 1),
                     "Continue with Taskbar", 10)
@@ -340,18 +355,19 @@ def first_boot(q):
     check("Change goes back to its step",
           q.wait_welcome_heading("How should your desktop work?",
                                  timeout=15))
-    q.sendkey("right")              # Weave
+    q.sendkey("left")               # Bar and dock
     q.sendkey("ret")
     q.wait_welcome_heading("All set, Ada Lovelace", "done", timeout=15)
     check("... and the summary has the new choice",
-          "Weave" in wait_text(lambda: summary_value(q, 4, "Weave"),
-                               "Weave", 10))
+          "Bar and dock" in wait_text(
+              lambda: summary_value(q, 4, "Bar and dock"), "Bar and dock",
+              10))
     q.sendkey("ret")
     check("Start makes the account with every choice",
           wait_log(q, "[welcome] made ada: language en, keyboard us, "
-                   "thread madder, light light, style weave", 60))
+                   "thread madder, light light, style mac", 60))
     check("... and the desktop takes the style chosen",
-          wait_log(q, "[desktop] the Weave style", 30))
+          q.wait_style("Mac", 30))
     time.sleep(1)
     check("the first start is gone",
           "All set" not in q.welcome_heading("All set, Ada Lovelace",
@@ -382,7 +398,7 @@ def main():
             out = q.command("set", "usage:", timeout=30)
             for line in ("language = en", "keyboard = us",
                          "thread = madder", "theme = light",
-                         "layout = weave"):
+                         "layout = mac"):
                 check("the settings keep '%s'" % line, line in out)
         finally:
             q.close()
@@ -394,9 +410,15 @@ def main():
             check("on 800 x 600 it opens with the smaller measures",
                   q.wait_welcome_heading("Welcome to ThreadOS", "hero",
                                          timeout=60))
-            check("... and the keyboard alone takes it to the desktop",
-                  q.wait_desktop() and
-                  "[welcome] made admin" in q.serial())
+            seen = q.drive_welcome("Test Admin", "admin", "thread",
+                                   style="weave")
+            check("... and Enter alone, the profile aside, takes it to a "
+                  "desktop in the Weave style",
+                  seen and
+                  wait_log(q, "[welcome] made admin: language en, keyboard "
+                           "pl, thread indigo, light dark, style weave", 60)
+                  and wait_loom(q) and
+                  "[desktop] the Mac style" not in q.serial())
         finally:
             q.close()
     finally:

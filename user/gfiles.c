@@ -3482,7 +3482,7 @@ static int wv_key(int c, int mods)
         wv_finding = 1;
         return 1;
     }
-    if (c == 0x7F) {
+    if (c == KEY_DELETE) {
         delete_chosen();
         return 1;
     }
@@ -4037,6 +4037,8 @@ void _start(int argc, char **argv)
                     open_chosen();
                 else if (c == '\b')
                     go_up();
+                else if (c == KEY_DELETE)
+                    delete_chosen();
                 if (chosen >= 0) {          /* keep the choice in sight */
                     if (chosen < top)
                         top = chosen;

@@ -173,6 +173,7 @@ A test that is missing an optional tool prints `SKIPPED` and the reason.
 | `make efi` | `build/BOOTX64.EFI` (threadboot) |
 | `make webkit` | `build/weft.tapp`: Weft, the browser on WebKit's WPE port, as an application package (hours on four cores, so not part of `make`; `TAPP_KEY=key.pem` signs it) |
 | `make kernelarm64` | `build/threados-arm64.elf`, the ARM64 kernel for QEMU's virt machine (clang + lld), and `build/initrd-arm64.img`, its fonts. `make run-arm64` boots it on the serial console, `make run-phone` as a phone with a screen and a touchscreen (the mouse is the finger) |
+| `make shipped` | `build/shipped/initrd64.img`: the initrd without the programs only the tests run (`TESTS64` in the `Makefile`), which is the one the disc, the stick and a release carry |
 | `make iso64` | `build/threados64.iso` (builds the 64-bit kernel and threadboot first) |
 | `make stick` | `build/threados-stick.img` |
 | `make libc64` | musl for ThreadOS (built automatically when needed) |
@@ -219,7 +220,7 @@ make fuzz                   # parsers under ASan/UBSan on the host (GLib's
                             # need meson, libffi-dev and libpcre2-dev)
 ```
 
-The suite (`scripts/run_tests.py`) has 281 groups and thousands of
+The suite (`scripts/run_tests.py`) has 283 groups and thousands of
 assertions. Each group is one file, `scripts/tests/t_<group>.py`. It
 boots a real kernel in QEMU and checks the system from outside:
 

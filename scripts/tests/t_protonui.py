@@ -332,7 +332,7 @@ def controls():
         sw, sh = q.size()
         q.click_desktop()
         q.sudo("set layout weave", "saved")
-        check("Weave", wait_said(q, "the Weave style"))
+        check("Weave", q.wait_style("Weave"))
         q.click_desktop()
         # 'runw': the shell does not wait for it, and takes the commands
         # that come later
@@ -498,7 +498,7 @@ def controls():
         # the Mac style: the same window, the old way
         q.click_desktop()
         q.sudo("set layout mac", "saved")
-        check("the Mac style", wait_said(q, "the Mac style"))
+        check("the Mac style", q.wait_style("Mac"))
         time.sleep(2)
         _, _, at = q.screen_raw()
         mox, moy = ox, found[1] + LOOK["TITLE_H"] + 1

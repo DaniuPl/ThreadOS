@@ -89,9 +89,7 @@ def main():
             q.click_desktop()
             check("'layout windows'",
                   "saved" in q.sudo("set layout windows", "saved"))
-            end = time.time() + 10
-            while time.time() < end and "the Windows style" not in q.serial():
-                time.sleep(0.3)
+            q.wait_style("Windows")
             q.mouse_goto(W // 2, H // 2)
             time.sleep(1.5)
             check("no bar at the top any more ('%s')" % bar_name(q),

@@ -247,7 +247,7 @@ jobs:
         run: |
           make -j$(nproc) $WEFT_OLD VERSION=$CODE \
             VERSION_LABEL="0.1.0-alpha.$CODE" \
-            build/threados64.bin build/initrd64.img efi
+            build/threados64.bin shipped efi
 
       # Before the disc and the stick, which carry it: signed, as
       # 'tapp install' and Market take only a package the key signed
@@ -305,7 +305,7 @@ jobs:
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
           python3 scripts/mkupdate.py build/update.txt "$CODE" \
             "$RUNNER_TEMP/key.pem" \
-            build/threados64.bin build/initrd64.img build/BOOTX64.EFI
+            build/threados64.bin build/shipped/initrd64.img build/BOOTX64.EFI
           python3 scripts/mkpkg.py build/pkg "$RUNNER_TEMP/key.pem" \
             scripts/packages.json "$CODE"
           python3 scripts/mkmarket.py build/market.txt "$RUNNER_TEMP/key.pem" \
@@ -321,7 +321,7 @@ jobs:
             --title "ThreadOS 0.1.0-alpha.$CODE" \
             --notes "Pre-1.0 alpha release built from ${{ github.sha }}. An installed system takes it with 'sudo run update'; a new machine starts from threados64.iso. Weft, the web browser, is weft.tapp: the disc and the stick carry it and the installer puts it on the system; an installed system gets it from Market (or 'sudo tapp install weft.tapp'). weft-x86_64-*.tar.xz holds its programs alone, for the next release to reuse. LICENSES.txt lists the third-party components the images contain and their licences; the Source code archive below is the complete source they were built from, those components included." \
             --latest \
-            build/update.txt build/threados64.bin build/initrd64.img \
+            build/update.txt build/threados64.bin build/shipped/initrd64.img \
             build/BOOTX64.EFI build/threados64.iso build/threados-stick.img.xz \
             build/LICENSES.txt build/pkg/packages.txt build/pkg/*.tpkg \
             build/weft.tapp build/market.txt \

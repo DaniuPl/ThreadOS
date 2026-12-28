@@ -97,8 +97,9 @@ def after(img):
           f"else changed ({market!r})",
           market is not None and market.decode() == want)
     groc = e.read(base + "Groceries.txt")
-    check(f"the new note, named after its title, its item made with Ctrl+L "
-          f"({groc!r})", groc == b"Groceries\n[ ] bread\n")
+    check(f"the new note, named after its title, its item made with Ctrl+L, "
+          f"the next one brought up onto it with Delete and its first letter "
+          f"taken ({groc!r})", groc == b"Groceries\n[ ] readmilk\n")
     check("and the deleted one is gone", not e.exists(base + "Recipes.txt"))
 
 
@@ -108,9 +109,7 @@ def run(q, times):
     away = (W - 4, H // 2)
     q.click_desktop()
     check("'layout weave'", "saved" in q.sudo("set layout weave", "saved"))
-    end = time.time() + 10
-    while time.time() < end and "the Weave style" not in q.serial():
-        time.sleep(0.3)
+    q.wait_style("Weave")
     acc = N["accent"]
     R = L["WEAVE_WIN_R"]
 
@@ -236,6 +235,19 @@ def run(q, times):
     out = wait_after(seen, "Groceries.txt", 15)
     check("Ctrl+N: a new note, kept as Groceries.txt",
           "[notes] new" in out and "Groceries.txt" in out)
+
+    # Delete: what is after the caret. An item brought up onto the one
+    # above it leaves its knot behind; what is on the disk in the end is
+    # looked at by after()
+    seen = len(q.serial())
+    q.sendkey("ret")
+    q.type_line("milk", enter=False)
+    q.sendkey("up")
+    q.sendkey("end")
+    q.sendkey("delete")
+    q.sendkey("home")
+    q.sendkey("delete")
+    wait_after(seen, "[notes] saved", 15)
 
     # Ctrl+D on Recipes, now the fourth: asked, and deleted
     rec = nav_y + 3 * (d("NOTE_H") + d("NOTE_GAP")) + d("NOTE_H") // 2

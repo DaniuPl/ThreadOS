@@ -215,9 +215,7 @@ def run(q, pics):
     away = (W - 4, H // 2)
     q.click_desktop()
     check("'layout weave'", "saved" in q.sudo("set layout weave", "saved"))
-    end = time.time() + 10
-    while time.time() < end and "the Weave style" not in q.serial():
-        time.sleep(0.3)
+    q.wait_style("Weave")
     time.sleep(2)
     R = L["WEAVE_WIN_R"]
     acc = rgb(L["NIGHT_ACCENT"])

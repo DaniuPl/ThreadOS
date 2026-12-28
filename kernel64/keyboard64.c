@@ -111,6 +111,13 @@ static void to_console(char c)
         return;
     }
 
+    /* A line typed at a console has its cursor at its end: there is
+       nothing after it to delete. And what reads such a line takes 0x7F
+       for a terminal's Backspace, which this key is not. The sound's
+       key is the desktop's alone. */
+    if (c == KEY_DELETE || c == KEY_MUTE)
+        return;
+
     if (k->head - k->tail < KBD_BUF_SIZE)
         k->buf[k->head++ & (KBD_BUF_SIZE - 1)] = c;
 }
@@ -142,6 +149,17 @@ static void switch_to(int vc)
     console_switch(vc);
 }
 
+/* Alt and a function key, counted from zero. In graphics mode there are
+   no consoles to switch between, so Alt+F4 and its neighbours go where
+   the keys go: to whoever took the keyboard over. */
+static void alt_fkey(int fkey)
+{
+    if (override && fkey_override)
+        fkey_override(fkey);
+    else if (fkey >= 0 && fkey < CONSOLE_COUNT)
+        switch_to(fkey);
+}
+
 static void keyboard_irq(struct regs *r)
 {
     (void)r;
@@ -163,13 +181,7 @@ static void keyboard_irq(struct regs *r)
     if (suspend_asleep())
         return;
     if (co == KBD_FKEY) {
-        /* In graphics mode there are no consoles to switch between, so
-           Alt+F4 and its neighbours go where the keys go: to whoever
-           took the keyboard over. */
-        if (override && fkey_override)
-            fkey_override(fkey);
-        else if (fkey >= 0 && fkey < CONSOLE_COUNT)
-            switch_to(fkey);
+        alt_fkey(fkey);
         return;
     }
     if (co != KBD_CHAR)
@@ -206,11 +218,11 @@ uint32_t keyboard64_quiet_ms(void)
     return ticks * 10;
 }
 
-void keyboard64_inject_switch(int vc)
+void keyboard64_inject_fkey(int fkey)
 {
     irqflags_t flags = irq_save();
     if (!suspend_asleep())
-        switch_to(vc);
+        alt_fkey(fkey);
     irq_restore(flags);
 }
 

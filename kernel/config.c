@@ -53,9 +53,9 @@ static struct setting settings[] = {
                             "(light by day, dark after dark)", 0, { 0 } },
     { "thread", "indigo",   "the Weave style's thread colour: indigo, woad,\n"
                             "weld, saffron, madder or cochineal", 0, { 0 } },
-    { "layout", "mac",      "the desktop's style: mac (a bar and a dock),\n"
-                            "windows (a taskbar with Start) or weave\n"
-                            "(ThreadOS's own: cloth and a thread)", 0, { 0 } },
+    { "layout", "weave",    "the desktop's style: weave (ThreadOS's own:\n"
+                            "cloth and a thread), mac (a bar and a dock)\n"
+                            "or windows (a taskbar with Start)", 0, { 0 } },
     { "dockpos", "bottom",  "where the dock stands: bottom, left or right",
                                                                     0, { 0 } },
     { "dockmag", "0",       "the dock's tiles grow under the pointer:\n"

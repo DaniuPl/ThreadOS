@@ -158,6 +158,10 @@ static char extended_key(uint8_t scancode)
         return KEY_VOLDOWN;
     if (scancode == 0x20)
         return KEY_MUTE;
+    /* Ctrl+Alt+Delete is pressed by somebody who wants the machine's
+       attention, not a file gone */
+    if (scancode == 0x53)
+        return ctrl_pressed && alt_pressed ? 0 : KEY_DELETE;
 
     switch (scancode) {
     case 0x48: return KEY_UP;

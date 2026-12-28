@@ -78,6 +78,7 @@ static inline int32_t u_open(const char *name, int flags)
 #define KEY_PGDN  0x16
 #define KEY_HOME  0x17
 #define KEY_END   0x18
+#define KEY_DELETE 0x7F
 
 /* --- Who is at the machine -----------------------------------------
  *

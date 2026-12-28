@@ -1166,7 +1166,16 @@ static void on_key(char c)
         }
         return;
     }
-    if ((unsigned char)c >= 0x20 && c != 0x7F && ilen < LINE_MAX - 1) {
+    if (c == KEY_DELETE) {               /* the letter the cursor is on */
+        int n = icur < ilen ? 1 : 0;
+        while (icur + n < ilen && u_cont(input[icur + n]))
+            n++;
+        for (int i = icur; i + n <= ilen; i++)
+            input[i] = input[i + n];
+        ilen -= n;
+        return;
+    }
+    if ((unsigned char)c >= 0x20 && ilen < LINE_MAX - 1) {
         /* Typing puts the character WHERE THE CURSOR IS, not at the end
            - otherwise moving the cursor would be a thing you can do and
            not a thing that means anything */

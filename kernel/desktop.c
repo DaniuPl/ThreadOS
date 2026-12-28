@@ -903,11 +903,13 @@ static const char *menu_items[] = {"guiapp", "gclock", "gfiles", "gusers", WEB_A
 /* Under a line at the bottom of the same menu: not programs but what is
    done to the session and to the machine. The three that end something
    ask first - the dots say they will, as they have on desktops for
-   forty years; locking ends nothing, so it simply locks. */
-enum { SESS_ABOUT, SESS_LOCK, SESS_LOGOUT, SESS_RESTART, SESS_SHUTDOWN,
-       SESS_N };
+   forty years; locking and sleeping end nothing, so they are simply
+   done. */
+enum { SESS_ABOUT, SESS_LOCK, SESS_SLEEP, SESS_LOGOUT, SESS_RESTART,
+       SESS_SHUTDOWN, SESS_N };
 static const char *const session_items[SESS_N] = {"About ThreadOS",
-                                                  "Lock Screen", "Log Out...",
+                                                  "Lock Screen", "Sleep",
+                                                  "Log Out...",
                                                   "Restart...", "Shut Down..."};
 
 /* --- The kiosk -----------------------------------------------------
@@ -3786,6 +3788,19 @@ static void desktop_context_action(int action)
     desktop_launch_files(command);
 }
 
+/* Asleep until somebody comes back (kernel/power.c). It is the firmware
+   that says the power button was pressed or the lid opened: a machine
+   that does not hear from it could be left with no way to wake it, so
+   that one stays awake and says why. */
+static void session_sleep(void)
+{
+    if (power_ready() > 0)
+        suspend_ask();
+    else
+        desktop_notify(locale_text("The computer cannot sleep"),
+                       locale_text("Its firmware could not be read."));
+}
+
 /* Entry k of the menu, done: programs first, then the system's */
 static void menu_activate(int k)
 {
@@ -3800,6 +3815,8 @@ static void menu_activate(int k)
                                   : art_of_app(menu_items[k]));
     } else if (k - MENU_N == SESS_LOCK) {
         desktop_lock();
+    } else if (k - MENU_N == SESS_SLEEP) {
+        session_sleep();
     } else if (k - MENU_N < SESS_N) {
         ask = k - MENU_N;            /* a question, or the About card */
     }
@@ -6341,7 +6358,12 @@ static void lv_launch(const char *app)
 }
 
 /* The round buttons at the top right: lock, restart, shut down */
-static int lv_btn_x(int i) { return video_w() - 24 - 34 - (2 - i) * 42; }
+/* lock, sleep, restart, shut down */
+#define LV_BTNS 4
+static int lv_btn_x(int i)
+{
+    return video_w() - 24 - 34 - (LV_BTNS - 1 - i) * 42;
+}
 
 static void draw_loom_view(void)
 {
@@ -6491,19 +6513,20 @@ static void draw_loom_view(void)
                  24 + 17 + 4, ini, L.accent_text);
     ui_font_text(UI_BOLD, 13, ax + 30 + 8, ui_font_baseline_in(13, 24, 34), who,
                  L.bar_text);
-    static const char *const glyph[3] = { "g-lock", "g-restart", "g-power" };
+    static const char *const glyph[LV_BTNS] = { "g-lock", "g-sleep",
+                                                "g-restart", "g-power" };
     uint32_t madder = dark ? DYE_MADDER_N : DYE_MADDER_L;
-    for (int i = 0; i < 3; i++) {
-        int bx = lv_btn_x(i), cx = bx * 16 + 17 * 16, cy = (24 + 17) * 16;
+    for (int i = 0; i < LV_BTNS; i++) {
+        int bx = lv_btn_x(i), last = i == LV_BTNS - 1, cx = bx * 16 + 17 * 16, cy = (24 + 17) * 16;
         int over = in_rect(mouse_x, mouse_y, bx, 24, 34, 34);
-        gfx_disc16(cx, cy, 17 * 16, i == 2 ? madder : L.win_line,
-                   i == 2 ? 128 : 255);
-        gfx_disc16(cx, cy, 16 * 16, i == 2 ? gfx_mix(madder, field, 26) : field,
+        gfx_disc16(cx, cy, 17 * 16, last ? madder : L.win_line,
+                   last ? 128 : 255);
+        gfx_disc16(cx, cy, 16 * 16, last ? gfx_mix(madder, field, 26) : field,
                    255);
         if (over)
-            gfx_disc16(cx, cy, 16 * 16, i == 2 ? madder : L.bar_text, 40);
+            gfx_disc16(cx, cy, 16 * 16, last ? madder : L.bar_text, 40);
         weave_glyph_draw(gfx_current(), weave_icon_find(glyph[i]), bx + 9,
-                         24 + 9, 16, i == 2 ? madder : L.bar_text, 44);
+                         24 + 9, 16, last ? madder : L.bar_text, 44);
     }
 
     /* the loom, saying how to go back */
@@ -6543,12 +6566,14 @@ static void loom_view_click(int mx, int my)
         search_open = 1;
         return;
     }
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < LV_BTNS; i++)
         if (in_rect(mx, my, lv_btn_x(i), 24, 34, 34)) {
             if (i == 0)
                 desktop_lock();
+            else if (i == 1)
+                session_sleep();
             else
-                ask = i == 1 ? SESS_RESTART : SESS_SHUTDOWN;
+                ask = i == 2 ? SESS_RESTART : SESS_SHUTDOWN;
             return;
         }
     int wi[MAX_WIN], cw[MAX_WIN], th;
@@ -7601,9 +7626,9 @@ static void arc16(int cx, int cy, int r, int k0, int k1, int t, uint32_t c)
     }
 }
 
-/* The four of the menu's system part, drawn rather than lettered: a
-   padlock, a door with an arrow out of it, an arrow going round and
-   the power sign - in a square of side s at (x, y) */
+/* The menu's system part, drawn rather than lettered: an i, a padlock, a
+   moon, a door with an arrow out of it, an arrow going round and the
+   power sign - in a square of side s at (x, y) */
 static void session_icon(int what, int x, int y, int s, uint32_t c)
 {
     int u = s * 16;                     /* the square, in sixteenths */
@@ -7625,6 +7650,14 @@ static void session_icon(int what, int x, int y, int s, uint32_t c)
         arc16(cx, by - u / 20, r, 18, 30, t, c);
         gfx_line16(cx - r, by - u / 20, cx - r, by, t, c, 255);
         gfx_line16(cx + r, by - u / 20, cx + r, by, t, c, 255);
+        break;
+    }
+    case SESS_SLEEP: {
+        /* Three quarters of a circle, and from one of its ends to the
+           other an arc of a smaller one that bites into it */
+        int r = u * 7 / 20, d = r * 62 / 100;
+        arc16(cx, cy, r, 6, 24, t, c);
+        arc16(cx + d, cy - d, r * 727 / 1000, 10, 20, t, c);
         break;
     }
     case SESS_LOGOUT: {
@@ -9375,7 +9408,7 @@ static void draw_ask(void)
         ask_go = 0;
         int what = ask;
         ask = -1;
-        if (what > SESS_LOCK && what < SESS_N)
+        if (what > SESS_SLEEP && what < SESS_N)
             session_do(what);
         return;                   /* (and the About card is simply closed) */
     }
@@ -9383,7 +9416,7 @@ static void draw_ask(void)
         draw_about();
         return;
     }
-    if (ask <= SESS_LOCK || ask >= SESS_N)
+    if (ask <= SESS_SLEEP || ask >= SESS_N)
         return;
     /* By name, so that an entry added to the menu cannot shift them */
     static const char *const title[SESS_N] = {
@@ -9669,7 +9702,8 @@ static void desktop_on_key(char c)
     if (idle_key())
         return;                         /* it only woke the screen */
     if (locked) {                       /* the keys are the field's alone */
-        lock_key(c);
+        if (c != KEY_MUTE)              /* (a byte the field would take) */
+            lock_key(c);
         return;
     }
     if (ask >= 0) {                     /* a question: Enter or Esc */
@@ -10693,11 +10727,6 @@ static void kiosk_leave(void)
     for (int i = 0; i < MAX_WIN; i++)
         if (wins[i].used && wins[i].owner == kiosk_pid)
             win_enqueue(&wins[i], WEV_CLOSE, 0, 0, 0);
-    /* the style the installer was in, for this boot - unless somebody
-       already chose one */
-    const char *lay = config_get("layout");
-    if (lay && !strcmp(lay, "mac"))
-        config_set_session("layout", "weave");
     session_begin();
     look_refresh(1);
     scene_changed();
@@ -11082,11 +11111,12 @@ static void idle_settings(void)
     dock_magnify = config_get_num("dockmag", 0) != 0;
     bar_autohide = config_get_num("barhide", 0) != 0;
     const char *lay = config_get("layout");
-    /* The kiosk is in ThreadOS's own style whatever the setting says:
-       the installer was drawn in it (docs/weave/canvas/Install*), and
-       a machine started from the stick has no setting of its own yet */
-    int weave = kiosk || (lay && !strcmp(lay, "weave"));
-    int win_style = weave || (lay && !strcmp(lay, "windows"));
+    /* ThreadOS's own style unless one of the other two was chosen, and
+       in the kiosk whatever the setting says: the installer was drawn in
+       it (docs/weave/canvas/Install*) */
+    int win = lay && !strcmp(lay, "windows");
+    int weave = kiosk || !(win || (lay && !strcmp(lay, "mac")));
+    int win_style = weave || win;
     if (win_style != ui_win || weave != ui_weave) {
         int th0 = TH;
         ui_win = win_style;

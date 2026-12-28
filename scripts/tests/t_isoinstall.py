@@ -58,6 +58,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
 BUILD = os.path.dirname(os.path.abspath(KERNEL64))
 ISO = os.path.join(BUILD, "threados64.iso")
 LOADER = os.path.join(BUILD, "BOOTX64.EFI")
+# what the disc carries: the initrd without the tests' own programs
+SHIPPED = os.path.join(BUILD, "shipped", "initrd64.img")
 FOREIGN_BOOTMGR = b"MZ-this-is-somebody-elses-bootmgfw-" * 300
 
 
@@ -157,7 +159,7 @@ def main():
     nvram = os.path.join(work, "vars.fd")
     want_loader = blob(LOADER)
     want_kernel = blob(KERNEL64)
-    want_initrd = blob(INITRD64)
+    want_initrd = blob(SHIPPED)
     try:
         # --- The disc itself
         cfg = iso_file(ISO, "/boot/grub/grub.cfg", os.path.join(work, "g.cfg"))

@@ -318,6 +318,34 @@ def test_ide(q):
           one == ["console.log(twice(10));", ""] and
           undone == "console.log(twice(21));")
 
+    # Delete: what is after the caret - a letter, the line below when the
+    # caret is at a line's end, and what is selected
+    q.sendkey("home")
+    q.sendkey("delete")
+    first = poll(lambda: code_row(q, 10),
+                 lambda r: r == "onsole.log(twice(21));")
+    q.sendkey("up")
+    q.sendkey("end")
+    above = code_row(q, 9)
+    q.sendkey("delete")
+    met = poll(lambda: code_row(q, 9),
+               lambda r: r == above + "onsole.log(twice(21));")
+    for _ in range(3):
+        q.sendkey("shift-right")
+    q.sendkey("delete")
+    cut = poll(lambda: code_row(q, 9),
+               lambda r: r == above + "ole.log(twice(21));")
+    check("Delete takes the letter after the caret ('%s'), at a line's end "
+          "brings the next line up ('%s'), and takes what is selected ('%s')"
+          % (first, met, cut), first == "onsole.log(twice(21));" and
+          met == above + first and cut == above + "ole.log(twice(21));")
+    for _ in range(3):
+        q.sendkey("ctrl-z")
+    undone = poll(lambda: code_rows(q, 9, 2),
+                  lambda r: r == [above, "console.log(twice(21));"])
+    check("and Ctrl+Z undoes all three (%s)" % undone,
+          undone == [above, "console.log(twice(21));"])
+
     q.sendkey("ctrl-s")
     said = poll(lambda: status(q), lambda s: "Saved main.js" in s)
     check("Ctrl+S saves ('%s')" % said, "Saved main.js" in said)
