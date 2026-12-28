@@ -675,6 +675,7 @@ static void fields_from_settings(void)
 #define A_FOCUS   3               /* a field */
 #define A_SAVE    4               /* a field's Save */
 #define A_VOLUME  5
+#define A_BRIGHT  30
 #define A_MUTE    6
 #define A_BEEP    7
 #define A_TOGGLE  8               /* name flips between 0 and 1 */
@@ -1172,6 +1173,44 @@ static void draw_desk(void)
     note(y + 14, "With the bar hidden, the pointer at the top brings it.");
 }
 
+/* A knob on its track, its number after it; dim: it does nothing now */
+static void slider(int y, int value, int dim, int action)
+{
+    int sy = ctrl_y(y + CTRL_DY), knob = 18;
+    int vx = weave() ? ctrl_x(SLIDER_W + 48) : pane_x;
+    int fill = value * (SLIDER_W - knob) / 100;
+    if (weave()) {
+        /* the thread spun as far as the value, the knot on it */
+        struct pu_ink p;
+        pu_ink_of(&l, &p);
+        uint32_t c = dim ? l.dim : l.accent;
+        int cy = sy + CHIP_H / 2;
+        ud_stitch(win, vx, cy - 1, SLIDER_W, 0, p.stitch);
+        if (fill > 0)
+            ud_round(win, vx, cy - 2, fill + knob / 2, 4, 2, c);
+        ud_disc(win, vx + fill, cy - knob / 2, knob, c);
+        ud_disc(win, vx + fill + 4, cy - knob / 2 + 4, knob - 8,
+                0xFFFFFF);
+    } else {
+        ud_round(win, pane_x, sy + CHIP_H / 2 - 3, SLIDER_W, 6, 3, l.row);
+        if (fill > 0)
+            ud_round(win, pane_x, sy + CHIP_H / 2 - 3, fill + knob / 2, 6, 3,
+                     dim ? l.dim : l.accent);
+        ud_disc(win, pane_x + fill, sy + (CHIP_H - knob) / 2, knob,
+                l.dark ? 0xEDEDF0 : 0xFFFFFF);
+        ud_op(win, UD_OP_RING, pane_x + fill, sy + (CHIP_H - knob) / 2, knob,
+              knob, knob / 2, l.line, 0, 0, 0, (const char *)0);
+    }
+    hot(vx, sy, SLIDER_W, CHIP_H, action, 0, (const char *)0,
+        (const char *)0);
+    char pc[8];
+    put_str(pc, put_num(pc, 0, (uint32_t)value), "%");
+    ud_text(win, vx + SLIDER_W + 12, ud_baseline(sy, CHIP_H, UD_PX), pc,
+            l.text, UD_SANS, UD_PX);
+}
+
+static int bright;                /* as drawn; -1 = no light of ours */
+
 static void draw_display(void)
 {
     static const char *const scales[5] = { "Auto", "100%", "125%", "150%",
@@ -1179,6 +1218,12 @@ static void draw_display(void)
     static const char *const scale_values[5] = { "0", "100", "125", "150",
                                                  "200" };
     int y = pane_y0;
+    bright = sys_backlight(-1);
+    if (bright >= 0) {            /* a laptop; a monitor has a knob */
+        row_name(y, "Brightness");
+        slider(y, bright, 0, A_BRIGHT);
+        y += ROW_H;
+    }
     row_name(y, "Scale");
     chips(y + CTRL_DY, 5, scales, scale_values, "scale");
 
@@ -1203,37 +1248,7 @@ static void draw_sound(void)
         y += ROW_H;
     }
     row_name(y, "Volume");
-    int sy = ctrl_y(y + CTRL_DY), knob = 18;
-    int vx = weave() ? ctrl_x(SLIDER_W + 48) : pane_x;
-    int fill = (int)snd.volume * (SLIDER_W - knob) / 100;
-    if (weave()) {
-        /* the thread spun as far as the volume, the knot on it */
-        struct pu_ink p;
-        pu_ink_of(&l, &p);
-        uint32_t c = snd.muted ? l.dim : l.accent;
-        int cy = sy + CHIP_H / 2;
-        ud_stitch(win, vx, cy - 1, SLIDER_W, 0, p.stitch);
-        if (fill > 0)
-            ud_round(win, vx, cy - 2, fill + knob / 2, 4, 2, c);
-        ud_disc(win, vx + fill, cy - knob / 2, knob, c);
-        ud_disc(win, vx + fill + 4, cy - knob / 2 + 4, knob - 8,
-                0xFFFFFF);
-    } else {
-        ud_round(win, pane_x, sy + CHIP_H / 2 - 3, SLIDER_W, 6, 3, l.row);
-        if (fill > 0)
-            ud_round(win, pane_x, sy + CHIP_H / 2 - 3, fill + knob / 2, 6, 3,
-                     snd.muted ? l.dim : l.accent);
-        ud_disc(win, pane_x + fill, sy + (CHIP_H - knob) / 2, knob,
-                l.dark ? 0xEDEDF0 : 0xFFFFFF);
-        ud_op(win, UD_OP_RING, pane_x + fill, sy + (CHIP_H - knob) / 2, knob,
-              knob, knob / 2, l.line, 0, 0, 0, (const char *)0);
-    }
-    hot(vx, sy, SLIDER_W, CHIP_H, A_VOLUME, 0, (const char *)0,
-        (const char *)0);
-    char pc[8];
-    put_str(pc, put_num(pc, 0, snd.volume), "%");
-    ud_text(win, vx + SLIDER_W + 12, ud_baseline(sy, CHIP_H, UD_PX), pc,
-            l.text, UD_SANS, UD_PX);
+    slider(y, (int)snd.volume, (int)snd.muted, A_VOLUME);
 
     y += ROW_H;
     if (weave()) {
@@ -2879,6 +2894,11 @@ static void click(int x, int y)
         case A_VOLUME: {
             int v = (x - t->x - 9) * 100 / (SLIDER_W - 18);
             sys_snd_set(v < 0 ? 0 : v > 100 ? 100 : v, 0);
+            break;
+        }
+        case A_BRIGHT: {
+            int v = (x - t->x - 9) * 100 / (SLIDER_W - 18);
+            sys_backlight(v < 0 ? 0 : v > 100 ? 100 : v);
             break;
         }
         case A_MUTE:

@@ -21,6 +21,7 @@
 mod dwi2c;
 mod exfat;
 mod i2chid;
+mod intelbl;
 mod kernel;
 mod sdcard;
 mod sdhci;

@@ -45,6 +45,7 @@
 #include "include/pit.h"
 #include "include/user.h"
 #include "include/smp.h"
+#include "include/backlight.h"
 #include "include/hda.h"
 #include "include/sound.h"
 #include "include/spinlock.h"
@@ -868,6 +869,7 @@ static void scene_changed(void)
 
 static volatile int vol_steps;      /* up minus down, since the last frame */
 static volatile int vol_mutes;      /* Mute presses, since the last frame */
+static int isl_light;               /* the island tells of brightness, not sound */
 static uint32_t vol_until;
 static int menu_px, menu_py;
 /* The menu hangs from the mark on the bar: the bar stays and the mark
@@ -3794,6 +3796,7 @@ static void handle_input(int mx, int my, int buttons)
         hda_set_mute(!hda_muted());
     if (steps || mutes) {
         hda_remember();
+        isl_light = 0;
         vol_until = frames + 3 * FRAME_HZ / 2;
     }
 
@@ -8065,10 +8068,10 @@ static void session_do(int what)
  * A black capsule at the top centre that grows into whatever needs a
  * moment of attention and shrinks away after: how loud, whenever the
  * loudness changes - the keys, the wheel over it, Settings, the
- * shell's 'volume' - news, what a program has going on (a timer, a
- * download, a call), and what is playing, while a program streams
- * sound. Passing things get one place instead of a card each in a
- * corner of their own. It is black in both themes: it belongs to the
+ * shell's 'volume' - how bright, on a laptop, the same way - news, what
+ * a program has going on (a timer, a download, a call), and what is
+ * playing, while a program streams sound. Passing things get one place
+ * instead of a card each in a corner of their own. It is black in both themes: it belongs to the
  * edge of the screen, not to the windows.
  *
  * Under Weave it is the shuttle (docs/weave/canvas/Shuttle.dc.html):
@@ -8099,6 +8102,8 @@ static int isl_kind;                    /* what it shows (kept while it goes) */
 static int isl_alpha;                   /* 0 = not there at all */
 static int isl_drag;                    /* the slider held by the pointer */
 static int isl_seen_vol = -1, isl_seen_mute;
+static int isl_seen_light;              /* there was a light at the last look */
+static uint32_t isl_light_moves;
 static uint8_t isl_lev[HDA_LEVELS];
 static uint32_t isl_ticks;              /* the timer when it last moved */
 
@@ -8125,6 +8130,19 @@ static void speaker(int cx, int cy, int muted, int v, uint32_t c)
     } else {
         for (int k = 0; k < 3 && v > k * 34; k++)
             arc16((cx + 2) * 16, cy * 16, (6 + 4 * k) * 16, 2, 10, 22, c);
+    }
+}
+
+/* The sun, for how bright the screen is: its rays grow with it */
+static void sun(int cx, int cy, int v, uint32_t c)
+{
+    gfx_disc16(cx * 16, cy * 16, 4 * 16, c, 255);
+    int r0 = 7 * 16, r1 = r0 + 16 + 32 * v / 100;
+    for (int k = 0; k < 24; k += 3) {
+        int s = sin24[k], u = sin24[(k + 6) % 24];
+        gfx_line16(cx * 16 + s * r0 / 1024, cy * 16 - u * r0 / 1024,
+                   cx * 16 + s * r1 / 1024, cy * 16 - u * r1 / 1024, 24, c,
+                   255);
     }
 }
 
@@ -8240,10 +8258,22 @@ static void island_step(void)
     /* Whoever changed the loudness - a key, Settings, the shell - the
        island says so */
     int v = hda_volume(), m = hda_muted();
-    if (isl_seen_vol >= 0 && (v != isl_seen_vol || m != isl_seen_mute))
+    if (isl_seen_vol >= 0 && (v != isl_seen_vol || m != isl_seen_mute)) {
         vol_until = frames + ISL_SHOW;
+        isl_light = 0;
+    }
     isl_seen_vol = v;
     isl_seen_mute = m;
+
+    /* The brightness too, and at either end of it: the key was heard */
+    int light = backlight_present();
+    uint32_t moves = backlight_moves();
+    if (light && isl_seen_light && moves != isl_light_moves) {
+        vol_until = frames + ISL_SHOW;
+        isl_light = 1;
+    }
+    isl_seen_light = light;
+    isl_light_moves = moves;
 
     int tw, th, kind = island_want(&tw, &th);
     if (kind != ISL_NONE)
@@ -8432,10 +8462,15 @@ static void draw_shuttle_in(int x, int y, int behind, const struct note *n,
     }
 
     if (isl_kind == ISL_VOLUME) {
-        int muted = hda_muted(), v = hda_volume();
+        int muted = !isl_light && hda_muted();
+        int v = isl_light ? backlight_level() : hda_volume();
         int cy = y + SHT_VOL_H / 2;
-        weave_glyph_draw(gfx_current(), weave_icon_find("g-sound"),
-                         x + SHT_VOL_PAD, cy - 9, 18, muted ? dim : fg, 40);
+        if (isl_light)
+            sun(x + SHT_VOL_PAD + 9, cy, v, fg);
+        else
+            weave_glyph_draw(gfx_current(), weave_icon_find("g-sound"),
+                             x + SHT_VOL_PAD, cy - 9, 18, muted ? dim : fg,
+                             40);
         int bx = x + SHT_BAR_X;
         gfx_stitch(bx, cy - 1, SHT_BAR_W, 2, 3, track, 255);
         int fill = muted ? 0 : v * SHT_BAR_W / 100;
@@ -8653,9 +8688,13 @@ static void draw_island(void)
     }
 
     if (isl_kind == ISL_VOLUME) {
-        int muted = hda_muted(), v = hda_volume();
+        int muted = !isl_light && hda_muted();
+        int v = isl_light ? backlight_level() : hda_volume();
         int cy = y + h / 2;
-        speaker(x + ISL_ICON_X, cy, muted, v, ISL_FG);
+        if (isl_light)
+            sun(x + ISL_ICON_X, cy, v, ISL_FG);
+        else
+            speaker(x + ISL_ICON_X, cy, muted, v, ISL_FG);
         int bx = x + ISL_BAR_X, by = cy - ISL_BAR_H / 2;
         gfx_rrect(bx, by, ISL_BAR_W, ISL_BAR_H, ISL_BAR_H / 2, ISL_FG, 70);
         int fill = muted ? 0 : v * ISL_BAR_W / 100;
@@ -8727,12 +8766,16 @@ static void draw_island(void)
                  ISL_FG);
 }
 
-/* The slider: the loudness where the pointer is along it */
+/* The slider: the loudness, or the brightness, where the pointer is
+   along it */
 static void island_set_from(int mx)
 {
     int v = (mx - vol_bar_x()) * 100 / vol_bar_w();
     v = v < 0 ? 0 : v > 100 ? 100 : v;
-    if (v != hda_volume() || hda_muted()) {
+    if (isl_light) {
+        if (v != backlight_level())
+            backlight_set(v);
+    } else if (v != hda_volume() || hda_muted()) {
         hda_set_volume(v);
         hda_set_mute(0);
     }
@@ -8745,9 +8788,14 @@ static int island_wheel(int mx, int my, int notches)
 {
     if (!island_hit(mx, my))
         return 0;
-    hda_set_volume(hda_volume() + 5 * notches);
-    hda_set_mute(0);
-    hda_remember();
+    if (isl_light && isl_kind == ISL_VOLUME) {
+        backlight_set(backlight_level() + 5 * notches);
+    } else {
+        hda_set_volume(hda_volume() + 5 * notches);
+        hda_set_mute(0);
+        hda_remember();
+        isl_light = 0;
+    }
     vol_until = frames + ISL_SHOW;
     return 1;
 }
@@ -8818,14 +8866,17 @@ static int island_press(int mx, int my)
             win_enqueue(np, WEV_MEDIA, 0, 0, np_state == 1 ? 2 : 1);
             return 1;
         }
+        isl_light = 0;
         vol_until = frames + ISL_SHOW;
         return 1;
     }
     int vh = ui_weave ? SHT_VOL_H : ISL_VOL_H;
     int cy = isl_top(vh) + vh / 2;
     if (mx < vol_bar_x() - ISL_GRAB / 2) {
-        hda_set_mute(!hda_muted());
-        hda_remember();
+        if (!isl_light) {
+            hda_set_mute(!hda_muted());
+            hda_remember();
+        }
         vol_until = frames + ISL_SHOW;
     } else if (my >= cy - ISL_GRAB && my <= cy + ISL_GRAB) {
         isl_drag = 1;
@@ -8843,7 +8894,8 @@ static void island_pointer(int mx, int my, int pressed)
             island_set_from(mx);
         } else {
             isl_drag = 0;
-            hda_remember();
+            if (!isl_light)
+                hda_remember();
         }
     } else if (isl_kind == ISL_VOLUME && island_hit(mx, my) &&
                (int32_t)(vol_until - frames) > 0) {
@@ -10904,11 +10956,10 @@ static void display_refresh(void)
  * 'lockoff' the lock is up when it comes back - the lock is put up as
  * it goes dark, so the moment in between is not an open desktop.
  *
- * Black is all this can do. Turning a laptop panel's backlight off
- * needs the graphics chip's own registers, and there is no driver for
- * those yet: the panel stays lit, showing nothing. And nothing is
- * drawn while it is dark - one black frame goes out and the loop only
- * watches for somebody coming back.
+ * Where the panel's light is ours (kernel/backlight.c) it goes out as
+ * well; a monitor stays lit, showing nothing. And nothing is drawn while
+ * it is dark - one black frame goes out and the loop only watches for
+ * somebody coming back.
  */
 static uint32_t idle_from;             /* pit_ticks() of the last input */
 static uint32_t idle_seen;             /* mouse_activity() at the last look */
@@ -11111,6 +11162,7 @@ static int idle_frame(int buttons)
         dark_shown = 0;
         dark_since = now;
     }
+    backlight_dark(dark == 2);
     if (dark == 2 && lock_on_dark && !locked && !setup_mode &&
         now - dark_since >= lock_delay * 100)
         desktop_lock();

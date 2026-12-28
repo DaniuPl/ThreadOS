@@ -49,6 +49,11 @@ uint32_t config_get_num(const char *key, uint32_t fallback);
    end up with a file half from before and half from now. */
 int config_set(const char *key, const char *value);
 
+/* The same, on the system's own account rather than that of whoever runs
+   it: for what the kernel keeps for itself, and for the knobs anybody may
+   turn - how loud, how bright */
+int config_set_system(const char *key, const char *value);
+
 /* The same, for this boot only: nothing is written. What a machine
    started from a stick is told - the language its installer speaks -
    is not a reason to change the settings of a system that may already

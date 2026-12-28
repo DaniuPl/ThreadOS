@@ -297,6 +297,10 @@ struct machstat64 {
    lays out a window for the whole screen, or tells a library what the
    monitor is (GLFW's video mode), needs it before it has a window. */
 #define SYS64_SCREEN 147
+/* How bright a laptop's screen is: a1 = 0..100 sets it, -1 only asks ->
+   how bright it is now, or -1 where the system has no such light
+   (kernel/backlight.c). A knob, like the volume: nobody is asked. */
+#define SYS64_BACKLIGHT 148
 #define VOL64_LIST   0   /* a2=&struct vol_info[], a3=max -> how many */
 #define VOL64_MOUNT  1   /* a2=disk, a3=lba -> 0/-1 */
 #define VOL64_UMOUNT 2

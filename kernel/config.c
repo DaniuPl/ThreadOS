@@ -21,6 +21,8 @@
 #include "include/locale.h"
 #include "include/net.h"
 #include "include/string.h"
+#include "include/user.h"
+#include "../kernel64/task64.h"
 
 /* Twenty-odd settings with a path and an address among them come near
    five hundred bytes, and what does not fit is cut off at the end -
@@ -65,6 +67,8 @@ static struct setting settings[] = {
     { "dock",   "1",        "the size of the dock: 0 small, 1 medium,\n"
                             "2 large", 0, { 0 } },
     { "volume", "80",     "volume, 0-100 (0 = silence)",        0, { 0 } },
+    { "brightness", "",     "how bright a laptop's screen is, 0-100\n"
+                            "(empty: as the firmware leaves it)",   0, { 0 } },
     { "scale",  "0",        "the desktop's scale: 0 lets the panel decide,\n"
                             "100-400 per cent (or 1-4 times)", 0, { 0 } },
     { "resolution", "native", "the screen's mode: native (the panel's own)\n"
@@ -346,4 +350,17 @@ int config_set(const char *key, const char *value)
     }
     /* fs_write says 0 for success, not the number of bytes */
     return fs_write(CONFIG_FILE, out, at) == 0 ? 0 : -1;
+}
+
+/* The file is the administrator's to write, whoever its owner is: a knob
+   turned by anybody else was in force and never kept */
+int config_set_system(const char *key, const char *value)
+{
+    int level = task64_level(), uid = task64_uid();
+    task64_set_uid(0);
+    task64_set_level(USER_ADMIN);
+    int rc = config_set(key, value);
+    task64_set_level(level);
+    task64_set_uid(uid);
+    return rc;
 }

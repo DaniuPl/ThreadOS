@@ -57,6 +57,7 @@
 #include "../kernel/include/devices.h"
 #include "../kernel/include/uvc.h"
 #include "../kernel/include/power.h"
+#include "../kernel/include/backlight.h"
 #include "../kernel/include/hda.h"
 #include "../kernel/include/sound.h"
 #include "../kernel/include/bt.h"
@@ -164,6 +165,7 @@ static void cmd_help(void)
            "frames\n");
     printk("          wifi [scan|test|join|leave] - the Wi-Fi card, the networks\n");
     printk("          beep [Hz] [ms] - sound, volume [0-100|mute]\n");
+    printk("          brightness [0-100] - of a laptop's screen\n");
     printk("          mic [record <s> <file>] - the microphone\n");
     printk("          format [N] - the whole disk, or partition N, as TFS4\n");
     printk("          install - ThreadOS onto this machine's disk\n");
@@ -1599,6 +1601,10 @@ static void execute(const char *line)
         hwinfo_volume("");
     } else if (starts_with(line, "volume ")) {
         hwinfo_volume(argument(line, sizeof("volume ") - 1));
+    } else if (!strcmp(line, "brightness")) {
+        backlight_command("");
+    } else if (starts_with(line, "brightness ")) {
+        backlight_command(line + sizeof("brightness ") - 1);
     } else if (!strcmp(line, "beep")) {
         cmd_beep("");
     } else if (starts_with(line, "beep ")) {

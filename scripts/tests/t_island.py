@@ -87,6 +87,9 @@ def loudness_part(q):
         return island_volume(q)
 
     check("at the start the island is not there", not island_shown(q))
+    out = q.command("brightness 50", "brightness: ", line=True)
+    check("a machine without a panel has no brightness to set",
+          "no light the system could set" in out)
 
     q.mouse_goto(400, 300)
     q.sendkey("volumeup")

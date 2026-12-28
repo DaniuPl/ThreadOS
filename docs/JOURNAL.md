@@ -16882,3 +16882,34 @@ works and is checked by `make test`.
       lock shared with the firmware's own code was never taken. ACPICA
       asks each system for the few instructions that do it, and takes one
       that defines none for a machine where the lock is always free.
+- [x] **How bright a laptop's screen is** (kernel/backlight.c,
+      kernel/rust/intelbl.rs, kernel/desktop.c, user/gsettings.c)
+      The panel shone as the firmware left it, and the keys with a sun on
+      them did nothing. Now they work, the island says how bright as it
+      says how loud, Settings has a slider under Display, the shell has
+      'brightness', and what was chosen is there after a restart. When
+      the screen goes dark for idleness the light goes out too; until now
+      it lit a black picture all night.
+      Two ways to the light. On Intel's graphics it is a pulse whose
+      registers are known, and only its duty is changed. Which of the
+      three layouts a chip has is read off the registers, not off a list
+      of chips, and a machine where they make no sense is left alone.
+      Everywhere else the firmware is asked, with _BCL and _BCM. Intel's
+      own comes first because firmware since Windows 8 expects a graphics
+      driver to do it. The keys come as events of the embedded controller
+      or the chipset, through the AML, as a Notify to the panel; for that
+      the firmware has to be told that a driver is there, in the memory it
+      shares with one (the OpRegion).
+      Not done: panels that light themselves (OLED), those told their
+      brightness over DisplayPort, and AMD's and NVIDIA's own registers -
+      there the firmware's way is the only one.
+      Found on the way: the volume an ordinary user chose was not kept.
+      The settings are the administrator's file, and it was written as
+      whoever turned the knob. Knobs are now written by the system.
+      t_backlight: a second display of QEMU's made Intel's for as long as
+      the kernel looks (scripts/panelmodel.py), its registers read back
+      from outside; the key pressed in the model of the embedded
+      controller, through real AML; another machine with the firmware's
+      levels alone, which writes what it is told to a port that QEMU keeps
+      in a file. The three layouts, and what must not be touched, are
+      checked on the host (tests/hw/intelbl_host.rs).

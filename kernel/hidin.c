@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include "include/hidin.h"
+#include "include/backlight.h"
 #include "include/keyboard.h"
 #include "include/kbdmap.h"
 #include "include/mouse.h"
@@ -163,6 +164,8 @@ void hidin_report(const struct hid_map *m, struct hidin *s,
                 keyboard_inject(KEY_VOLDOWN);
             else if (usage == 0xE2)
                 keyboard_inject(KEY_MUTE);
+            else if (usage == 0x6F || usage == 0x70)
+                backlight_step(usage == 0x6F);
         } else if (page == HID_PAGE_KEYBOARD) {
             if (usage == 0xE3 || usage == 0xE7)
                 keyboard_inject(KEY_MENU);

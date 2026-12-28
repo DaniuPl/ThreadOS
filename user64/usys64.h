@@ -138,6 +138,8 @@
 #define SYS64_WIN_INPUT 146
 /* -> the screen's width << 32 | height, in pixels (sys_screen) */
 #define SYS64_SCREEN   147
+/* How bright a laptop's screen is (sys_backlight) */
+#define SYS64_BACKLIGHT 148
 #define KIOSK_RESTART  0
 #define KIOSK_OFF      1
 #define KIOSK_LEAVE    2   /* the desktop instead of the kiosk */
@@ -1153,6 +1155,13 @@ static inline void sys_screen(int *w, int *h)
     int64_t r = syscall64(SYS64_SCREEN, 0, 0);
     *w = r > 0 ? (int)(r >> 32) : 0;
     *h = r > 0 ? (int)(r & 0xFFFFFFFF) : 0;
+}
+
+/* How bright the screen is, 0..100: 'percent' sets it, -1 only asks. -1
+   where the system has no light to set - a monitor has its own knob. */
+static inline int sys_backlight(int percent)
+{
+    return (int)syscall64(SYS64_BACKLIGHT, percent, 0);
 }
 
 /* Whether back is the window's now (SYS64_WIN_BACK, WEV_BACK) */

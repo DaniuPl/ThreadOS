@@ -416,6 +416,8 @@ what bringing one in involves.
   - PS/2 keyboard and touchpad with wheel; touchpads on I2C, as laptops
     have had them since about 2013: tap, two fingers to scroll or for the
     right button, tap and drag
+  - a laptop's battery, its embedded controller and its brightness: by
+    the keys, in Settings, and kept over a restart
   - ACPI, SMP
 - **Kernel:**
   - processes and threads on all cores; `fork`/`exec`, copy-on-write,

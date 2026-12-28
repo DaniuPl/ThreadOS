@@ -498,6 +498,7 @@ static const struct translation translations[] = {
       "Przycisk Tapeta w Paincie ustawia rysunek jako tapetę." },
     { "Wallpaper files are read from the system root.",
       "Pliki tapet są odczytywane z katalogu głównego systemu." },
+    { "Brightness", "Jasność" },
     { "Scale", "Skala" },
     { "Auto", "Auto" },
     { "Resolution", "Rozdzielczość" },

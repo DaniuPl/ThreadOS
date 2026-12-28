@@ -330,6 +330,10 @@ impl PciDev {
         (found != 0).then_some(dev)
     }
 
+    pub fn vendor(&self) -> u16 {
+        self.vendor
+    }
+
     pub fn config(&self, off: i32) -> u32 {
         // SAFETY: a read of the configuration space changes nothing
         unsafe { c::pci_config_read(self.bus, self.slot, self.func, off) }

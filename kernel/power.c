@@ -28,6 +28,7 @@
 #include "include/task.h"
 #include "include/pit.h"
 #include "include/fs.h"
+#include "include/backlight.h"
 #include "include/ec.h"
 #include "include/i2cdev.h"
 
@@ -226,6 +227,7 @@ static void power_thread(void *arg)
            controller ? ", an embedded controller" : "",
            bat.present ? ", a battery" : battery ? ", a battery bay (empty)"
                                                  : "");
+    backlight_start();
     /* Everybody who wants to be told is ready. The events of the chipset
        (general purpose events) that the firmware has a method for, on
        from here on: on many machines the lid and the keys are among them,
@@ -251,6 +253,7 @@ static void power_thread(void *arg)
                 acpi_poweroff();
             }
         }
+        backlight_tick();
         /* The level changes slowly, but the firmware need not say so -
            most laptops' do not notify for every percent */
         if (battery_dirty || pit_ticks() - last >= 500) {

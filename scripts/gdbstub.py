@@ -22,7 +22,8 @@ function of its own that reads or writes one, and be given the answer
 without the function having run:
 
     stub.stop_at(symbol(kernel, "ec_port_in"), called_there)
-    ... stub.reg(RDI), and stub.leave(0x21) returns that
+    ... stub.reg(RDI), and stub.leave(0x21) returns that, or
+    stub.step_in(address) lets it run
 
 A key or a movement of the mouse sent to a machine that stands still is
 lost (QEMU drops it), so a model lets go of its watchpoints while it has
@@ -122,6 +123,19 @@ class GdbStub:
         if self.ask("z0,%x,1" % addr) != "OK":
             raise RuntimeError("QEMU lost a breakpoint")
         del self.calls["break", addr]
+
+    def step_in(self, addr):
+        """Lets the machine run what it was stopped at after all"""
+        call = self.calls["break", addr]
+        self.pass_by(addr)
+        if not (self.ask("s") or "").startswith("T"):
+            raise RuntimeError("QEMU does not take a step")
+        self.stop_at(addr, call)
+
+    def physical(self, on):
+        """read() and write() by the address on the machine's bus"""
+        if self.ask("Qqemu.PhyMemMode:%d" % on) != "OK":
+            raise RuntimeError("QEMU knows no physical addresses")
 
     def reg(self, n):
         return int.from_bytes(bytes.fromhex(self.ask("p%x" % n)), "little")

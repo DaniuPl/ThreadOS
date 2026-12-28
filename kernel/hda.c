@@ -1043,7 +1043,7 @@ int hda_remember(void)
         text[n - 1 - i] = t;
     }
     text[n] = '\0';
-    return config_set("volume", text);
+    return config_set_system("volume", text);
 }
 
 /* --- recording ----------------------------------------------------------

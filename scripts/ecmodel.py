@@ -62,9 +62,13 @@ class Ec:
         """From the test: these events, and back when the system has asked
         for them all, done what the firmware's methods say, and asked
         nothing for a second - or for as long as more() wants"""
+        self.start(*events)
+        return self.quiet(timeout, more)
+
+    def start(self, *events):
+        """say() without waiting: quiet() is to be called some time"""
         self.touched = time.time() + 1
         self.stub.interrupt(lambda: (self.events.extend(events), self.wake()))
-        return self.quiet(timeout, more)
 
     def quiet(self, timeout=60, more=lambda: False):
         end = time.time() + timeout

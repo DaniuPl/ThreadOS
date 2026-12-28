@@ -318,18 +318,6 @@ static int hash_matches(const struct account *a, const char *password)
     return diff == 0;
 }
 
-static int config_set_system(const char *key, const char *value)
-{
-    int old_level = current_level();
-    int old_uid = current_uid();
-    set_current_uid(0);
-    set_current_level(USER_ADMIN);
-    int rc = config_set(key, value);
-    set_current_level(old_level);
-    set_current_uid(old_uid);
-    return rc;
-}
-
 static int unlink_system_file(const char *path)
 {
     int old_level = current_level();

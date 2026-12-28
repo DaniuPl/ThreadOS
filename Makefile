@@ -160,7 +160,7 @@ SHARED64 := string serial printk locale bootsplash mark mb2 fbcon vga pic pit pm
             mouse desktop welcome acpi uhci ehci xhci usbhc ttf fonts uitext gfx aurora weave usbkbd usbmouse usbmass bt usbnet part fat gpt fatcmd install hwinfo hda swap prog shm sem rtc \
             dynlink smpmem smpthreads biglock tlb config user clip \
             e1000 rtl8168 virtio_net netdev smp random hid hidin gatt btkind sbc a2dp sound iwlwifi acpios power \
-            devices uvc ipc wpa wlan vol media medfs wifinets i2cdev ec rustabi
+            devices uvc ipc wpa wlan vol media medfs wifinets i2cdev ec backlight rustabi
 OBJS64 := $(BUILD)/64/boot64.o $(BUILD)/64/isr64_stubs.o \
           $(BUILD)/64/switch64.o \
           $(BUILD)/64/kmain64.o $(BUILD)/64/idt64.o $(BUILD)/64/isr64.o \
@@ -3739,8 +3739,8 @@ ACPICA_CLIB  := fprintf memcmp memcpy memmove memset printf snprintf sprintf \
                 strcat strchr strcmp strcpy strlen strncat strncmp strncpy \
                 strpbrk strstr strtok strtoul tolower toupper vfprintf \
                 vprintf vsnprintf
-# Our side (acpios.c, power.c, ec.c, i2cdev.c) sees ACPICA's headers as a
-# system's - their debug stubs leave parameters unused - and keeps the
+# Our side (acpios.c, power.c, ec.c, backlight.c, i2cdev.c) sees ACPICA's
+# headers as a system's - their debug stubs leave parameters unused - and keeps the
 # kernel's names
 ACPICA_OWN   := $(CFLAGS64) -D__THREADOS__ \
                 -isystem $(abspath $(ACPICA_DIR))/source/include \
@@ -3762,7 +3762,8 @@ $(ACPICA_LIB): $(ACPICA_STAMP) kernel/acpica/acthreados.h
 	        -o $(ACPICA_DIR)/obj/$$(basename {} .c).o'
 	$(AR) rcs $@ $(ACPICA_DIR)/obj/*.o
 
-$(BUILD)/64/acpios.o $(BUILD)/64/power.o $(BUILD)/64/ec.o $(BUILD)/64/i2cdev.o: \
+$(BUILD)/64/acpios.o $(BUILD)/64/power.o $(BUILD)/64/ec.o \
+$(BUILD)/64/backlight.o $(BUILD)/64/i2cdev.o: \
 $(BUILD)/64/%.o: kernel/%.c $(ACPICA_STAMP) kernel/acpica/acthreados.h \
                  $(KERNEL_HEADERS) | $(BUILD)/64
 	$(CC) $(ACPICA_OWN) -c $< -o $@

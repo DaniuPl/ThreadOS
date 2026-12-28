@@ -21,6 +21,7 @@
 #include "../kernel/include/smp.h"
 #include "../kernel/include/user.h"
 #include "../kernel/include/install.h"
+#include "../kernel/include/backlight.h"
 #include "../kernel/include/hda.h"
 #include "../kernel/include/sound.h"
 #include "../kernel/include/clip.h"
@@ -2599,6 +2600,12 @@ static void handle(struct regs *r)
     case SYS64_SCREEN:
         r->rax = ((uint64_t)(uint32_t)video_w() << 32) |
                  (uint32_t)video_h();
+        return;
+    case SYS64_BACKLIGHT:
+        if ((int64_t)a1 >= 0)
+            backlight_set(a1 > 100 ? 100 : (int)a1);
+        r->rax = (uint64_t)(int64_t)(backlight_present() ? backlight_level()
+                                                         : -1);
         return;
     case SYS64_NOW_PLAYING: {
         struct { int32_t win, state; char title[64]; } np;

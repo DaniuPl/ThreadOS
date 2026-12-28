@@ -14,6 +14,9 @@
 #define PCI_CMD_MEM     0x0002
 #define PCI_CMD_MASTER  0x0004
 
+/* (a function of its own here as well: a test that lends the machine a
+   device it does not have stops it at this one - scripts/panelmodel.py) */
+__attribute__((noipa))
 uint32_t pci_config_read(int bus, int slot, int func, int off)
 {
     uint32_t addr = 0x80000000u | (bus << 16) | (slot << 11) |
