@@ -1864,9 +1864,14 @@ static void draw_cursor(int mx, int my)
  * rather than of a number written here: a screen twice as large asks
  * for twice the frames and gets them, or does not and the window keeps
  * the size it had. */
+static int anim_let_go(int again);
+
 static uint8_t *win_buf_alloc(uint32_t bytes)
 {
     uint32_t addr = pmm_alloc_contiguous((bytes + 4095) / 4096);
+    /* What a window shows goes before how prettily it comes up */
+    if (!addr && anim_let_go(0))
+        addr = pmm_alloc_contiguous((bytes + 4095) / 4096);
     return addr ? (uint8_t *)(uintptr_t)addr : (uint8_t *)0;
 }
 
@@ -3004,6 +3009,21 @@ static uint32_t *anim_px;
 static int anim_tried;
 static int anim_k;                   /* the scale the picture is sized for */
 static uint32_t anim_room;           /* in the panel's pixels */
+static volatile int anim_drawing;    /* it is in use this very moment */
+
+/* The picture's memory given back: it is a megabyte and more, wanted for
+   a fifth of a second at a time. again: the next window on its way may
+   ask for another - not where there was no memory for a window, which
+   would soon stand there again. 1 = something was given back. */
+static int anim_let_go(int again)
+{
+    if (!anim_px || anim_drawing)
+        return 0;
+    win_buf_free((uint8_t *)anim_px, anim_room * 4u);
+    anim_px = (uint32_t *)0;
+    anim_tried = !again;
+    return 1;
+}
 
 /* How long a way takes: the 'motion' setting - 0 is none at all (for
    whoever would rather the screen stayed still), 1 the usual, and more
@@ -3067,9 +3087,8 @@ static int draw_animated(const struct window *win, int focused)
     /* The picture is the panel's pixels, so that the window on its way
        is as sharp as the window at rest - and the last frame of the way
        is the window itself, pixel for pixel */
-    if (anim_px && anim_k != video_k()) {
-        win_buf_free((uint8_t *)anim_px, anim_room * 4u);
-        anim_px = (uint32_t *)0;
+    if (anim_k != video_k()) {
+        anim_let_go(1);
         anim_tried = 0;
     }
     if (!anim_px && !anim_tried) {
@@ -3117,6 +3136,7 @@ static int draw_animated(const struct window *win, int focused)
     at0.x = 0;
     at0.y = 0;
     int pw = P(w), ph = P(h);
+    anim_drawing = 1;
     struct gfx_surface s = { anim_px, pw, ph, pw, video_k() };
     gfx_target(&s);
     grain_ox = P(x);
@@ -3130,6 +3150,7 @@ static int draw_animated(const struct window *win, int focused)
                (focused ? L.shadow_a : L.shadow_a * 3 / 5) * a / 255,
                SHADOW_DY);
     gfx_blit_scaled(cx, cy, cw, ch, r, anim_px, pw, ph, pw, a);
+    anim_drawing = 0;
     return 1;
 }
 
@@ -10860,6 +10881,7 @@ static void rebuffer(struct window *w)
        drawn itself for its new size */
     int blank = !buf;
     if (blank) {
+        anim_let_go(0);
         buf = (uint8_t *)(uintptr_t)pmm_trade_contiguous(
             (uint32_t)(uintptr_t)w->content,
             (w->content_bytes + 4095) / 4096, (bytes + 4095) / 4096);
@@ -10917,6 +10939,7 @@ static void relayout(void)
     dock_keep = (uint32_t *)0;
     dock_keep_tried = 0;
     dock_kept = 0;
+    anim_let_go(1);            /* sized for the old scale, and in the way */
 
     for (int i = 0; i < MAX_WIN; i++) {
         struct window *w = &wins[i];

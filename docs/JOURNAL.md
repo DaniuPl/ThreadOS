@@ -16970,3 +16970,17 @@ works and is checked by `make test`.
       ASan sees a step past the end of any.
       t_session: a machine restarted by a click may be gone before the
       helper has said the press a second time, and is allowed to.
+- [x] **A window before its animation** (kernel/desktop.c)
+      The picture a window is drawn into on its way in or out of the
+      dock is 1.2 MiB, or 2.7 at a scale of 150%, wanted for a fifth of a
+      second at a time and kept for good. On a machine with 128 MiB and a
+      large screen it stood in the only place where the calculator's own
+      buffer could have grown: after a change of scale the window had its
+      new size and the old, small contents, and stayed so, because
+      nothing that was in the way ever went away.
+      Now the picture gives way: at a change of scale, where it has the
+      wrong size anyway, and whenever a window finds no memory for what it
+      shows. Windows then appear without the animation until the scale
+      changes.
+      scale fails without this, on this kernel; before, whether it did was
+      a matter of some thirty kilobytes of kernel more or less.
