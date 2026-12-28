@@ -413,7 +413,9 @@ what bringing one in involves.
     on the chipset's bus or behind a PCI Express port, as in a laptop
   - Intel HD Audio: of a machine's controllers, the one with the speakers
   - Wi-Fi: the Intel Wireless 3160 starts and scans
-  - PS/2 keyboard and touchpad with wheel
+  - PS/2 keyboard and touchpad with wheel; touchpads on I2C, as laptops
+    have had them since about 2013: tap, two fingers to scroll or for the
+    right button, tap and drag
   - ACPI, SMP
 - **Kernel:**
   - processes and threads on all cores; `fork`/`exec`, copy-on-write,

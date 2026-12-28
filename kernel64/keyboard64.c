@@ -21,6 +21,7 @@
 #include "../kernel/include/io.h"
 #include "../kernel/include/isr.h"
 #include "../kernel/include/pic.h"
+#include "../kernel/include/pit.h"
 #include "../kernel/include/vga.h"
 #include "signal64.h"
 
@@ -56,6 +57,17 @@ static struct queue *console(int n)
 static void (*override)(char c);
 static void (*fkey_override)(int fkey);
 static void (*raw_handler)(int usage, int down);
+
+static volatile uint32_t pressed_at;       /* pit_ticks(); 0 = never */
+
+/* Every key of every keyboard passes here */
+static void key_moved(int usage, int down)
+{
+    if (down && usage < 0xE0)
+        pressed_at = pit_ticks() | 1;     /* never the "never" */
+    if (raw_handler)
+        raw_handler(usage, down);
+}
 
 void keyboard64_set_raw_handler(void (*handler)(int usage, int down))
 {
@@ -140,8 +152,8 @@ static void keyboard_irq(struct regs *r)
        and every window system give them in */
     int down;
     int usage = kbdmap_usage(sc, &down);
-    if (usage && raw_handler)
-        raw_handler(usage, down);
+    if (usage)
+        key_moved(usage, down);
     int co = kbdmap_feed(sc, &c, &fkey);
 
     if (co == KBD_FKEY) {
@@ -174,9 +186,17 @@ void keyboard64_inject(char c)
 void keyboard64_raw(int usage, int down)
 {
     irqflags_t flags = irq_save();
-    if (raw_handler)
-        raw_handler(usage, down);
+    key_moved(usage, down);
     irq_restore(flags);
+}
+
+uint32_t keyboard64_quiet_ms(void)
+{
+    uint32_t ticks = pit_ticks() - pressed_at;
+    /* never pressed, or so long ago that it wrapped: long ago */
+    if (!pressed_at || ticks > 100000)
+        ticks = 100000;
+    return ticks * 10;
 }
 
 void keyboard64_inject_switch(int vc)

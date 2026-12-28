@@ -8,6 +8,7 @@
 
 #define DEV_BUS_PCI 1
 #define DEV_BUS_USB 2
+#define DEV_BUS_I2C 3
 
 #define DEV_FAILED    0
 #define DEV_FIRMWARE  1
@@ -28,7 +29,7 @@ struct device_info {
     char why[64];
 };
 
-/* Device 'index' of the list, PCI first, then USB: 1 = filled in,
+/* Device 'index' of the list, PCI first, then USB and I2C: 1 = filled in,
    0 = past the end */
 static inline int sys_device(int index, struct device_info *out)
 {

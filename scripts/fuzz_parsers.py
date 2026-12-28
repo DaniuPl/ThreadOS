@@ -5,7 +5,8 @@ Six fronts: the ring 3 programs (certificates, HTML, HTTP, cookies), the
 packet path in the kernel (net.c + tcp.c), the kernel's TrueType
 reader (ttf.c), because a font is a file and files come from anywhere,
 the kernel's HID report descriptor reader (hid.c), because a descriptor
-comes from whatever is plugged in, and its GATT client (gatt.c), which
+comes from whatever is plugged in, the touchpad's (rust/touchpad.rs), with
+its reports and what is made of them, and its GATT client (gatt.c), which
 asks a Bluetooth keyboard where its reports are, the kernel's WPA2 handshake (wpa.c)
 and 802.11 frame reader (wlan.c), because their frames come from the air,
 TFS4 (tfs4.c, the ext2 format), because a disk is somebody else's too,
@@ -773,6 +774,39 @@ def hid_seeds():
             case(media, [2, 0xE9, 0], [2, 0, 0], [1, 1], [3, 1, 2]),
             case(bits, [1], [0xFF], [0]),
             case(u.BOOT_KEYBOARD + media, [2, 0xE2, 0], [0] * 8)]
+
+
+def build_touchpad(workdir):
+    """The kernel's touchpad.rs; an overflowing sum ends it, as it would the
+    kernel"""
+    binary = os.path.join(workdir, "touchpad")
+    must(["rustc", "--edition", "2021", "-O", "-g",
+          "-C", "overflow-checks=on", "-C", "debug-assertions=on",
+          "-o", binary, os.path.join(ROOT, "tests", "hw",
+                                     "touchpad_host.rs")], "the touchpad")
+    return binary
+
+
+def touchpad_seeds():
+    """Pads as their makers describe them, and fingers on them: sliding,
+    tapping, five at once, the pad pressed"""
+    import hidpad
+    seeds = []
+    for pad in (hidpad.Pad(), hidpad.Pad(fingers=2, unit=hidpad.INCH),
+                hidpad.Pad(ids=False, mouse=False, fingers=1, size=None),
+                hidpad.Pad(confidence=False, points=(4095, 4095))):
+        b = struct.pack("<H", len(pad.descriptor)) + pad.descriptor
+        now = 4294967000                # (the clock wraps on the way)
+        for k in range(30):
+            fingers = [(i, 200 * i + 9 * k, 300 + 11 * k, 3 if i < 4 else 1)
+                       for i in range((0, 1, 1, 2, 3, 5)[k // 5])]
+            for r in pad.reports(fingers, buttons=int(k % 7 == 6), stamp=k):
+                b += struct.pack("<IIH", now & 0xFFFFFFFF, 300 * k, len(r)) + r
+            now += 10
+            if k % 5 == 4:
+                b += struct.pack("<IIH", now & 0xFFFFFFFF, 0, 0)
+        seeds.append(b)
+    return seeds
 
 
 def build_wpa(workdir):
@@ -3982,11 +4016,13 @@ def main():
         mbinaries["tfs4"] = build_tfs4(workdir)
         mbinaries["fat"] = mbinaries["exfat"] = build_medfs(workdir)
         mbinaries["btkind"] = build_btkind(workdir)
+        mbinaries["touchpad"] = build_touchpad(workdir)
         fbinary = build_fdt(workdir)
         corpus = seeds(workdir)
         corpus["frames"] = frames()
         corpus["ttf"] = fonts()
         corpus["hid"] = hid_seeds()
+        corpus["touchpad"] = touchpad_seeds()
         corpus["wpa"] = wpa_seeds()
         corpus["wlan"] = wlan_seeds()
         corpus["tfs4"] = tfs4_seeds(workdir)

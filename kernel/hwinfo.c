@@ -15,6 +15,7 @@
 #include "include/printk.h"
 #include "include/video.h"
 #include "include/mouse.h"
+#include "include/i2cdev.h"
 #include "include/keyboard.h"
 #include "include/usbhc.h"
 #include "include/usbmass.h"
@@ -140,11 +141,12 @@ void hwinfo_print(void)
                (uint32_t)base, (uint32_t)sub, pci_class_name(class));
     }
 
-    if (!mouse_present() && !usbmouse_present() && serial_bus)
+    if (!mouse_present() && !usbmouse_present() && !i2cdev_pointer() &&
+        serial_bus)
         printk("The pointer is on no road we know, and this machine has\n"
                "%d serial bus controller(s) - the touchpad is probably\n"
-               "on I2C (HID over I2C), which we cannot speak.\n"
-               "A mouse in a USB socket will work.\n", serial_bus);
+               "on I2C. 'devices' says what became of it, 'dmesg i2c'\n"
+               "why. A mouse in a USB socket will work.\n", serial_bus);
 }
 
 /* The disks the machine has, all of them, and which one everything

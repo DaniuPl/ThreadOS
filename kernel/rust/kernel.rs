@@ -53,6 +53,11 @@ mod c {
         pub fn blk_read_on(disk: c_int, lba: u32, count: u32, buf: *mut c_void) -> c_int;
         pub fn blk_write_on(disk: c_int, lba: u32, count: u32, buf: *const c_void) -> c_int;
         pub fn rtc_read(t: *mut RtcTime);
+        pub fn mouse_inject(dx: c_int, dy: c_int, buttons: c_int, wheel: c_int);
+        pub fn keyboard_quiet_ms() -> u32;
+        pub fn i2cdev_state(index: c_int, state: c_int, is: c_int, vendor: u16, product: u16, why: *const c_char);
+        pub fn i2cdev_layout(index: c_int, desc: *const u8, len: u32) -> c_int;
+        pub fn i2cdev_report(index: c_int, report: *const u8, len: u32);
     }
 }
 
@@ -160,10 +165,27 @@ fn io_wait() {
     };
 }
 
+/// Milliseconds since the start, as fine as the timer. They wrap after
+/// seven weeks, so two are only ever subtracted.
+pub fn now_ms() -> u32 {
+    // SAFETY: reads a counter
+    unsafe { c::pit_ticks() }.wrapping_mul(TICK_MS)
+}
+
 /// Starts a kernel thread that runs for as long as the machine does
 pub fn start_thread(name: &'static CStr, entry: extern "C" fn(*mut c_void)) {
     // SAFETY: the name lives for ever and the entry takes no argument
     unsafe { c::task_create(name.as_ptr(), entry, core::ptr::null_mut()) };
+}
+
+/// The same, with something that is the thread's own from then on
+pub fn start_thread_on<T>(name: &'static CStr, entry: extern "C" fn(&'static mut T), data: &'static mut T) {
+    // SAFETY: a reference is passed the way a pointer is, 'data' lives
+    // for ever, and whoever had it has given it away
+    unsafe {
+        let entry = core::mem::transmute::<extern "C" fn(&'static mut T), extern "C" fn(*mut c_void)>(entry);
+        c::task_create(name.as_ptr(), entry, (data as *mut T).cast());
+    }
 }
 
 /// struct rtc_time (kernel/include/rtc.h)
@@ -295,8 +317,9 @@ pub struct PciDev {
 const _: () = assert!(size_of::<PciDev>() == 48);
 const _: () = assert!(offset_of!(PciDev, bar) == 20);
 
-/// DEV_FAILED (kernel/include/device_info.h)
+// DEV_* (kernel/include/device_info.h)
 const DEV_FAILED: c_int = 0;
+const DEV_WORKING: c_int = 5;
 
 impl PciDev {
     /// The n-th device of a class, on whichever bus it sits
@@ -516,4 +539,43 @@ pub fn disk_write(disk: i32, lba: u32, from: &[u8]) -> Result<(), ()> {
     // SAFETY: as above, and the disk only reads it
     let r = unsafe { c::blk_write_on(disk, lba, (from.len() / 512) as u32, from.as_ptr().cast()) };
     if r < 0 { Err(()) } else { Ok(()) }
+}
+
+// --- what a person moves -------------------------------------------------
+
+/// The pointer's one road (kernel/mouse.c): a movement, the buttons
+/// held, and notches of the wheel
+pub fn pointer(dx: i32, dy: i32, buttons: u8, wheel: i32) {
+    // SAFETY: numbers, which it clamps to the screen
+    unsafe { c::mouse_inject(dx, dy, c_int::from(buttons), wheel) }
+}
+
+/// How long ago a key was last pressed on any keyboard
+pub fn since_a_key() -> u32 {
+    // SAFETY: reads a counter
+    unsafe { c::keyboard_quiet_ms() }
+}
+
+/// What a device on I2C became, for the list of devices
+/// (kernel/i2cdev.c). None is a device that works.
+pub fn i2c_state(index: usize, is: c_int, vendor: u16, product: u16, trouble: Option<&'static CStr>) {
+    let state = if trouble.is_some() { DEV_FAILED } else { DEV_WORKING };
+    let why = trouble.unwrap_or(c"");
+    // SAFETY: the reason lives for ever, and the index is checked there
+    unsafe { c::i2cdev_state(index as c_int, state, is, vendor, product, why.as_ptr()) }
+}
+
+/// Gives the C side (kernel/hid.c) the description of a device which
+/// reports as a mouse or a keyboard. What it is (I2C_IS_*), or None for
+/// a description that cannot be followed.
+pub fn i2c_layout(index: usize, desc: &[u8]) -> Option<c_int> {
+    // SAFETY: 'desc' is as long as it says, and read during the call only
+    let is = unsafe { c::i2cdev_layout(index as c_int, desc.as_ptr(), desc.len() as u32) };
+    (is >= 0).then_some(is)
+}
+
+/// And one of its reports
+pub fn i2c_report(index: usize, report: &[u8]) {
+    // SAFETY: as above
+    unsafe { c::i2cdev_report(index as c_int, report.as_ptr(), report.len() as u32) }
 }

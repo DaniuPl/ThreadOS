@@ -84,6 +84,10 @@ void keyboard_set_raw_handler(keyboard_raw_handler_t handler);
 
 /* A key from a source other than PS/2 (a USB keyboard) */
 void keyboard_raw(int usage, int down);
+/* Milliseconds since a key last went down, on any keyboard: a palm on
+   the touchpad comes with the typing. Shift, Ctrl and the like do not
+   count - they are held while the other hand points. */
+uint32_t keyboard_quiet_ms(void);
 
 /* A character from a source other than PS/2 (a USB keyboard) - the
    road onward is the same */

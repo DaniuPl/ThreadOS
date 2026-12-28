@@ -25,6 +25,7 @@ void keyboard64_set_intr_target(int id);
    in kernel/include/keyboard.h); keyboard64_raw is a USB keyboard's */
 void keyboard64_set_raw_handler(void (*handler)(int usage, int down));
 void keyboard64_raw(int usage, int down);
+uint32_t keyboard64_quiet_ms(void);
 
 /* A character and a console switch from a source other than PS/2 (a
    USB keyboard) */

@@ -176,6 +176,7 @@ real. Use a separate `BUILD=` directory for experiments.
 | Add a ring 3 program | `user/<name>.c` (or `libc/tests/`, `apps/` for musl programs); add it to `USER64_ELFS` and to the `mkinitrd.py` line of `$(INITRD64)` in the `Makefile` (initrd names are at most 15 characters) |
 | Add a driver | `kernel/<name>.c` + `kernel/include/<name>.h`; add `<name>` to `SHARED64` in the `Makefile` |
 | Add a driver in Rust (PC only) | `kernel/rust/<name>.rs`, named in `lib.rs`; what it needs of the kernel goes through `kernel.rs`, where `unsafe` stays (apart from the functions C calls with a buffer), and structures it shares with C are checked in `kernel/rustabi.c`; its PCI classes go in a `CLASSES` table and in `kernel/devices.c` |
+| Touchpad on I2C | `kernel/i2cdev.c` (what the firmware's AML says is there), `kernel/rust/dwi2c.rs` (the controller), `i2chid.rs` (the device), `touchpad.rs` (what fingers mean); its model for the tests in `scripts/i2cmodel.py` and `hidpad.py`, run through QEMU's debugger's port by `scripts/gdbstub.py` |
 | Desktop / compositor | `kernel/desktop.c`, `kernel/gfx.c`, `kernel/uitext.c` |
 | GUI widget kit for programs | `user/ugui.h`, `user/udraw.h` |
 | Filesystem (TFS3) | `kernel/fs.c`; FAT in `kernel/fat.c`, exFAT in `kernel/rust/exfat.rs`, both behind the calls of `kernel/include/medfs.h`; sticks and cards as `/media/NAME` in `kernel/media.c` |

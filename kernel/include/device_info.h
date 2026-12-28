@@ -11,6 +11,7 @@
 
 #define DEV_BUS_PCI 1
 #define DEV_BUS_USB 2
+#define DEV_BUS_I2C 3
 
 /* What became of it. The order is the order of urgency: a device
    whose driver failed, or that has none, is what a person opens the
@@ -33,7 +34,8 @@ struct device_info {
     uint8_t state;          /* DEV_* */
     uint8_t cls, sub, prog; /* the class: PCI's, or the USB device's (or
                                its first interface's) */
-    uint8_t where[3];       /* PCI: bus, slot, function; USB: the socket */
+    uint8_t where[3];       /* PCI: bus, slot, function; USB: the socket;
+                               I2C: the address */
     uint16_t vendor, device;
     char driver[16];        /* the driver's name, "" when there is none */
     char name[40];          /* what it is, as well as it is known */

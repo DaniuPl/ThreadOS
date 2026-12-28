@@ -179,6 +179,11 @@ void keyboard_raw(int usage, int down)
     keyboard64_raw(usage, down);
 }
 
+uint32_t keyboard_quiet_ms(void)
+{
+    return keyboard64_quiet_ms();
+}
+
 void keyboard_set_raw_handler(keyboard_raw_handler_t handler)
 {
     keyboard64_set_raw_handler(handler);

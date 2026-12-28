@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include "include/device_info.h"
 #include "include/exfat.h"
+#include "include/i2cdev.h"
 #include "include/kmutex.h"
 #include "include/pci.h"
 #include "include/rtc.h"
@@ -27,8 +28,19 @@ _Static_assert(sizeof(struct kmutex) == 64 &&
                offsetof(struct kmutex, handoff) == 56,
                "struct kmutex changed: change RawKMutex in kernel/rust/kernel.rs");
 
-_Static_assert(DEV_FAILED == 0,
-               "DEV_FAILED changed: change it in kernel/rust/kernel.rs");
+_Static_assert(DEV_FAILED == 0 && DEV_WORKING == 5,
+               "DEV_* changed: change them in kernel/rust/kernel.rs");
+
+_Static_assert(sizeof(struct i2c_place) == 32 && I2CDEV_MAX == 4 &&
+               offsetof(struct i2c_place, speed) == 20 &&
+               offsetof(struct i2c_place, address) == 24 &&
+               offsetof(struct i2c_place, wrap) == 28,
+               "struct i2c_place changed: change Place in kernel/rust/i2chid.rs");
+
+_Static_assert(I2C_IS_TOUCHPAD == 1 && I2C_IS_MOUSE == 2 &&
+               I2C_IS_KEYBOARD == 3 && I2C_IS_OTHER == 4 &&
+               I2C_WRAP_PCI == 1 && I2C_WRAP_ACPI == 2,
+               "I2C_* changed: change them in kernel/rust/i2chid.rs");
 
 _Static_assert(sizeof(struct rtc_time) == 7,
                "struct rtc_time changed: change RtcTime in kernel/rust/kernel.rs");

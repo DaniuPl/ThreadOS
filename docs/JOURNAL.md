@@ -16809,3 +16809,50 @@ works and is checked by `make test`.
       have NTFS as the volume that cannot be read.
       Not done: NTFS, and formatting a stick. Mend's backups still go to
       FAT sticks only.
+- [x] **A laptop's touchpad on I2C** (kernel/i2cdev.c, kernel/rust/dwi2c.rs,
+      i2chid.rs, touchpad.rs)
+      Laptops since about 2013 have no PS/2 port behind the touchpad: it
+      sits on an I2C bus, and on those machines ThreadOS had a pointer
+      only with a mouse in a USB socket. 'hardware' said so and could do
+      no more.
+      Nothing on such a bus can be found by looking. The firmware's AML
+      says what is there (PNP0C50, "HID over I2C"), at which address, on
+      which controller and in which register it describes itself;
+      ACPICA, which has been running for the battery, is asked for all
+      of it, and to switch the two on. The controller is Synopsys'
+      DesignWare in Intel's and AMD's machines both - on PCI, or at an
+      address only the AML knows, with Intel's own reset registers
+      around it.
+      A touchpad left alone plays a mouse. It is asked for its fingers
+      instead (Microsoft's precision touchpad reports), and what they
+      mean is ours: the pointer, faster for a faster finger; a tap, a
+      double tap, a tap that drags; two fingers to scroll or for the
+      right button, three for the middle one; the pad pressed in its
+      right corner; the side of a hand and the hand that types left out.
+      Lengths are millimetres by the pad's own account of its size, so
+      every pad feels the same. One that knows only how to be a mouse is
+      a mouse.
+      The device's interrupt goes through a GPIO controller that is
+      another one in every chipset, so it is not used: the device is
+      asked, at every tick while it is touched and some thirty times a
+      second when it is not.
+      hid_parse() kept its places in a static array. A keyboard plugged
+      in while the touchpad was read would have shared it with another
+      thread; it is on the stack now.
+      No QEMU has any of this hardware. The test (t_touchpad) brings an
+      SSDT compiled by iasl and a model of the controller and the device
+      in Python, behind memory the guest takes for registers; QEMU's
+      debugger's port stops the machine whenever the driver touches one
+      (scripts/gdbstub.py, i2cmodel.py). The kernel is the one that
+      ships. The model holds the driver to the databook: what may be
+      written only while the controller is off, no reading of an empty
+      queue. Its first find was a driver that would have stopped the
+      kernel when a controller lost its power and read as all ones. Two
+      machines: a precision touchpad without power and in reset, asleep
+      when first asked, whose 9.8 mm are exactly 88 points, which dies
+      with its button held and comes back; and one that is a mouse, on a
+      PCI controller. The gestures are checked on the host, from
+      reports, for pads of four makers' descriptions, and
+      scripts/fuzz_parsers.py feeds both halves damaged ones.
+      Not done: touch screens on the same bus (they are listed, and not
+      used), and pinching.

@@ -55,9 +55,10 @@ int hid_parse(const uint8_t *d, int len, struct hid_map *m)
 {
     struct globals g = { 0 }, stack[4];
     int depth = 0;
-    /* where the next input value goes, per report id (static: too big
-       for a stack, and descriptors are read one at a time, at start) */
-    static uint16_t at[256];
+    /* where the next input value goes, per report id. On the stack: a USB
+       keyboard plugged in and a touchpad on I2C are read by two threads,
+       and may be at the same time. */
+    uint16_t at[256];
     uint16_t usages[HID_USAGES], upages[HID_USAGES];
     int nusages = 0;
     uint32_t umin = 0, umax = 0;

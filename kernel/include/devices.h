@@ -27,7 +27,7 @@ void device_trouble(const struct pci_dev *d, int state, const char *why);
    is asked each time: the function returns a DEV_* and fills 'why' */
 void device_live(const struct pci_dev *d, int (*state)(char *why, int n));
 
-/* Device 'index' of the list, PCI first, then USB: 1 = filled in,
+/* Device 'index' of the list, PCI first, then USB and I2C: 1 = filled in,
    0 = past the end */
 int devices_get(int index, struct device_info *out);
 /* The list, a line for each, for the shell */

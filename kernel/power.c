@@ -28,6 +28,7 @@
 #include "include/task.h"
 #include "include/pit.h"
 #include "include/fs.h"
+#include "include/i2cdev.h"
 
 void acpios_worker(void *arg);
 void acpios_calibrate(void);
@@ -210,6 +211,7 @@ static void power_thread(void *arg)
            "power button%s\n", (unsigned)ACPI_CA_VERSION, object_count,
            bat.present ? ", a battery" : battery ? ", a battery bay (empty)"
                                                  : "");
+    i2cdev_start();
 
     uint32_t last = pit_ticks();
     for (;;) {

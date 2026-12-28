@@ -2062,7 +2062,9 @@ static void put_id(char *out, const struct device_info *d)
 
 static void put_where(char *out, const struct device_info *d)
 {
-    int n = put_str(out, 0, d->bus == DEV_BUS_PCI ? "PCI " : "USB socket ");
+    int n = put_str(out, 0, d->bus == DEV_BUS_PCI ? "PCI " :
+                            d->bus == DEV_BUS_I2C ? "I2C address " :
+                                                    "USB socket ");
     n = put_num(out, n, d->where[0]);
     if (d->bus == DEV_BUS_PCI) {
         out[n++] = ':';

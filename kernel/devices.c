@@ -11,6 +11,7 @@
 #include "include/devices.h"
 #include "include/usbhc.h"
 #include "include/video.h"
+#include "include/i2cdev.h"
 #include "include/blk.h"
 #include "include/printk.h"
 #include "include/string.h"
@@ -195,6 +196,11 @@ static const char *vendor_name(uint16_t v)
     case 0x04F2: return "Chicony";
     case 0x5986: return "Acer";
     case 0x06CB: return "Synaptics";
+    case 0x04F3: return "Elan";
+    case 0x044E: return "Alps";
+    case 0x093A: return "PixArt";
+    case 0x2808: return "FocalTech";
+    case 0x056A: return "Wacom";
     case 0x27C6: return "Goodix";
     default:     return 0;
     }
@@ -441,7 +447,13 @@ int devices_get(int index, struct device_info *o)
         }
         return 1;
     }
-    return 0;
+    if (!i2cdev_get(k, o))
+        return 0;
+    /* (its kind is in the name's place until here) */
+    char kind[sizeof(o->name)];
+    copy(kind, o->name, sizeof(kind));
+    make_name(o->name, sizeof(o->name), o->vendor, kind);
+    return 1;
 }
 
 static const char *state_name(int s)
@@ -475,7 +487,8 @@ void devices_print(void)
             printk("  pci %u:%u.%u", (uint32_t)di.where[0],
                    (uint32_t)di.where[1], (uint32_t)di.where[2]);
         else
-            printk("  usb socket %u", (uint32_t)di.where[0]);
+            printk(di.bus == DEV_BUS_USB ? "  usb socket %u" : "  i2c %u",
+                   (uint32_t)di.where[0]);
         printk("  %s:%s  %s - %s", v, p, di.name, state_name(di.state));
         if (di.driver[0])
             printk(" (%s)", di.driver);

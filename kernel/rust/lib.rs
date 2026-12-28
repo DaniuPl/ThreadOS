@@ -18,7 +18,10 @@
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod dwi2c;
 mod exfat;
+mod i2chid;
 mod kernel;
 mod sdcard;
 mod sdhci;
+mod touchpad;
