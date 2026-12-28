@@ -55,7 +55,9 @@ def main():
     slog = tempfile.mktemp(suffix=".log")
 
     try:
-        q = Qemu(KERNEL, INITRD, disk, serial=slog)
+        # (the usual 128 MiB are four fifths full before anything is
+        # started: the system's own files are 88 of them)
+        q = Qemu(KERNEL, INITRD, disk, serial=slog, ram_mib=256)
         try:
             check("the desktop came up", q.wait_desktop())
             q.mouse_home()

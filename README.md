@@ -219,7 +219,7 @@ make fuzz                   # parsers under ASan/UBSan on the host (GLib's
                             # need meson, libffi-dev and libpcre2-dev)
 ```
 
-The suite (`scripts/run_tests.py`) has 280 groups and thousands of
+The suite (`scripts/run_tests.py`) has 281 groups and thousands of
 assertions. Each group is one file, `scripts/tests/t_<group>.py`. It
 boots a real kernel in QEMU and checks the system from outside:
 

@@ -1072,7 +1072,8 @@ static int bar_autohide;
 /* How far magnification has come in, 0..256: it grows when the pointer
    reaches the dock and shrinks when it leaves, over a few frames */
 static int dock_mag_level;
-static int dock_moved;                 /* the side changed: relayout */
+static int dock_moved;                 /* its side or size changed: relayout */
+static int dock_size;                  /* as the windows were last laid out */
 /* Over a full-screen window: the bar and the dock come out when the
    pointer reaches their edge, and stay while it is on them */
 static int bar_peek, dock_peek;
@@ -1376,7 +1377,9 @@ static int dock_hit(int mx, int my)
    maximised window fills exactly this, and so do the halves a window
    snaps to - the bar and the dock are how a person reaches everything
    else, so a window that covered them would be one there was no way
-   out of. */
+   out of. Every other window stays inside it as well, opened, moved or
+   resized: the dock is drawn above them all, and what a window has
+   under it can be neither seen nor clicked. */
 static int work_top(void) { return ui_win ? 0 : BAR_H; }
 static int work_bottom(void)
 {
@@ -1404,6 +1407,20 @@ static int work_right(void)
     struct dock d;
     dock_geom(&d);
     return d.x - DOCK_BOTTOM;
+}
+
+/* A window that is being moved, no further than its room. One larger
+   than that keeps its top left corner, where its title bar is. */
+static void keep_in_room(struct window *w)
+{
+    if (w->x > work_right() - w->w)
+        w->x = work_right() - w->w;
+    if (w->x < work_left())
+        w->x = work_left();
+    if (w->y > work_bottom() - w->h)
+        w->y = work_bottom() - w->h;
+    if (w->y < work_top())
+        w->y = work_top();
 }
 
 /* The programs stand in one column while the menu fits between the bar
@@ -3360,9 +3377,9 @@ static int snap_where(int i, int mx, int my)
     const struct window *win = &wins[i];
     int sw = video_w(), sh = video_h();
 
-    if (mx < sw / 4 && win->x <= SNAP_EDGE)
+    if (mx < sw / 4 && win->x <= work_left() + SNAP_EDGE)
         return SNAP_LEFT;
-    if (mx > sw - sw / 4 && win->x + win->w >= sw - SNAP_EDGE)
+    if (mx > sw - sw / 4 && win->x + win->w >= work_right() - SNAP_EDGE)
         return SNAP_RIGHT;
     /* The top comes last, so that a corner gives a half - two windows
        side by side is what somebody dragging into a corner wants, and
@@ -4404,26 +4421,16 @@ static void handle_input(int mx, int my, int buttons)
             toggle_max(drag_idx);
             w->x = mx - along;
             w->y = my - 3;
-            if (w->x < 0)
-                w->x = 0;
-            if (w->x + w->w > video_w())
-                w->x = video_w() - w->w;
-            if (w->y < work_top())
-                w->y = work_top();
+            keep_in_room(w);
             drag_dx = mx - w->x;
             drag_dy = my - w->y;
         }
     }
 
     if (pressed && drag_idx >= 0 && !unmax_pending) {  /* in progress: the window follows the cursor */
-        int nx = mx - drag_dx;
-        int ny = my - drag_dy;
-        if (nx < 0) nx = 0;
-        if (ny < BAR_H) ny = BAR_H;            /* never over the bar */
-        if (nx > video_w() - wins[drag_idx].w) nx = video_w() - wins[drag_idx].w;
-        if (ny > video_h() - wins[drag_idx].h) ny = video_h() - wins[drag_idx].h;
-        wins[drag_idx].x = nx;
-        wins[drag_idx].y = ny;
+        wins[drag_idx].x = mx - drag_dx;
+        wins[drag_idx].y = my - drag_dy;
+        keep_in_room(&wins[drag_idx]);
         snap_hint = snap_where(drag_idx, mx, my);
     }
 
@@ -4433,8 +4440,8 @@ static void handle_input(int mx, int my, int buttons)
         int nh = my - w->y + 1;
         if (nw < WIN_MIN_W) nw = WIN_MIN_W;
         if (nh < WIN_MIN_H) nh = WIN_MIN_H;
-        if (w->x + nw > video_w()) nw = video_w() - w->x;
-        if (w->y + nh > video_h()) nh = video_h() - w->y;
+        if (w->x + nw > work_right()) nw = work_right() - w->x;
+        if (w->y + nh > work_bottom()) nh = work_bottom() - w->y;
         w->w = nw;
         w->h = nh;
     }
@@ -9785,6 +9792,21 @@ int desktop_win_create(int owner, int cw, int ch, const char *title)
     scene_changed();
     if (cw <= 0 || ch <= 0 || cw > video_w() || ch > video_h())
         return -1;
+    /* A size that is on the screen but not in the room there is for
+       windows: the window gets the room, and the program hears how much
+       that is, as when somebody pulls it smaller. It would have its
+       last lines under the dock otherwise, for good - a window is
+       higher than the room by as much wherever it is moved. (The
+       installer's window has the screen to itself.) */
+    int asked_w = cw, asked_h = ch;
+    if (!kiosk) {
+        int room_w = work_right() - work_left() - 2;
+        int room_h = work_bottom() - work_top() - TH - 2;
+        if (cw > room_w)
+            cw = room_w;
+        if (ch > room_h)
+            ch = room_h;
+    }
     for (int i = 0; i < MAX_WIN; i++) {
         if (wins[i].used)
             continue;
@@ -9806,20 +9828,16 @@ int desktop_win_create(int owner, int cw, int ch, const char *title)
            apart: two clamped to the same corner would look like one. */
         /* Keep the familiar window position after removing the demo windows. */
         int k = i + 2;
-        while (k > 0 && (70 + k * 12 + w->w > video_w() ||
+        while (k > 0 && (70 + k * 12 + w->w > work_right() ||
                          30 + k * 12 + w->h > work_bottom()))
             k -= 3;
         if (k < 0)
             k = 0;
         w->x = 70 + k * 12;
         w->y = 30 + k * 12;
-        /* Bigger than the screen even at the start of the cascade - all
-           that is left is to push it against the edge */
-        if (w->x + w->w > video_w())
-            w->x = video_w() > w->w ? video_w() - w->w : 0;
-        if (w->y + w->h > work_bottom())
-            w->y = work_bottom() - w->h > work_top() ? work_bottom() - w->h
-                                                     : work_top();
+        /* Too large even for the start of the cascade - all that is
+           left is to push it against the edge */
+        keep_in_room(w);
         set_title(w, title);
         w->owner = owner;
         w->content = buf;
@@ -9840,6 +9858,8 @@ int desktop_win_create(int owner, int cw, int ch, const char *title)
         /* nor what its program left unread - a close the desktop gave
            up asking about would end the next program at its first look */
         w->ev_head = w->ev_tail = 0;
+        if (cw != asked_w || ch != asked_h)
+            win_enqueue(w, WEV_SIZE, cw, ch, video_k() << 8);
         w->used = 1;
         w->desk = cur_desk;        /* where the person is looking */
         raise_win(i);              /* a new window on top */
@@ -11099,6 +11119,10 @@ static void idle_settings(void)
     if (hide != dock_autohide) {
         dock_autohide = hide;
         dock_moved = 1;                /* the windows' room changes */
+    }
+    if (dock_want() != dock_size) {    /* a larger one takes more of it */
+        dock_size = dock_want();
+        dock_moved = 1;
     }
     if (side != dock_side) {
         dock_side = side;

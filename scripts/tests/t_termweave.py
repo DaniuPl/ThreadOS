@@ -233,8 +233,13 @@ def run(q):
         line = q.read_ui(nx + L["SHT_TEXT_X"], ny + L["SHT_LINE2_Y"], 260,
                          px=14, face="interb")
         time.sleep(0.3)
-    time.sleep(1)
-    state = q.read_ui(ox + ax + 25, oy + cy + 40, 200, px=11, face="inter")
+    # (a busy host can be caught between the list's ground and its words)
+    state = ""
+    end = time.time() + 8
+    while time.time() < end and state != "stopped":
+        state = q.read_ui(ox + ax + 25, oy + cy + 40, 200, px=11,
+                          face="inter")
+        time.sleep(0.3)
     check(f"Ctrl+C stops it: the list says stopped ({state!r}) and the note "
           f"on the shuttle says so ({line!r})",
           "[term] ended: spin stopped" in out and state == "stopped" and

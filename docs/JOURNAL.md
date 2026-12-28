@@ -17064,3 +17064,24 @@ works and is checked by `make test`.
       stopped in the middle was a buzz for as long as the lid was closed.
       How deep a core may be left is worked out from what processors that
       were sold say about themselves, on the host.
+- [x] **No window under the dock, or under the loom** (kernel/desktop.c)
+      The dock is drawn above the windows, and only a maximised window
+      ended where it begins. Any other could be pulled under it by its
+      title or its corner - and under Weave's loom most of the system's
+      own programs stood as soon as they opened: a screen of 768 rows
+      leaves 639 for what a window shows, and Files asks for 680,
+      Settings for 660, Monitor and the Calendar for 720. Their foot was
+      under the loom for good, for a window that is higher than its room
+      is so wherever it is moved.
+      Now the room between the bar and the dock is every window's: it
+      moves and grows no further, at the bottom or at a dock on either
+      side, and one that asks for more than there is gets what there is,
+      its program told by the same event as when somebody pulls a window
+      smaller. A dock made larger in Settings lays the windows that fill
+      the room out again, as one moved to another side did. In Weave and
+      with a taskbar, which have nothing at the top, a window reaches the
+      screen's first row: it used to stop 24 below it, where the other
+      style's bar ends, and so could not be let go at the top edge to
+      fill the room. t_winroom does all of it with the mouse and reads
+      the windows' last rows off the screen; the kernel from before
+      fails 13 of its checks.

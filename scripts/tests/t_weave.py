@@ -372,7 +372,8 @@ def main():
                     nx0, nx1, ny0 = sv2[0]
                     # the second window, by its title bar, down and out of
                     # the way: the cascade puts it over nearly all of the
-                    # first one's top
+                    # first one's top. (As far down as the loom lets it,
+                    # which is less than it is pulled)
                     q.mouse_goto((nx0 + nx1) // 2, ny0 + L["WEAVE_TITLE_H"] // 2)
                     q.mouse_button(True)
                     q.mouse_goto((nx0 + nx1) // 2,
@@ -385,11 +386,13 @@ def main():
                         time.sleep(0.5)
                         _, _, at = q.screen_raw()
                         sv3 = selvedges(at, W, H, accent)
-                        if len(sv3) == 1 and sv3[0][2] > ny0 + 100:
+                        if len(sv3) == 1 and \
+                                sv3[0][2] > y0 + L["WEAVE_TITLE_H"]:
                             break
                     check("the second window moves down, its selvedge with "
-                          "it (%s)" % sv3, len(sv3) == 1 and
-                          sv3[0][2] > ny0 + 100)
+                          "it (%s), clear of the first one's title bar"
+                          % sv3, len(sv3) == 1 and sv3[0][2] > ny0 and
+                          sv3[0][2] > y0 + L["WEAVE_TITLE_H"])
                     # where the first window's selvedge was, below its
                     # outline: the window's own colour; its bar the cloth
                     # of one without focus
